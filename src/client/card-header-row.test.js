@@ -111,10 +111,13 @@ test('.card-btn-group keeps its slot but only shows Select on hover, expand, sel
   // Negative block margin: the 32px Select must not grow the 26px title row.
   assert.match(body, /margin-block:\s*-3px/);
   assert.doesNotMatch(body, /position:\s*absolute|display:\s*none/);
-  const m = css.match(/((?:\s*[^{}]*\.card-btn-group,)+\s*\.card-btn-group:has\(:focus-visible\))\s*\{([^}]*)\}/);
+  const m = css.match(/((?:\s*[^{}]*\.card-btn-group(?::has\(\[data-dialog-opener\]\))?,)+\s*\.card-btn-group:has\(:focus-visible\))\s*\{([^}]*)\}/);
   assert.ok(m, 'reveal rule not found');
   const [, sels, reveal] = m;
-  for (const sel of ['.card:hover .card-btn-group', '.card.card-expanded .card-btn-group', '.card.selected .card-btn-group']) {
+  // (TPT9489) A tray item whose board dialog is still up ([data-dialog-opener]) keeps the group
+  // shown the way keyboard focus does.
+  for (const sel of ['.card:hover .card-btn-group', '.card.card-expanded .card-btn-group', '.card.selected .card-btn-group',
+    '.card-btn-group:has([data-dialog-opener])']) {
     assert.ok(sels.includes(sel), `${sel} missing from reveal rule`);
   }
   assert.match(reveal, /opacity:\s*1/);
@@ -137,7 +140,8 @@ test('.card-action-menu is a narrow tray around Select that grows down on hover 
   assert.doesNotMatch(menu, /transform:/);
   // Close: shrink back to Select first, then fade.
   assert.match(menu, /transition:\s*height \d+ms ease, opacity 120ms ease \d+ms/);
-  const m = css.match(/\.card-btn-group:hover \.card-action-menu,\s*\.card-btn-group:has\(:focus-visible\) \.card-action-menu\s*\{([^}]*)\}/);
+  // (TPT9489) A tray item whose board dialog is still up ([data-dialog-opener]) holds it open too.
+  const m = css.match(/\.card-btn-group:hover \.card-action-menu,\s*\.card-btn-group:has\(\[data-dialog-opener\]\) \.card-action-menu,\s*\.card-btn-group:has\(:focus-visible\) \.card-action-menu\s*\{([^}]*)\}/);
   assert.ok(m, 'hover/focus open rule not found');
   assert.match(m[1], /height:\s*auto/);
   assert.match(m[1], /opacity:\s*1/);
@@ -157,8 +161,9 @@ test('.card-action-menu is a narrow tray around Select that grows down on hover 
 });
 
 // :has() cannot nest, so the keyboard branch is a descendant selector, not :has(:focus-visible).
+// (TPT9489) So is the branch for a tray item whose board dialog is still up.
 test('an open menu escapes a short card\'s clip', () => {
-  const body = ruleBody(/\n\s*\.card:not\(\.is-truncated\):has\(\.card-btn-group:hover, \.card-btn-group :focus-visible\)/);
+  const body = ruleBody(/\n\s*\.card:not\(\.is-truncated\):has\(\.card-btn-group:hover, \.card-btn-group :focus-visible, \.card-btn-group \[data-dialog-opener\]\)/);
   assert.match(body, /overflow:\s*visible !important/);
   assert.match(body, /z-index:/);
 });

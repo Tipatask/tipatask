@@ -47,7 +47,8 @@ test('Agent input: _agentPickerIcon returns an svg icon for every concrete agent
 
 test('the edit modal still renders the Agent picker and the Member Assignee combobox', () => {
   const body = sliceFunctionBody(editModalSrc, 'function _renderTaskEditModal(');
-  assert.match(body, /agentPickerHtml = commands\.renderAgentPicker\('agentAssignee'/);
+  assert.match(body, /const agentPickerHtml = _agentPickerHtml\(draft\);/);
+  assert.match(sliceFunctionBody(editModalSrc, 'function _agentPickerHtml('), /commands\.renderAgentPicker\('agentAssignee'/);
   assert.match(body, /\$\{agentPickerHtml\}/, 'the Agent row must embed the rendered picker');
   assert.match(body, /commands\._renderMemberCombobox\(\{ id: 'modal-member-combo'/);
 });

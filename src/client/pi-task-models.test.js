@@ -96,6 +96,13 @@ test('task-board.js: the bulk agent lists come from _taskStartAgentIds()', () =>
   assert.match(fnBody(board, 'export function showBulkAgentStartModal('), /const agents = opts\.agents \|\| _taskStartAgentIds\(\);/);
 });
 
-test('task-edit-modal.js: both Agent picker renders use the shared option builder', () => {
-  assert.equal((editor.match(/commands\._taskAgentPickerOptions\(\)/g) || []).length, 2);
+// (TPT9457) The Task Edit modal's Agent field is the 2-in-1 menu: one row per agent (Pi left out
+// when every configured row is tool-less), each Pi row a task can start on a Model row of Pi's
+// flyout — the bulk bar's model source.
+test('task-edit-modal.js: every Agent picker render uses the shared agent-menu rows', () => {
+  assert.equal((editor.match(/commands\._taskAgentMenuIds\(\)/g) || []).length, 1);
+  assert.match(fnBody(editor, 'function _agentPickerHtml('), /commands\._taskAgentMenuIds\(\), null, \{ menu: commands\.taskAgentMenu\(/);
+  assert.equal((editor.match(/commands\.renderAgentPicker\(/g) || []).length, 1, 'one builder for the render and every re-render');
+  assert.match(fnBody(board, 'function _taskAgentMenuIds() {'), /\.\.\.\(piOnlyToolLess\(state\.objectiveProviders\) \? \[\] : \['pi'\]\)/);
+  assert.match(fnBody(board, 'function taskAgentMenu('), /_bulkModelSource\(agent, /);
 });

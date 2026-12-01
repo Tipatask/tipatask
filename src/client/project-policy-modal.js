@@ -12,7 +12,7 @@ import { api } from './api-client.js';
 import { activateDialogFocus } from './dialog-focus.js';
 import { escapeHtml as esc } from './setup-modal-header.js';
 import { POLICY_FIELDS, policyFieldLabel, policyValueText } from './project-profile.js';
-import { TASK_GROUP_LABELS, groupPluralFor, getGroupLabel, getSprintsEnabled, getObjectiveGroupingEnabled, getSprintSortOrder, projectPermissionMode } from './group-label.js';
+import { TASK_GROUP_LABELS, groupPluralFor, getGroupLabel, getSprintsEnabled, getObjectiveGroupingEnabled, projectPermissionMode } from './group-label.js';
 import { AGENT_PERMISSION_MODES } from './permission-mode.js';
 
 const TOGGLE = [true, false];
@@ -41,7 +41,6 @@ export function policyChoices(field) {
     case 'task_group_label': return TASK_GROUP_LABELS;
     case 'agent_permission_mode': return [null, ...AGENT_PERMISSION_MODES];
     case 'vcs_type': return [null, 'git', 'svn'];
-    case 'sprint_sort_order': return ['asc', 'desc'];
     case 'sprint_duration_days': return null;
     default: return TOGGLE;
   }
@@ -66,7 +65,6 @@ function startValue(field) {
     case 'task_group_label': return getGroupLabel();
     case 'sprints_enabled': return getSprintsEnabled();
     case 'use_objective_grouping': return getObjectiveGroupingEnabled();
-    case 'sprint_sort_order': return getSprintSortOrder();
     case 'agent_permission_mode': return projectPermissionMode() ?? null;
     case 'sprint_duration_days': return 14;
     case 'vcs_type': return 'git';

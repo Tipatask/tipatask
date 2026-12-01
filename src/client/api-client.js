@@ -297,7 +297,7 @@ export const api = {
           const result = await ipc.project.update(fields, expectedContext);
           return result?.project ?? null;
         }
-        const headers = expectedContext ? { 'x-tipatask-settings-context': expectedContext } : {};
+        const headers = expectedContext !== undefined ? { 'x-tipatask-settings-context': expectedContext } : {};
         const data = await _http('PATCH', '/api/project', fields, headers);
         return data.project ?? null;
       } catch (err) {

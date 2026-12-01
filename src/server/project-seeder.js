@@ -129,8 +129,8 @@ function projectHarness(projectRoot) {
   return resolvePresetHarness(cfg?.projectPresets);
 }
 
-// Older linked checkouts have no local copy of the work presets. Reconcile only
-// a matching project detail response, after the backend has verified its identity.
+// Use only a matching project response. Refresh managed files before recording the
+// selection so a failed refresh can be retried from the shared project metadata.
 function syncProjectPresets(projectRoot, project, baseUrl) {
   const cfg = projectRoot && readProjectConfig(projectRoot);
   if (!cfg?.API_BASE_URL || !baseUrl || project?.id == null || String(cfg.API_PROJECT_ID) !== String(project.id) ||

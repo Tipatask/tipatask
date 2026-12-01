@@ -70,6 +70,10 @@ test('Accept closes the chat it was clicked in, never whichever chat is visible 
   // checkAllCardsHandled closes the chat it was given; bulk Save closes its captured chat.
   const check = sliceFrom(preview, 'export function checkAllCardsHandled(cs = state.chatState) {', 2500);
   assert.match(check, /cleanupChat\(cs, \{ force: true \}\);/);
-  assert.match(check, /if \(cs === state\.chatState\) \{\s*state\.activeTab = 'board';/, 'only an on-screen chat navigates to the board');
+  // (TPT9454) Only an on-screen chat that was the last objective tab navigates to the board;
+  // repaintAfterSavedChatClosed() decides that once cleanupChat() has removed the tab.
+  assert.match(check, /const wasVisible = cs === state\.chatState;/);
+  assert.match(check, /repaintAfterSavedChatClosed\(\{ wasVisible, boardIfLast: true \}\);/);
+  assert.doesNotMatch(check, /state\.activeTab = 'board'/, 'checkAllCardsHandled() does not navigate on its own');
   assert.doesNotMatch(preview, /cleanupChat\(state\.chatState/);
 });

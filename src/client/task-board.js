@@ -52,8 +52,10 @@ import { taskHasNullSprint, tasksForActiveTab, taskHiddenByGrouping, tasksVisibl
 import { formSprintValue } from './new-task-sprint.js';
 import { VCS_TYPES, VCS_GIT_FLAGS, buildVcsPatchBody } from './vcs-form.js';
 import { shouldTypeToFilter } from './type-to-filter.js';
+import { fitTopNav, resetTopNavFit, firstWord } from './top-nav-fit.js';
+export { fitTopNav };
 import { piTaskModelIds, piOnlyToolLess, piTaskPinHint } from './pi-task-models.js';
-import { hasBulkChanges, stagedBulkFields, stageBulkField, stageBulkAgent, stageBulkModel, stageBulkEffort, stageBulkDesignMode, resolveBulkAgentModel, bulkApplyWrites, splitBulkEditable, bulkCowboyBlockedTaskIds, BULK_EFFORT_AGENTS } from './bulk-changes.js';
+import { hasBulkChanges, stagedBulkFields, stageBulkField, stageBulkAgent, stageBulkModel, stageBulkMenuPick, stageBulkDesignMode, resolveBulkAgentModel, bulkApplyWrites, splitBulkEditable, bulkCowboyBlockedTaskIds, BULK_EFFORT_AGENTS, BULK_MODEL_FIELDS } from './bulk-changes.js';
 import { taskEditLocked, isTaskEditRefusal } from './task-edit-rule.js';
 import { projectPermissionMode, setProjectPermissionMode } from './group-label.js';
 import { buildProjectModeOptions, buildTaskModeOptions, effectivePermissionMode, permissionModeIcon, permissionModeTip, isAgentPermissionMode, cowboyModeOptions, normalizeCowboyScope } from './permission-mode.js';
@@ -352,8 +354,10 @@ export function renderStatusFilter(counts) {
     + `<span class="status-filter-count">(${count})</span>`
     + '</label>';
 
+  // (TPT9424) The label sits in its own span so the "status" top-nav fit step can shorten it with
+  // an ellipsis — text directly inside the flex button cannot take one.
   return `<div class="status-filter-wrap${n > 0 ? ' active' : ''}">`
-    + `<button type="button" class="btn-filter-status" aria-haspopup="true" aria-expanded="false" title="${escapeAttr(t('filter.byStatus'))}" aria-label="${escapeAttr(t('filter.byStatus'))}">${escapeAttr(label)}</button>`
+    + `<button type="button" class="btn-filter-status" aria-haspopup="true" aria-expanded="false" title="${escapeAttr(t('filter.byStatus'))}" aria-label="${escapeAttr(t('filter.byStatus'))}"><span class="status-filter-label">${escapeAttr(label)}</span></button>`
     + `<div class="status-filter-dropdown" hidden>`
     + row('', t('filter.statusAll'), counts.all, ' status-filter-option--all')
     + statusNames().map(s => row(s, statusLabel(s), counts[s])).join('')
@@ -454,7 +458,9 @@ export function renderPeopleFilter(counts) {
 // language change — Settings dispatches tiptask:reload, a full render — repaints the bar in the
 // new locale. refreshFilterBarChrome() and updateSearchInputWidth() patch only state on these
 // nodes (active/disabled/hidden/width, tag chips), never their labels. Classes and ids are the
-// contract the template.html bindings and board-filter-dom-runner.mjs select by.
+// contract the template.html bindings and board-filter-dom-runner.mjs select by. (TPT9424) When
+// the top nav does not fit, top-nav-fit.js restyles these nodes in steps (styles.css § Top nav
+// fit): Clear's icon and label are both in the markup, and the status label has its own span.
 const TAG_FILTER_ICON_SVG = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" '
   + 'stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
   + '<path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/>'
@@ -466,6 +472,12 @@ const BOARD_REFRESH_ICON_SVG = '<svg aria-hidden="true" viewBox="0 0 24 24" fill
   + 'stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">'
   + '<polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/>'
   + '<path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>';
+// (TPT9424) A funnel with a cross: the Clear button's face once the "clear" top-nav fit step
+// hides its label (styles.css § Top nav fit). Hidden otherwise; the button keeps its
+// filter.clearAll title and accessible name either way.
+const CLEAR_FILTERS_ICON_SVG = '<svg class="search-reset-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" '
+  + 'stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+  + '<path d="M2 4h13l-4.5 6.5V18l-4 2v-9.5L2 4z"/><line x1="17.5" y1="4" x2="22" y2="8.5"/><line x1="22" y1="4" x2="17.5" y2="8.5"/></svg>';
 
 export function renderFilterBar(assigneeCounts, statusCounts) {
   const tags = [...state.activeTagFilters];
@@ -476,6 +488,7 @@ export function renderFilterBar(assigneeCounts, statusCounts) {
     : '';
   const byTag = escapeAttr(t('filter.byTag'));
   const clearSearch = escapeAttr(t('filter.clearSearch'));
+  const clearAll = escapeAttr(t('filter.clearAll'));
   const refreshBoard = escapeAttr(t('nav.refreshBoard'));
   const canClear = filtersCanBeCleared();
   return '<div class="search-group">'
@@ -490,7 +503,7 @@ export function renderFilterBar(assigneeCounts, statusCounts) {
         + `<input type="text" class="search-input" placeholder="${escapeAttr(t('filter.searchPlaceholder'))}" value="${escapeAttr(state.searchQuery)}" />`
         + `<button type="button" class="search-clear-btn" title="${clearSearch}" aria-label="${clearSearch}"${state.searchQuery ? '' : ' hidden'}>${SEARCH_CLEAR_ICON_SVG}</button>`
       + '</div>'
-      + `<button class="search-reset-btn" id="search-reset-btn"${canClear ? '' : ' disabled'}>${escapeAttr(t('filter.clearAll'))}</button>`
+      + `<button class="search-reset-btn" id="search-reset-btn" title="${clearAll}" aria-label="${clearAll}"${canClear ? '' : ' disabled'}>${CLEAR_FILTERS_ICON_SVG}<span class="search-reset-label">${clearAll}</span></button>`
     + '</div>'
     + `<button id="btn-board-refresh" class="btn-board-refresh" title="${refreshBoard}" aria-label="${refreshBoard}">${BOARD_REFRESH_ICON_SVG}</button>`
     + '</div>';
@@ -913,7 +926,7 @@ export function renderListContent(tierKeys, tiers, sortTierFn, renderCardFn) {
 
 // ── Board header: sprint order switch (TPT9407) ──
 // Two buttons, the order in force pressed: Oldest first ('asc', the default — the oldest sprint
-// on top, the newest at the bottom) and Newest first ('desc'). The pick is the project's
+// on top, the newest at the bottom) and Newest first ('desc'). The pick is the signed-in user's
 // sprint_sort_order (group-label.js saveSprintSortOrder(), wired by bindSprintOrderSwitch()), so
 // the web app's sprint board shows the same order. Each icon is the sort glyph for its order:
 // a down arrow beside bars that grow (ascending) or shrink (descending) down the list.
@@ -1102,11 +1115,19 @@ export function renderTodoContent(allTasks, tierKeys) {
 
 // ── Search input dynamic width ──
 let _searchMeasurer = null;
+// (TPT9424) Room the icon-only Clear button and its gap take beside the field under the top-nav
+// fit steps (--nav-ctl-h 30px + 6px), so the field and Clear together keep the 320px cap.
+const FIT_CLEAR_ICON_ROOM = 36;
 export function updateSearchInputWidth() {
   const wrap = document.querySelector('.search-input-wrap');
   const input = document.querySelector('.search-input');
   if (!wrap || !input) return;
   const resetBtn = document.getElementById('search-reset-btn');
+  // (TPT9424) Measure on the plain bar: a top-nav fit step turns Clear into an icon, and the widths
+  // below are the bar's own, whatever room the window leaves. fitTopNav() at the end re-applies
+  // the steps the room calls for.
+  const nav = wrap.closest('.top-nav');
+  resetTopNavFit(nav);
 
   // (C1384) Inline X clear button lives inside .search-field, right on top of the input's
   // own right edge. Sync its visibility here — this fn already runs from every path that can
@@ -1126,6 +1147,12 @@ export function updateSearchInputWidth() {
   // so it holds still when typing starts and grows once the phrase is longer. Hidden on narrow
   // screens (offsetWidth 0), the Clear button reserves nothing.
   let desired = MIN;
+  // (TPT9424) The field's own floor and width, without the Clear button: the first word of the
+  // placeholder stays readable however little room the bar has (styles.css .search-field
+  // min-width), and the top-nav fit steps, which lay the field out apart from Clear, size it
+  // from fieldWant.
+  let fieldFloor = 0;
+  let fieldWant = 0;
   if (input.value || input.placeholder) {
     if (!_searchMeasurer) {
       _searchMeasurer = document.createElement('span');
@@ -1147,6 +1174,9 @@ export function updateSearchInputWidth() {
       input.placeholder ? textWidth(input.placeholder) + paddingX + 4 : 0, // 4: rounding slack
       input.value ? textWidth(input.value) + paddingX + 16 : 0, // 16: keep the caret off the edge
     );
+    const placeholderWord = firstWord(input.placeholder);
+    fieldFloor = placeholderWord ? textWidth(placeholderWord) + paddingX + 4 : 0;
+    fieldWant = Math.max(fieldFloor, Math.min(MAX - FIT_CLEAR_ICON_ROOM, contentWidth));
     if (resetBtn && resetBtn.offsetWidth > 0) {
       const gap = 6; // .search-input-wrap gap: 0.35rem ≈ 5.6px
       contentWidth += resetBtn.offsetWidth + gap;
@@ -1155,6 +1185,9 @@ export function updateSearchInputWidth() {
   }
 
   wrap.style.width = desired + 'px';
+  wrap.style.setProperty('--search-floor', fieldFloor + 'px');
+  wrap.style.setProperty('--search-want', (fieldWant || desired) + 'px');
+  fitTopNav(nav);
 }
 
 // (C1384) Inline X inside .search-field — clears ONLY the search phrase. Distinct from
@@ -1401,7 +1434,10 @@ export function refreshFilterBarChrome(app = document.getElementById('app'), rer
     const counts = computeStatusCounts(countDomain);
     statusWrap.classList.toggle('active', state.statusFilter.size > 0);
     const trigger = statusWrap.querySelector('.btn-filter-status');
-    if (trigger) trigger.textContent = statusFilterLabel(counts);
+    // (TPT9424) Write the label span, as for the People trigger below.
+    const triggerLabel = trigger?.querySelector('.status-filter-label');
+    if (triggerLabel) triggerLabel.textContent = statusFilterLabel(counts);
+    else if (trigger) trigger.textContent = statusFilterLabel(counts);
     statusWrap.querySelectorAll('input[type="checkbox"][data-status]').forEach(cb => {
       const checked = isStatusRowChecked(state.statusFilter, cb.dataset.status);
       if (cb.checked !== checked) cb.checked = checked;
@@ -1468,6 +1504,8 @@ export function refreshFilterBarChrome(app = document.getElementById('app'), rer
   const resetBtn = app.querySelector('#search-reset-btn');
   // (C1442) filtersCanBeCleared(): the five narrowing dimensions plus the bare All Tasks scope.
   if (resetBtn) resetBtn.disabled = !filtersCanBeCleared();
+  // (TPT9424) New labels and tag chips change how wide the bar is.
+  fitTopNav(app.querySelector('.top-nav'));
 }
 
 // Filters affect tier visibility at render time, so a DOM-only pass cannot reveal
@@ -1786,24 +1824,64 @@ export function spawnSplitObjectiveTab(taskKey, taskTitle) {
   return tabId;
 }
 
+// ── (TPT9489) Board overlays are modal dialogs ──
+// The overlays the board opens on <body>: Split, Reiterate, the single-card Trello import, the
+// agent assign picker, the bulk agent start and bulk dependencies modals, and (through
+// openImportWizardDialog()) the Trello and Gmail import wizards. The modal (the overlay's only
+// child) becomes a role="dialog" with aria-modal="true", named by the heading `titleId` names and
+// described by `descId` when one is given. While it is up the overlay is a dialog-focus.js layer:
+// Tab and Shift+Tab stay inside it and its `portals` (a list it moves to <body> while open), every
+// other body child is inert, it opens with focus on `initialFocus` (its first control), and
+// release() hands focus back to the element that had it when the overlay opened. Escape is taken
+// in the capture phase, only while the overlay is the top layer, and goes no further: it runs
+// `onEscape`. While `ownsEscape()` says a control of the overlay's own takes the key (an open
+// typeahead list), the key goes to that control instead and stops at the overlay on its way out,
+// so no surface underneath acts on it either. Every way out removes the overlay, then calls
+// release(). (TPT9494) Until then the opener carries dialog-focus.js's data-dialog-opener mark,
+// which keeps a card's action tray shown (styles.css), so its item (Rehash) can take the focus back.
+function openBoardDialog(overlay, { titleId, descId, initialFocus, portals, onEscape, ownsEscape }) {
+  const modal = overlay.firstElementChild;
+  modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-modal', 'true');
+  modal.setAttribute('aria-labelledby', titleId);
+  if (descId) modal.setAttribute('aria-describedby', descId);
+  const focusHandle = activateDialogFocus({ root: overlay, initialFocus, portals });
+  const onKey = (e) => {
+    if (e.key !== 'Escape' || !focusHandle.isTop() || ownsEscape?.()) return;
+    e.preventDefault();
+    e.stopPropagation();
+    onEscape();
+  };
+  document.addEventListener('keydown', onKey, true);
+  overlay.addEventListener('keydown', (e) => { if (e.key === 'Escape') e.stopPropagation(); });
+  return {
+    focusFirst: () => focusHandle.focusFirst(),
+    release() {
+      document.removeEventListener('keydown', onKey, true);
+      focusHandle.close();
+    },
+  };
+}
+
 // ── Split task modal ──
 export function showSplitModal(taskKey, taskTitle, onLoadAndRender) {
   const overlay = document.createElement('div');
   overlay.className = 'split-modal-overlay';
   overlay.innerHTML = `
     <div class="split-modal">
-      <h3>${t('modal.breakIntoSubtasks', { title: escapeAttr(taskTitle) })}</h3>
+      <h3 id="split-modal-title">${t('modal.breakIntoSubtasks', { title: escapeAttr(taskTitle) })}</h3>
       <button class="split-option-btn btn-split-auto"><span class="split-option-icon">✨</span><span class="split-option-label">${t('modal.splitAuto')}</span></button>
       <button class="split-option-btn btn-split-manual"><span class="split-option-icon">+</span><span class="split-option-label">${t('modal.splitManual')}</span></button>
       <button class="btn-split-close" aria-label="${escapeAttr(t('btn.close'))}">&times;</button>
     </div>`;
   document.body.appendChild(overlay);
 
+  // (TPT9489) A modal dialog that opens on its first option: see openBoardDialog().
   const close = () => {
     overlay.remove();
-    document.removeEventListener('keydown', escHandler);
+    dialog.release();
   };
-  function escHandler(e) { if (e.key === 'Escape') close(); }
+  const dialog = openBoardDialog(overlay, { titleId: 'split-modal-title', initialFocus: '.btn-split-auto', onEscape: close });
 
   overlay.querySelector('.btn-split-auto').addEventListener('click', () => {
     if (!spawnSplitObjectiveTab(taskKey, taskTitle)) return; // MAX_TABS hit — toast already shown, modal stays open
@@ -1817,7 +1895,6 @@ export function showSplitModal(taskKey, taskTitle, onLoadAndRender) {
   });
   overlay.querySelector('.btn-split-close').addEventListener('click', close);
   overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
-  document.addEventListener('keydown', escHandler);
 }
 
 // ── Reiterate modal (picker: split / spec / trello) ──
@@ -1826,7 +1903,7 @@ export function showReiterateModal(taskKey, taskTitle, onLoadAndRender) {
   overlay.className = 'reiterate-modal-overlay';
   overlay.innerHTML = `
     <div class="reiterate-modal">
-      <h3>${t('modal.reiterateTitle', { title: escapeAttr(taskTitle) })}</h3>
+      <h3 id="reiterate-modal-title">${t('modal.reiterateTitle', { title: escapeAttr(taskTitle) })}</h3>
       <button class="reiterate-option-btn btn-reiterate-split"><span class="reiterate-option-icon"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" width="16" height="16"><circle cx="4" cy="11" r="2"/><circle cx="4" cy="5" r="2"/><line x1="5.5" y1="6" x2="14" y2="14"/><line x1="5.5" y1="10" x2="14" y2="2"/></svg></span><span class="reiterate-option-label">${t('modal.reiterateSplit')}</span></button>
       <button class="reiterate-option-btn btn-reiterate-spec"><span class="reiterate-option-icon"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" width="16" height="16"><path d="M3 3.5h10a1.5 1.5 0 0 1 1.5 1.5v4.5A1.5 1.5 0 0 1 13 11H7l-3.5 2v-2H3A1.5 1.5 0 0 1 1.5 9.5V5A1.5 1.5 0 0 1 3 3.5z"/></svg></span><span class="reiterate-option-label">${t('modal.reiterateSpec')}</span></button>
       <button class="reiterate-option-btn btn-reiterate-trello"><span class="reiterate-option-icon"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" width="16" height="16"><rect x="2" y="2" width="12" height="12" rx="1.5"/><rect x="4" y="4" width="3" height="7" rx="0.5" fill="currentColor" stroke="none"/><rect x="9" y="4" width="3" height="4" rx="0.5" fill="currentColor" stroke="none"/></svg></span><span class="reiterate-option-label">${t('modal.reiterateTrello')}</span></button>
@@ -1834,11 +1911,13 @@ export function showReiterateModal(taskKey, taskTitle, onLoadAndRender) {
     </div>`;
   document.body.appendChild(overlay);
 
+  // (TPT9489) A modal dialog that opens on its first option: see openBoardDialog(). The Split and
+  // Trello options close it before they open their own, so each hands focus back to this opener.
   const close = () => {
     overlay.remove();
-    document.removeEventListener('keydown', escHandler);
+    dialog.release();
   };
-  function escHandler(e) { if (e.key === 'Escape') close(); }
+  const dialog = openBoardDialog(overlay, { titleId: 'reiterate-modal-title', initialFocus: '.btn-reiterate-split', onEscape: close });
 
   overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
   overlay.querySelector('.btn-reiterate-close').addEventListener('click', close);
@@ -1861,7 +1940,6 @@ export function showReiterateModal(taskKey, taskTitle, onLoadAndRender) {
     close();
     showTrelloImportModal(taskKey, onLoadAndRender);
   });
-  document.addEventListener('keydown', escHandler);
 }
 
 const TRELLO_INLINE_IMAGE_RE = /https:\/\/(?:api\.)?trello\.com\/1\/cards\/[^\s)<>"']*?\/download\/[^\s)<>"']+/g;
@@ -1895,14 +1973,14 @@ export async function showTrelloImportModal(taskKey, onLoadAndRender) {
   overlay.innerHTML = `
     <div class="trello-import-modal">
       <button class="btn-trello-import-close" aria-label="${escapeAttr(t('btn.close'))}">&times;</button>
-      <h3>${t('modal.trelloImportTitle')}</h3>
-      <p class="trello-import-hint">${t('trello.pasteHint')}</p>
+      <h3 id="trello-import-modal-title">${t('modal.trelloImportTitle')}</h3>
+      <p class="trello-import-hint" id="trello-import-modal-hint">${t('trello.pasteHint')}</p>
       <div class="trello-import-row">
-        <input class="trello-card-url-input" placeholder="https://trello.com/c/abc123/..." autocomplete="off">
+        <input class="trello-card-url-input" placeholder="https://trello.com/c/abc123/..." autocomplete="off" aria-labelledby="trello-import-modal-hint">
         <button class="btn-trello-fetch">${t('btn.fetch')}</button>
       </div>
       <p class="trello-import-error" hidden></p>
-      <div class="trello-import-preview" hidden></div>
+      <div class="trello-import-preview task-desc-md" hidden></div>
       <div class="trello-import-actions" hidden>
         <button class="btn-trello-cancel">${t('btn.cancel')}</button>
         <button class="btn-trello-confirm">${t('trello.importIntoDesc')}</button>
@@ -1912,15 +1990,16 @@ export async function showTrelloImportModal(taskKey, onLoadAndRender) {
 
   let fetchedCard = null;
 
+  // (TPT9489) A modal dialog that opens in its URL field, which the hint above it names: see
+  // openBoardDialog().
   const close = () => {
     overlay.remove();
-    document.removeEventListener('keydown', escHandler);
+    dialog.release();
   };
-  function escHandler(e) { if (e.key === 'Escape') close(); }
+  const dialog = openBoardDialog(overlay, { titleId: 'trello-import-modal-title', initialFocus: '.trello-card-url-input', onEscape: close });
   overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
   overlay.querySelector('.btn-trello-import-close').addEventListener('click', close);
   overlay.querySelector('.btn-trello-cancel').addEventListener('click', close);
-  document.addEventListener('keydown', escHandler);
 
   const input = overlay.querySelector('.trello-card-url-input');
   const fetchBtn = overlay.querySelector('.btn-trello-fetch');
@@ -2038,19 +2117,139 @@ export function integrationNotConfigured(data) {
 // wizards below instead of duplicating the escaping/markup once per integration.
 // serviceLabel is the CALLER's own display label ('Gmail'/'Trello'), never nc.service —
 // same "don't let a server string decide display text" rule the web SPA's setupNoticeHtml
-// follows (lib/import-picker-shell.js).
-function buildNotConfiguredHtml(serviceLabel, nc) {
+// follows (lib/import-picker-shell.js). (TPT9485) The heading takes the wizard's `titleId`, so
+// it names the dialog, and the notice opens on its Close button.
+function buildNotConfiguredHtml(serviceLabel, nc, titleId) {
   const vars = nc.missing.map(v => `<li><code>${escapeAttr(v)}</code></li>`).join('');
   const footer = nc.docs
     ? `<p style="margin:0;font-size:.85rem;color:var(--c-text-secondary)">${t('integration.notConfiguredFooter', { doc: escapeAttr(nc.docs) })}</p>`
     : '';
   return `
     <button class="btn-trello-import-close trello-wizard-close" aria-label="${escapeAttr(t('btn.close'))}">&times;</button>
-    <h3>${t('integration.notConfiguredTitle', { service: escapeAttr(serviceLabel) })}</h3>
+    <h3 id="${titleId}">${t('integration.notConfiguredTitle', { service: escapeAttr(serviceLabel) })}</h3>
     <p style="margin:0 0 8px;font-size:0.9rem;color:var(--c-text-secondary)">${t('integration.notConfiguredHint')}</p>
     <ul style="margin:0 0 12px;padding-left:20px">${vars}</ul>
     ${footer}
-    <div class="trello-import-actions"><button class="btn-trello-cancel">${t('btn.close')}</button></div>`;
+    <div class="trello-import-actions"><button class="btn-trello-cancel" data-step-focus>${t('btn.close')}</button></div>`;
+}
+
+// (TPT9478) The wizards' card and thread lists are single-select listboxes: the rows sit in a
+// role="listbox" inside the scrolling list and are role="option" (aria-selected marks the picked
+// one). One row is in the Tab order, the picked one or else the first, and that stop follows the
+// focus. ArrowDown in the search field enters the list; ArrowDown, ArrowUp, Home and End move
+// between rows, and ArrowUp on the first row goes back to the search field. Moving picks nothing,
+// since a pick fetches a preview: Enter or Space picks the focused row through `pick`, the same
+// path a click takes. The loading, empty and error lines replace the listbox as the list's whole
+// content.
+const PICK_OPTION = '[role="option"]';
+
+function pickListHtml(label, rowsHtml) {
+  return `<div class="import-wizard-options" role="listbox" aria-label="${escapeAttr(label)}">${rowsHtml}</div>`;
+}
+
+function pickListOptions(list) {
+  return [...list.querySelectorAll(PICK_OPTION)];
+}
+
+// Marks the picked row (null: none) and makes the Tab stop the picked row, else `stop`, else the
+// first row.
+function markPickOption(list, picked, stop = null) {
+  const options = pickListOptions(list);
+  const tabStop = (picked && options.includes(picked) ? picked : null) || stop || options[0];
+  for (const option of options) {
+    option.classList.toggle('selected', option === picked);
+    option.setAttribute('aria-selected', String(option === picked));
+    option.tabIndex = option === tabStop ? 0 : -1;
+  }
+}
+
+function focusPickOption(list, option) {
+  for (const other of pickListOptions(list)) other.tabIndex = other === option ? 0 : -1;
+  option.focus({ preventScroll: true });
+  option.scrollIntoView?.({ block: 'nearest' });
+}
+
+// Before a list re-render: the id of the row holding focus ('' when focus is elsewhere in the
+// list), or null when focus is outside the list.
+function pickListFocus(list) {
+  const active = document.activeElement;
+  if (!active || !list.contains(active)) return null;
+  return active.closest(PICK_OPTION)?.dataset.id ?? '';
+}
+
+// After it: focus goes back to the row of the same id, or into the search field when that row is
+// gone, so it never stays on a removed node.
+function restorePickListFocus(list, search, id) {
+  if (id === null) return;
+  const again = id ? pickListOptions(list).find((option) => option.dataset.id === id) : null;
+  if (again) focusPickOption(list, again);
+  else search.focus();
+}
+
+function wirePickList(list, search, pick) {
+  list.addEventListener('click', (e) => {
+    const option = e.target.closest(PICK_OPTION);
+    if (option && list.contains(option)) pick(option);
+  });
+  list.addEventListener('keydown', (e) => {
+    const option = e.target.closest(PICK_OPTION);
+    if (!option || !list.contains(option) || e.altKey || e.ctrlKey || e.metaKey) return;
+    const options = pickListOptions(list);
+    const at = options.indexOf(option);
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      if (!e.repeat) pick(option); // a held key would fetch the same preview again and again
+      return;
+    }
+    let next;
+    if (e.key === 'ArrowDown') next = options[Math.min(at + 1, options.length - 1)];
+    else if (e.key === 'ArrowUp') next = at > 0 ? options[at - 1] : search;
+    else if (e.key === 'Home') next = options[0];
+    else if (e.key === 'End') next = options[options.length - 1];
+    else return;
+    e.preventDefault();
+    if (next === search) search.focus();
+    else focusPickOption(list, next);
+  });
+  search.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowDown' || e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
+    const stop = pickListOptions(list).find((option) => option.tabIndex === 0);
+    if (!stop) return;
+    e.preventDefault();
+    focusPickOption(list, stop);
+  });
+}
+
+// (TPT9485) The import wizards are modal dialogs. The modal (the overlay's only child) is a
+// dialog named by the heading of the step on screen: every step's <h3> carries `titleId`, which
+// the modal's aria-labelledby names; on a screen without a heading (the opening check, Gmail's
+// status-check failure) that id resolves to nothing and the name falls back to the wizard's title
+// in aria-label. While the wizard is up its overlay is a dialog-focus.js layer: Tab and Shift+Tab
+// stay inside it, the rest of the window is inert, and closing hands focus back to the element
+// that had it when the wizard opened (the Import… button). Each step marks the control it opens
+// on with data-step-focus (its first field or, on a step without one, the button it offers) and
+// the wizard calls focusStep() once it has rendered the step; until then the modal itself holds
+// focus. Escape closes the wizard only while it is the top layer, in the capture phase, so the
+// surfaces under it never act on the same key. (TPT9489) The dialog, layer and Escape are
+// openBoardDialog()'s, shared with the board's other overlays. Returns `close` for the wizard's ×,
+// Cancel and import paths, and `focusStep`.
+const WIZARD_STEP_FOCUS = '[data-step-focus]';
+
+function openImportWizardDialog(overlay, { titleId, title }) {
+  const modal = overlay.firstElementChild;
+  modal.setAttribute('aria-label', title);
+  modal.tabIndex = -1;
+  const close = () => {
+    overlay.remove();
+    dialog.release();
+  };
+  const dialog = openBoardDialog(overlay, {
+    titleId,
+    initialFocus: () => overlay.querySelector(WIZARD_STEP_FOCUS) || modal,
+    onEscape: close,
+  });
+  overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
+  return { close, focusStep: dialog.focusFirst };
 }
 
 // ── Trello import wizard (multi-step: board select → card pick → preview → create) ──
@@ -2068,13 +2267,8 @@ export async function openTrelloWizard(onLoadAndRender) {
   let selectedCardDetail = null;
   let allCards = [];
 
-  const close = () => {
-    overlay.remove();
-    document.removeEventListener('keydown', escHandler);
-  };
-  function escHandler(e) { if (e.key === 'Escape') close(); }
-  overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
-  document.addEventListener('keydown', escHandler);
+  // (TPT9485) A modal dialog with Escape and backdrop close: see openImportWizardDialog().
+  const { close, focusStep } = openImportWizardDialog(overlay, { titleId: 'tw-title', title: t('modal.trelloImportTitle') });
 
   function buildChecklistMd(checklists) {
     if (!checklists || !checklists.length) return '';
@@ -2104,9 +2298,10 @@ export async function openTrelloWizard(onLoadAndRender) {
   // C1551 — see openGmailWizard's identical helper for the rationale (whole-body swap,
   // nothing useful survives underneath a server-side config fault).
   function renderNotConfigured(nc) {
-    body.innerHTML = buildNotConfiguredHtml('Trello', nc);
+    body.innerHTML = buildNotConfiguredHtml('Trello', nc, 'tw-title');
     body.querySelector('.trello-wizard-close').addEventListener('click', close);
     body.querySelector('.btn-trello-cancel').addEventListener('click', close);
+    focusStep(); // (TPT9485) the swap removed whatever had focus
   }
 
   // ── Step 2: board select ──
@@ -2114,13 +2309,13 @@ export async function openTrelloWizard(onLoadAndRender) {
     clearError();
     body.innerHTML = `
       <button class="btn-trello-import-close trello-wizard-close" aria-label="${escapeAttr(t('btn.close'))}">&times;</button>
-      <h3>${t('trello.selectBoard')}</h3>
+      <h3 id="tw-title">${t('trello.selectBoard')}</h3>
       <div class="trello-wizard-field">
-        <label class="trello-wizard-label">${t('trello.workspace')}</label>
-        <select class="trello-wizard-select" id="tw-workspace-select"><option value="">${t('common.loading')}</option></select>
+        <label class="trello-wizard-label" for="tw-workspace-select">${t('trello.workspace')}</label>
+        <select class="trello-wizard-select" id="tw-workspace-select" data-step-focus><option value="">${t('common.loading')}</option></select>
       </div>
       <div class="trello-wizard-field">
-        <label class="trello-wizard-label">${t('trello.board')}</label>
+        <label class="trello-wizard-label" for="tw-board-select">${t('trello.board')}</label>
         <select class="trello-wizard-select" id="tw-board-select" disabled><option value="">${t('trello.selectWorkspaceFirst')}</option></select>
       </div>
       <div class="trello-import-actions">
@@ -2129,6 +2324,7 @@ export async function openTrelloWizard(onLoadAndRender) {
       </div>`;
     body.querySelector('.trello-wizard-close').addEventListener('click', close);
     body.querySelector('.btn-trello-cancel').addEventListener('click', close);
+    focusStep(); // (TPT9485) the workspace select
 
     const wsSelect = body.querySelector('#tw-workspace-select');
     const boardSelect = body.querySelector('#tw-board-select');
@@ -2205,17 +2401,20 @@ export async function openTrelloWizard(onLoadAndRender) {
   }
 
   // ── Step 3: card list + search + preview + create ──
+  // (TPT9467) The action row stays put, like step 2's: Cancel is always there, and "Use as
+  // Objective" is disabled until the picked card's preview has loaded — before a pick, over an
+  // empty or failed list, while a card loads and while its import runs.
   async function showStep3() {
     clearError();
     body.innerHTML = `
       <button class="btn-trello-import-close trello-wizard-close" aria-label="${escapeAttr(t('btn.close'))}">&times;</button>
-      <h3>${t('modal.trelloImportTitle')}</h3>
-      <input class="trello-wizard-search" placeholder="${escapeAttr(t('trello.searchCardsPlaceholder'))}" autocomplete="off">
+      <h3 id="tw-title">${t('modal.trelloImportTitle')}</h3>
+      <input class="trello-wizard-search" placeholder="${escapeAttr(t('trello.searchCardsPlaceholder'))}" autocomplete="off" data-step-focus>
       <div class="trello-wizard-card-list" id="tw-card-list"><div class="trello-wizard-loading">${t('trello.loadingCards')}</div></div>
-      <div class="trello-import-preview trello-wizard-preview" id="tw-preview" hidden></div>
-      <div class="trello-import-actions" id="tw-actions" hidden>
+      <div class="trello-import-preview trello-wizard-preview task-desc-md" id="tw-preview" hidden></div>
+      <div class="trello-import-actions" id="tw-actions">
         <button class="btn-trello-cancel">${t('btn.cancel')}</button>
-        <button class="btn-trello-confirm" id="tw-use-objective-btn">${t('btn.useAsObjective')}</button>
+        <button class="btn-trello-confirm" id="tw-use-objective-btn" disabled>${t('btn.useAsObjective')}</button>
       </div>`;
     body.querySelector('.trello-wizard-close').addEventListener('click', close);
     body.querySelector('.btn-trello-cancel').addEventListener('click', close);
@@ -2223,8 +2422,12 @@ export async function openTrelloWizard(onLoadAndRender) {
     const searchInput = body.querySelector('.trello-wizard-search');
     const cardList = body.querySelector('#tw-card-list');
     const previewEl = body.querySelector('#tw-preview');
-    const actionsEl = body.querySelector('#tw-actions');
     const importBtn = body.querySelector('#tw-use-objective-btn');
+    let importing = false;
+    // (TPT9478) The cards are a listbox the keyboard can pick from (wirePickList()), and the step
+    // opens with focus in its search field (focusStep()), one ArrowDown or Tab away from them.
+    wirePickList(cardList, searchInput, (el) => selectCard(el, allCards.find(c => c.id === el.dataset.id)));
+    focusStep();
 
     // Load cards
     try {
@@ -2249,32 +2452,36 @@ export async function openTrelloWizard(onLoadAndRender) {
       renderCardList(filtered);
     });
 
+    // (TPT9478) A filter keeps the pick on screen and focus where it was: on the card of the same
+    // id, or in the search field when the filter dropped that card.
     function renderCardList(cards) {
+      const focusId = pickListFocus(cardList);
       if (!cards.length) {
         cardList.innerHTML = `<p class="trello-wizard-empty">${t('trello.noCards')}</p>`;
+        restorePickListFocus(cardList, searchInput, focusId);
         return;
       }
-      cardList.innerHTML = cards.map(c =>
-        `<div class="trello-wizard-card-item" data-id="${escapeAttr(c.id)}"><span class="trello-card-name">${escapeAttr(c.name)}</span>${c.listName ? `<span class="trello-card-list-badge">${escapeAttr(c.listName)}</span>` : ''}<span class="trello-card-status-badge ${c.dueComplete ? 'done' : 'open'}">${c.dueComplete ? t('common.done') : t('common.open')}</span></div>`
-      ).join('');
-      cardList.querySelectorAll('.trello-wizard-card-item').forEach(el => {
-        el.addEventListener('click', () => selectCard(el, cards.find(c => c.id === el.dataset.id)));
-      });
+      cardList.innerHTML = pickListHtml(t('trello.cardListLabel'), cards.map(c =>
+        `<div class="trello-wizard-card-item" role="option" aria-selected="false" tabindex="-1" data-id="${escapeAttr(c.id)}"><span class="trello-card-name">${escapeAttr(c.name)}</span>${c.listName ? `<span class="trello-card-list-badge">${escapeAttr(c.listName)}</span>` : ''}<span class="trello-card-status-badge ${c.dueComplete ? 'done' : 'open'}">${c.dueComplete ? t('common.done') : t('common.open')}</span></div>`
+      ).join(''));
+      markPickOption(cardList, selectedCard && pickListOptions(cardList).find(o => o.dataset.id === selectedCard.id) || null);
+      restorePickListFocus(cardList, searchInput, focusId);
     }
 
     async function selectCard(el, card) {
+      if (importing) return; // the picked card is being imported; the list waits for it
       clearError();
-      cardList.querySelectorAll('.trello-wizard-card-item').forEach(i => i.classList.remove('selected'));
-      el.classList.add('selected');
+      markPickOption(cardList, el);
       selectedCard = card;
       selectedCardDetail = null;
       previewEl.hidden = true;
-      actionsEl.hidden = true;
       importBtn.disabled = true;
 
       try {
         const r = await fetch(`/api/trello/cards/${encodeURIComponent(card.id)}`);
         const data = await r.json().catch(() => ({}));
+        // (TPT9467) A later pick owns the preview and the button: drop a reply that lands after it.
+        if (selectedCard !== card) return;
         if (!r.ok) {
           const nc = integrationNotConfigured(data);
           if (nc) { renderNotConfigured(nc); return; }
@@ -2288,15 +2495,19 @@ export async function openTrelloWizard(onLoadAndRender) {
         // Capture detail-fetch data (with proxied image URLs) for prompt building
         selectedCardDetail = { name: data.name, desc, checklists: data.checklists, attachments: data.attachments };
         previewEl.hidden = false;
-        actionsEl.hidden = false;
         importBtn.disabled = false;
       } catch (err) {
+        if (selectedCard !== card) return;
         showError(t('common.networkError', { msg: err.message }));
       }
     }
 
     importBtn.addEventListener('click', async () => {
-      if (!selectedCard) return;
+      if (importBtn.disabled || !selectedCard || !selectedCardDetail) return;
+      // (TPT9467) Busy while the card's images upload, so a second click cannot open a second tab.
+      importing = true;
+      importBtn.disabled = true;
+      importBtn.textContent = t('trello.importing');
       const detail = selectedCardDetail;
       const title = (detail ? detail.name : null) || selectedCard.name || '';
       const body_ = detail ? detail.desc : rewriteTrelloInlineImages(selectedCard.desc || '');
@@ -2314,6 +2525,7 @@ export async function openTrelloWizard(onLoadAndRender) {
       } catch (err) {
         console.warn('[trello] card images fetch failed:', err.message);
       }
+      if (!overlay.isConnected) return; // closed (Cancel, ×, Escape) while the images uploaded
 
       // Build attachment markdown — prefer uploaded project images, fallback to proxy URLs
       let attMd;
@@ -2333,7 +2545,13 @@ export async function openTrelloWizard(onLoadAndRender) {
       const prompt = parts.join('\n\n');
 
       // (C1162) Own tab per import, keyed to card title — not the focused tab.
-      if (!window.TipTask?.chatUI?.spawnObjectiveTab?.(prompt, { title })) return; // MAX_TABS hit, wizard stays open
+      if (!window.TipTask?.chatUI?.spawnObjectiveTab?.(prompt, { title })) {
+        // MAX_TABS hit (spawnObjectiveTab() says so in a toast): the wizard stays open, ready again.
+        importing = false;
+        importBtn.disabled = false;
+        importBtn.textContent = t('btn.useAsObjective');
+        return;
+      }
       close();
       // Populate the textarea after render (same as recipe-sidebar.js:106-113)
       const ta = document.getElementById('chat-input');
@@ -2377,13 +2595,8 @@ export async function openGmailWizard(onLoadAndRender) {
   let selectedThread = null;
   let selectedThreadDetail = null;
 
-  const close = () => {
-    overlay.remove();
-    document.removeEventListener('keydown', escHandler);
-  };
-  function escHandler(e) { if (e.key === 'Escape') close(); }
-  overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
-  document.addEventListener('keydown', escHandler);
+  // (TPT9485) A modal dialog with Escape and backdrop close: see openImportWizardDialog().
+  const { close, focusStep } = openImportWizardDialog(overlay, { titleId: 'gw-title', title: t('gmail.importTitle') });
 
   function showError(msg) {
     let el = modal.querySelector('.gmail-wizard-error');
@@ -2405,23 +2618,26 @@ export async function openGmailWizard(onLoadAndRender) {
   // swap because there is nothing useful to keep underneath: the server, not the user's
   // connection, is what's unconfigured.
   function renderNotConfigured(nc) {
-    body.innerHTML = buildNotConfiguredHtml('Gmail', nc);
+    body.innerHTML = buildNotConfiguredHtml('Gmail', nc, 'gw-title');
     body.querySelector('.trello-wizard-close').addEventListener('click', close);
     body.querySelector('.btn-trello-cancel').addEventListener('click', close);
+    focusStep(); // (TPT9485) the swap removed whatever had focus
   }
 
   // ── Step 1: show search ──
+  // (TPT9467) As in the Trello wizard's card step: Cancel is always there, and "Use as Objective"
+  // is disabled until the picked thread's preview has loaded.
   async function showSearchStep() {
     clearError();
     body.innerHTML = `
       <button class="btn-trello-import-close trello-wizard-close" aria-label="${escapeAttr(t('btn.close'))}">&times;</button>
-      <h3>${t('gmail.importTitle')}</h3>
-      <input class="gmail-wizard-search" placeholder="${escapeAttr(t('gmail.searchPlaceholder'))}" autocomplete="off">
+      <h3 id="gw-title">${t('gmail.importTitle')}</h3>
+      <input class="gmail-wizard-search" placeholder="${escapeAttr(t('gmail.searchPlaceholder'))}" autocomplete="off" data-step-focus>
       <div class="gmail-wizard-thread-list" id="gw-thread-list"><div class="gmail-wizard-loading">${t('gmail.loadingThreads')}</div></div>
-      <div class="trello-import-preview gmail-wizard-preview" id="gw-preview" hidden></div>
-      <div class="trello-import-actions" id="gw-actions" hidden>
+      <div class="trello-import-preview gmail-wizard-preview task-desc-md" id="gw-preview" hidden></div>
+      <div class="trello-import-actions" id="gw-actions">
         <button class="btn-trello-cancel">${t('btn.cancel')}</button>
-        <button class="btn-trello-confirm" id="gw-use-objective-btn">${t('btn.useAsObjective')}</button>
+        <button class="btn-trello-confirm" id="gw-use-objective-btn" disabled>${t('btn.useAsObjective')}</button>
       </div>`;
     body.querySelector('.trello-wizard-close').addEventListener('click', close);
     body.querySelector('.btn-trello-cancel').addEventListener('click', close);
@@ -2429,12 +2645,18 @@ export async function openGmailWizard(onLoadAndRender) {
     const searchInput = body.querySelector('.gmail-wizard-search');
     const threadList = body.querySelector('#gw-thread-list');
     const previewEl = body.querySelector('#gw-preview');
-    const actionsEl = body.querySelector('#gw-actions');
     const useBtn = body.querySelector('#gw-use-objective-btn');
+    let shownThreads = [];
+    // (TPT9478) The threads are a listbox the keyboard can pick from (wirePickList()), and the step
+    // opens with focus in its search field (focusStep()), one ArrowDown or Tab away from them.
+    wirePickList(threadList, searchInput, (el) => selectThread(el, shownThreads.find(th => th.id === el.dataset.id)));
+    focusStep();
 
     // Stale-response guard
     let latestSeq = 0;
 
+    // (TPT9478) Every reply replaces the list; focus that was in it goes back to the thread of the
+    // same id, or into the search field (restorePickListFocus()).
     async function fetchThreads(q) {
       const seq = ++latestSeq;
       try {
@@ -2445,17 +2667,21 @@ export async function openGmailWizard(onLoadAndRender) {
         if (!r.ok) {
           const nc = integrationNotConfigured(data);
           if (nc) { renderNotConfigured(nc); return; }
+          const focusId = pickListFocus(threadList);
           if (data.error === 'not_connected') {
             threadList.innerHTML = `<p class="gmail-wizard-empty">${t('gmail.notConnected')}</p>`;
           } else {
-            threadList.innerHTML = `<p class="gmail-wizard-error" style="margin:8px 12px">${escapeAttr(t('gmail.errLoadThreads'))}</p>`;
+            threadList.innerHTML = `<p class="gmail-wizard-error-inline">${escapeAttr(t('gmail.errLoadThreads'))}</p>`;
           }
+          restorePickListFocus(threadList, searchInput, focusId);
           return;
         }
         renderThreadList(data);
       } catch (err) {
         if (seq !== latestSeq) return;
-        threadList.innerHTML = `<p class="gmail-wizard-error" style="margin:8px 12px">${t('common.networkError', { msg: escapeAttr(err.message) })}</p>`;
+        const focusId = pickListFocus(threadList);
+        threadList.innerHTML = `<p class="gmail-wizard-error-inline">${t('common.networkError', { msg: escapeAttr(err.message) })}</p>`;
+        restorePickListFocus(threadList, searchInput, focusId);
       }
     }
 
@@ -2468,36 +2694,39 @@ export async function openGmailWizard(onLoadAndRender) {
       debounceTimer = setTimeout(() => fetchThreads(searchInput.value.trim()), 300);
     });
 
+    // (TPT9478) A reply keeps the pick on screen whenever it lists the picked thread.
     function renderThreadList(threads) {
+      const focusId = pickListFocus(threadList);
+      shownThreads = threads;
       if (!threads.length) {
         threadList.innerHTML = `<p class="gmail-wizard-empty">${t('gmail.noThreads')}</p>`;
+        restorePickListFocus(threadList, searchInput, focusId);
         return;
       }
-      threadList.innerHTML = threads.map(th =>
-        `<div class="gmail-wizard-thread-item" data-id="${escapeAttr(th.id)}">
+      threadList.innerHTML = pickListHtml(t('gmail.threadListLabel'), threads.map(th =>
+        `<div class="gmail-wizard-thread-item" role="option" aria-selected="false" tabindex="-1" data-id="${escapeAttr(th.id)}">
           <div class="gmail-wizard-thread-subject">${escapeAttr(th.subject || t('gmail.noSubject'))}</div>
           <div class="gmail-wizard-thread-meta">${escapeAttr(th.from || '')}${th.date ? ' · ' + escapeAttr(th.date) : ''}</div>
           ${th.snippet ? `<div class="gmail-wizard-thread-snippet">${escapeAttr(th.snippet)}</div>` : ''}
         </div>`
-      ).join('');
-      threadList.querySelectorAll('.gmail-wizard-thread-item').forEach(el => {
-        el.addEventListener('click', () => selectThread(el, threads.find(th => th.id === el.dataset.id)));
-      });
+      ).join(''));
+      markPickOption(threadList, selectedThread && pickListOptions(threadList).find(o => o.dataset.id === selectedThread.id) || null);
+      restorePickListFocus(threadList, searchInput, focusId);
     }
 
     async function selectThread(el, thread) {
       clearError();
-      threadList.querySelectorAll('.gmail-wizard-thread-item').forEach(i => i.classList.remove('selected'));
-      el.classList.add('selected');
+      markPickOption(threadList, el);
       selectedThread = thread;
       selectedThreadDetail = null;
       previewEl.hidden = true;
-      actionsEl.hidden = true;
       useBtn.disabled = true;
 
       try {
         const r = await fetch(`/api/gmail/threads/${encodeURIComponent(thread.id)}`);
         const data = await r.json().catch(() => ({}));
+        // (TPT9467) A later pick owns the preview and the button: drop a reply that lands after it.
+        if (selectedThread !== thread) return;
         if (!r.ok) {
           const nc = integrationNotConfigured(data);
           if (nc) { renderNotConfigured(nc); return; }
@@ -2513,15 +2742,15 @@ export async function openGmailWizard(onLoadAndRender) {
         const previewMd = `### ${data.subject || t('gmail.noSubject')}\n\n${msgsMd}`;
         previewEl.innerHTML = renderMarkdown(previewMd);
         previewEl.hidden = false;
-        actionsEl.hidden = false;
         useBtn.disabled = false;
       } catch (err) {
+        if (selectedThread !== thread) return;
         showError(t('common.networkError', { msg: err.message }));
       }
     }
 
     useBtn.addEventListener('click', () => {
-      if (!selectedThread) return;
+      if (useBtn.disabled || !selectedThread || !selectedThreadDetail) return;
       const detail = selectedThreadDetail;
       const subject = (detail?.subject) || selectedThread.subject || t('gmail.noSubject');
       const msgsMd = detail
@@ -2563,16 +2792,18 @@ export async function openGmailWizard(onLoadAndRender) {
       showSearchStep();
     } else {
       // Not connected — show connect prompt
+      // (TPT9485) The step opens on the one thing it offers, its Connect Gmail button.
       body.innerHTML = `
         <button class="btn-trello-import-close trello-wizard-close" aria-label="${escapeAttr(t('btn.close'))}">&times;</button>
-        <h3>${t('gmail.connectTitle')}</h3>
+        <h3 id="gw-title">${t('gmail.connectTitle')}</h3>
         <p style="font-size:0.9rem;color:var(--c-text-secondary);margin:0">${t('gmail.connectHint')}</p>
         <div class="trello-import-actions">
           <button class="btn-trello-cancel">${t('btn.cancel')}</button>
-          <button class="btn-trello-confirm" id="gw-connect-btn">${t('gmail.connectTitle')}</button>
+          <button class="btn-trello-confirm" id="gw-connect-btn" data-step-focus>${t('gmail.connectTitle')}</button>
         </div>`;
       body.querySelector('.trello-wizard-close').addEventListener('click', close);
       body.querySelector('.btn-trello-cancel').addEventListener('click', close);
+      focusStep();
       body.querySelector('#gw-connect-btn').addEventListener('click', () => {
         // C1551 — must check res.ok/parse the body before deciding what happened: the
         // pre-existing code only checked `d.url` truthiness, so a 503 body (no `.url`,
@@ -2592,9 +2823,10 @@ export async function openGmailWizard(onLoadAndRender) {
     body.innerHTML = `
       <button class="btn-trello-import-close trello-wizard-close" aria-label="${escapeAttr(t('btn.close'))}">&times;</button>
       <p class="gmail-wizard-error" style="margin:0">${t('gmail.errCheckStatus', { msg: escapeAttr(err.message) })}</p>
-      <div class="trello-import-actions"><button class="btn-trello-cancel">${t('btn.close')}</button></div>`;
+      <div class="trello-import-actions"><button class="btn-trello-cancel" data-step-focus>${t('btn.close')}</button></div>`;
     body.querySelector('.trello-wizard-close').addEventListener('click', close);
     body.querySelector('.btn-trello-cancel').addEventListener('click', close);
+    focusStep(); // (TPT9485) no heading: the dialog keeps the wizard's title as its name
   }
 }
 
@@ -2611,6 +2843,8 @@ export function showDeleteConfirmModal(taskId, taskTitle, onDone) {
       </div>
     </div>`;
   document.body.appendChild(overlay);
+  // (TPT9494) Opened from a card's action tray, the Delete item keeps dialog-focus.js's
+  // data-dialog-opener mark until close(), so its tray stays shown and the item takes the focus back.
   const focusHandle = activateDialogFocus({ root: overlay, initialFocus: '.btn-cancel' });
   const close = () => {
     overlay.remove();
@@ -3326,25 +3560,42 @@ let _bulkFetchActiveSessions = null;
 let _bulkChanges = {};
 let _bulkApplying = false;
 
-// (TPT9212) What the bulk Model select offers for one agent: its available models as option rows,
-// and the project's configured default for it. Claude and Codex list the model registry
-// (agentModelOptions(): the live list once GET /api/agent-models has answered, the static one
-// before) and take CLAUDE_MODEL / CODEX_MODEL from GET /api/config — 'opusplan' when Claude's is
-// unset, the model its launches fall back to; an unset Codex default ('') names none. Pi lists the
-// rows a task can start on, and its default is the first: the row a start without a model runs.
-function _bulkModelSource(agent) {
+// (TPT9212) The models the bulk agent menu offers for one agent — (TPT9456) the Model rows of
+// its flyout, `{ value, label, title, isLatest }` — and the project's configured default for it.
+// Claude and Codex list the model registry (agentModelOptions(): the live list once
+// GET /api/agent-models has answered, the static one before), each row titled with its id (when
+// the label differs) and description, and take CLAUDE_MODEL / CODEX_MODEL from GET /api/config —
+// 'opusplan' when Claude's is unset, the model its launches fall back to; an unset Codex default
+// ('') names none. Pi lists the rows a task can start on (_piModelOptions()), and its default is
+// the first: the row a start without a model runs. (TPT9457) The Task Edit modal's Agent menu
+// lists the same models (taskAgentMenu()), with the defaults of the project config it opened with.
+function _bulkModelSource(agent, cfg = _cachedProjectConfig || {}) {
   if (agent === 'claude' || agent === 'codex') {
-    const cfg = _cachedProjectConfig || {};
     return {
-      models: agentModelOptions(agent).map(m => ({ value: m.value, label: m.label, title: m.description || '', isLatest: m.isLatest === true })),
+      models: agentModelOptions(agent).map(m => ({
+        value: m.value,
+        label: m.label || m.value,
+        title: [m.label && m.label !== m.value ? m.value : '', m.description || ''].filter(Boolean).join('\n'),
+        isLatest: m.isLatest === true,
+      })),
       configuredDefault: agent === 'claude' ? (cfg.CLAUDE_MODEL || 'opusplan') : (cfg.CODEX_MODEL || ''),
     };
   }
   if (agent === 'pi') {
     const rows = piTaskModelIds(state.objectiveProviders);
-    return { models: rows.map(id => ({ value: id, label: shortModelName(id), title: id })), configuredDefault: rows[0] || '' };
+    return { models: _piModelOptions(rows), configuredDefault: rows[0] || '' };
   }
   return { models: [], configuredDefault: '' };
+}
+
+// (TPT9456) Pi rows as model options, each under its model's name — shortModelName(), the part
+// after the last '/' — with the full id as its title. Rows whose names collide keep the full id
+// as their label, so the same model from two providers never shows twice under one name.
+function _piModelOptions(ids) {
+  const key = (id) => shortModelName(id).toLowerCase();
+  const seen = new Map();
+  for (const id of ids) seen.set(key(id), (seen.get(key(id)) || 0) + 1);
+  return ids.map(id => ({ value: id, label: seen.get(key(id)) > 1 ? id : shortModelName(id), title: id }));
 }
 
 // (TPT9212) The model the staged agent is saved with — what the Model select shows and Apply writes.
@@ -3483,10 +3734,10 @@ export function initBulkActionBar(onLoadAndRender, opts = {}) {
   // for-bound label instead, the custom agent picker gets aria-labelledby.
   // (TPT9159) The fields only stage changes; Reset/Apply close the edit group. The Design
   // mode toggle's <label> wraps just its own checkbox, never the agent picker.
-  // (TPT9212) The Model select sits between the agent picker and Design mode, inside the Agent
-  // field: it is part of the agent change. Its <label for> is a sibling, never a wrapper.
   // (TPT9323) The agent picker is the 2-in-1 Agent + Effort menu (rebuildAgentOptions()); the
-  // hidden #bulk-agent-hint is its trigger's accessible description.
+  // hidden #bulk-agent-hint is its trigger's accessible description. (TPT9456) Its flyouts list
+  // each agent's models by name as well, so the model is picked there and the trigger names it;
+  // no separate Model select sits beside the picker any more.
   // (TPT9322) Permission mode is always offered; Cowboy-Coding mode joins it only while Bypass
   // is staged (_syncBulkCowboyOptions()). The .bulk-field-pair keeps the two on one row when
   // the edit fields wrap, like the Task Edit modal's Cowboy row right under Permission mode.
@@ -3504,7 +3755,7 @@ export function initBulkActionBar(onLoadAndRender, opts = {}) {
     <div class="bulk-group bulk-group--edit">
       <div class="bulk-field bulk-move-label bulk-move-priority-label" data-bulk-field="priority"><label class="bulk-field-label bulk-move-text" for="bulk-move-input">${t('bulk.moveTo')}</label><div class="sprint-combo sprint-combo--plain bulk-priority-combo" data-id="__bulk__" data-current=""><input id="bulk-move-input" class="sprint-combo-input" type="text" readonly placeholder="${escapeAttr(t('bulk.moveToPlaceholder'))}"><div class="sprint-combo-dropdown" hidden></div></div></div>
       <div class="bulk-field bulk-move-label" data-bulk-field="status"><label class="bulk-field-label bulk-status-text" for="bulk-status-select">${t('bulk.status')}</label><select id="bulk-status-select" class="bulk-status-select" aria-label="${escapeAttr(t('bulk.status'))}"></select></div>
-      <div class="bulk-field bulk-move-label" data-bulk-field="agent"><span class="bulk-field-label bulk-agent-text" id="bulk-agent-label">${t('bulk.agent')}</span><span class="bulk-agent-picker-slot"></span><span id="bulk-agent-hint" hidden>${escapeAttr(t('bulk.agentHint'))}</span><span class="bulk-model" hidden><label class="bulk-field-label bulk-model-text" for="bulk-model-select">${t('bulk.model')}</label><select id="bulk-model-select" class="bulk-model-select" aria-describedby="bulk-model-hint" title="${escapeAttr(t('bulk.modelHint'))}"></select><span id="bulk-model-hint" hidden>${escapeAttr(t('bulk.modelHint'))}</span></span><label class="bulk-design-mode" hidden title="${escapeAttr(t('bulk.designModeHint'))}"><input type="checkbox" class="bulk-design-mode-input"><span class="bulk-design-mode-text">${t('bulk.designMode')}</span></label></div>
+      <div class="bulk-field bulk-move-label" data-bulk-field="agent"><span class="bulk-field-label bulk-agent-text" id="bulk-agent-label">${t('bulk.agent')}</span><span class="bulk-agent-picker-slot"></span><span id="bulk-agent-hint" hidden>${escapeAttr(t('bulk.agentHint'))}</span><label class="bulk-design-mode" hidden title="${escapeAttr(t('bulk.designModeHint'))}"><input type="checkbox" class="bulk-design-mode-input"><span class="bulk-design-mode-text">${t('bulk.designMode')}</span></label></div>
       <div class="bulk-field bulk-move-label bulk-assignee-label" data-bulk-field="assignee"><label class="bulk-field-label bulk-assignee-text" for="bulk-assignee-input">${t('bulk.assignee')}</label><span class="bulk-assignee-picker-slot"></span></div>
       <div class="bulk-field-pair">
         <div class="bulk-field bulk-move-label" data-bulk-field="permissionMode"><label class="bulk-field-label bulk-permission-mode-text" for="bulk-permission-mode-select">${t('bulk.permissionMode')}</label><select id="bulk-permission-mode-select" class="bulk-permission-mode-select" aria-describedby="bulk-permission-mode-hint" title="${escapeAttr(t('bulk.permissionModeHint'))}"></select><span id="bulk-permission-mode-hint" hidden>${escapeAttr(t('bulk.permissionModeHint'))}</span></div>
@@ -3752,8 +4003,8 @@ export function initBulkActionBar(onLoadAndRender, opts = {}) {
       : isBacklog ? 0
       : Number(changes.priority);
 
-    // (TPT9212) The model the Model select shows — the explicit pick or the agent's resolved
-    // default — rides with the agent on every task that takes the agent change.
+    // (TPT9212) The model the agent menu names — (TPT9456) a flyout model pick, else the agent's
+    // resolved default — rides with the agent on every task that takes the agent change.
     const model = changes.agent ? _bulkAgentModel(changes) : null;
 
     _bulkApplying = true;
@@ -3830,39 +4081,46 @@ export function initBulkActionBar(onLoadAndRender, opts = {}) {
   // (TPT9159) Picking an agent only stages it; the "Change agent…" option unstages it. A
   // selection where no task can change agent (all in progress or canceled) is refused at once,
   // as before; Apply checks again against the selection it then has.
-  // (TPT9212) Another agent drops the Model pick (stageBulkAgent()), so the Model select starts
-  // on the new agent's default, then repaints once fresh project defaults and models arrive.
+  // (TPT9212) Another agent drops the model pick (stageBulkAgent()), so the new agent starts on
+  // its own default, and the picker repaints once fresh project defaults and models arrive.
   // (TPT9323) An Effort flyout pick carries `effort` (a level, or null for Agent default) and
-  // stages it with the agent (stageBulkEffort()); a row pick stages the agent alone, so the
-  // tasks keep their own effort unless the same agent's level was already staged.
-  function stageAgent(agentId, { piModel = null, effort } = {}) {
+  // stages it with the agent; a row pick stages the agent alone, so the tasks keep their own
+  // effort unless the same agent's level was already staged. (TPT9456) A Model row of a flyout
+  // carries `model` the same way: stageBulkMenuPick() stages the agent, then its model or effort.
+  function stageAgent(agentId, { piModel = null, model, effort } = {}) {
     const ids = [...state.selectedCardIds];
     if (agentId && ids.length && ids.every(id => isAgentLocked(_bulkCardStatus(id)))) {
       showToast(t('bulk.allLocked'), 'error');
       rebuildAgentOptions();
       return;
     }
-    _bulkChanges = stageBulkAgent(_bulkChanges, agentId, piModel);
-    if (effort !== undefined) _bulkChanges = stageBulkEffort(_bulkChanges, effort);
-    // The trigger shows the staged agent and effort, so it is re-rendered from the record.
+    _bulkChanges = stageBulkMenuPick(_bulkChanges, agentId, { model: model ?? (piModel || undefined), effort });
+    // The trigger shows the staged agent, model and effort, so it is re-rendered from the record.
     rebuildAgentOptions();
     syncBulkChanges();
     if (agentId && agentId !== 'human') {
-      void _refreshBulkModelSources().then(() => { if (bar.isConnected) syncBulkChanges(); });
+      void _refreshBulkModelSources().then(() => {
+        if (!bar.isConnected) return;
+        rebuildAgentOptions({ refresh: true });
+        syncBulkChanges();
+      });
     }
   }
 
-  // (TPT9323) The 2-in-1 menu's Effort flyout beside Claude Code and Codex: Agent default (saved
-  // as a cleared effort), then the Task Edit modal's levels, with their labels. `current` is the
-  // staged effort: undefined when none is staged, null for Agent default.
+  // (TPT9323) The 2-in-1 menu: the flyout to the right of an agent row. (TPT9456) Each of
+  // Claude Code, Codex and Pi lists its models by name under a "Model" caption (_bulkModelSource():
+  // every registry model, every Pi row a task can start on); Claude Code and Codex then keep the
+  // Effort levels below: Agent default (saved as a cleared effort) and the Task Edit modal's
+  // levels. `model` is the model the staged agent is saved with (the explicit pick, else its
+  // resolved default), checked in its flyout and named in the trigger; `effort` is the staged
+  // effort: undefined when none is staged, null for Agent default. (TPT9457) The captions and
+  // levels come from agentFlyoutMenu(), shared with the Task Edit modal's Agent menu.
   function bulkEffortMenu() {
-    return {
-      agents: BULK_EFFORT_AGENTS,
-      heading: t('field.effort'),
-      levels: [{ value: '', label: t('effort.inherit') }, ...EFFORT_LEVELS.map(value => ({ value, label: t(EFFORT_LABELS[value]) }))],
-      current: _bulkChanges.effort,
-      tagTitle: (level) => t('badge.effort', { level }),
-    };
+    return agentFlyoutMenu({
+      models: Object.fromEntries(Object.keys(BULK_MODEL_FIELDS).map(agent => [agent, _bulkModelSource(agent).models])),
+      model: _bulkAgentModel(_bulkChanges),
+      effort: _bulkChanges.effort,
+    });
   }
 
   // `refresh` is a board refresh (updateBulkActionBar()): (TPT9323) it leaves an open menu alone,
@@ -3875,16 +4133,20 @@ export function initBulkActionBar(onLoadAndRender, opts = {}) {
     if (refresh && current?._portaledDropdown) return;
     const hadFocus = slot.contains(document.activeElement);
     const ids = _taskStartAgentIds();
-    // A staged agent the project can no longer run is dropped, like a deleted status.
+    // A staged agent the project can no longer run is dropped, like a deleted status, and so is
+    // (TPT9212) a model pick the staged agent no longer offers: it goes back on its default.
     if (_bulkChanges.agent && !ids.includes(_bulkChanges.agent)) _bulkChanges = stageBulkAgent(_bulkChanges, '');
-    // (TPT9212) The picker names the agent only; a Pi row is picked in the Model select beside it.
-    slot.innerHTML = renderAgentPicker('bulkAgent', _bulkChanges.agent || '', false, ids, null, { emptyLabel: t('bulk.agentPlaceholder'), effort: bulkEffortMenu() });
+    if (_bulkChanges.model && !_bulkModelSource(_bulkChanges.agent).models.some(m => m.value === _bulkChanges.model)) {
+      _bulkChanges = stageBulkModel(_bulkChanges, '');
+    }
+    // (TPT9456) The rows name the agents; each agent's models are rows of its flyout.
+    slot.innerHTML = renderAgentPicker('bulkAgent', _bulkChanges.agent || '', false, ids, null, { emptyLabel: t('bulk.agentPlaceholder'), menu: bulkEffortMenu() });
     const picker = slot.querySelector('.agent-picker');
     if (picker) initAgentPicker(picker, { onChange: (agentId, opts) => stageAgent(agentId, opts) });
     const trigger = slot.querySelector('.agent-picker-trigger');
     if (!trigger) return;
-    // Named "Agent" plus what the trigger shows (agent and effort); the hint says where the
-    // effort levels are, after the Pi pin hint when there is one.
+    // Named "Agent" plus what the trigger shows (agent, model and effort); the hint says where
+    // the models and effort levels are, after the Pi pin hint when there is one.
     trigger.id = 'bulk-agent-trigger';
     trigger.setAttribute('aria-labelledby', 'bulk-agent-label bulk-agent-trigger');
     trigger.setAttribute('aria-describedby', 'bulk-agent-hint');
@@ -3894,33 +4156,6 @@ export function initBulkActionBar(onLoadAndRender, opts = {}) {
     picker.querySelector('.agent-picker-dropdown')?.setAttribute('aria-labelledby', 'bulk-agent-label');
     if (hadFocus) trigger.focus();
   }
-
-  // (TPT9212) The Model select lists the staged agent's available models (_bulkModelSource())
-  // and shows the one Apply will save. It is hidden for Human, with no agent staged, and for Pi
-  // until its rows are known. A pick the agent no longer offers is dropped, like a deleted
-  // status. While the select has focus its options are left alone, so a repaint never swaps
-  // them under an open dropdown.
-  function syncBulkModelOptions() {
-    const wrap = bar.querySelector('.bulk-model');
-    const select = wrap?.querySelector('.bulk-model-select');
-    if (!select) return;
-    const hint = t('bulk.modelHint');
-    wrap.querySelector('.bulk-model-text').textContent = t('bulk.model');
-    select.title = hint;
-    wrap.querySelector('#bulk-model-hint').textContent = hint;
-    const { models } = _bulkModelSource(_bulkChanges.agent);
-    if (_bulkChanges.model && !models.some(m => m.value === _bulkChanges.model)) _bulkChanges = stageBulkModel(_bulkChanges, '');
-    const model = _bulkAgentModel(_bulkChanges);
-    wrap.hidden = !model;
-    if (!model || document.activeElement === select) return;
-    select.innerHTML = models.map(m => `<option value="${escapeAttr(m.value)}"${m.title ? ` title="${escapeAttr(m.title)}"` : ''}>${escapeAttr(m.label || m.value)}</option>`).join('');
-    select.value = model;
-  }
-
-  bar.querySelector('.bulk-model-select').addEventListener('change', (event) => {
-    _bulkChanges = stageBulkModel(_bulkChanges, event.currentTarget.value);
-    syncBulkChanges();
-  });
 
   bar.querySelector('.bulk-design-mode-input').addEventListener('change', (event) => {
     _bulkChanges = stageBulkDesignMode(_bulkChanges, event.currentTarget.checked);
@@ -4026,7 +4261,6 @@ export function initBulkActionBar(onLoadAndRender, opts = {}) {
   // shows only beside a staged Claude, Apply and Reset wake up, and Start and Deps wait —
   // Start would run on the saved agent, and both clear the selection the edits are staged on.
   function syncBulkChanges(projectDefault = projectPermissionMode()) {
-    syncBulkModelOptions();
     const staged = stagedBulkFields(_bulkChanges);
     _syncBulkPermissionModeOptions(bar, projectDefault);
     _syncBulkCowboyOptions(bar);
@@ -4097,9 +4331,11 @@ export function initBulkActionBar(onLoadAndRender, opts = {}) {
     if (bar.isConnected) bar._refreshBulkAssigneePicker?.();
   });
   // (TPT9212) Warm the project defaults and the model registry, so the first agent pick already
-  // offers the live model list.
+  // offers the live model list. (TPT9456) The flyouts list it, so the picker re-renders too.
   void Promise.all([_ensureProjectConfig(), ensureAgentModels()]).then(() => {
-    if (bar.isConnected) syncBulkChanges();
+    if (!bar.isConnected) return;
+    rebuildAgentOptions({ refresh: true });
+    syncBulkChanges();
   });
 }
 
@@ -4281,7 +4517,7 @@ export function openAgentAssignModal(taskId, current, status, onLoadAndRender) {
   overlay.className = 'agent-assign-overlay';
   overlay.innerHTML = `
     <div class="agent-assign-modal">
-      <h3>${t('modal.assignAgent')}</h3>
+      <h3 id="agent-assign-title">${t('modal.assignAgent')}</h3>
       ${options.map(o => `
         <button class="agent-assign-option${_agentPickerOptionMatches(o, current, currentPiModel) ? ' agent-assign-option--active' : ''}" data-value="${escapeAttr(o.id)}" data-pi-model="${escapeAttr(o.piModel || '')}"${o.title ? ` title="${escapeAttr(o.title)}"` : ''}>
           ${o.icon}
@@ -4290,10 +4526,9 @@ export function openAgentAssignModal(taskId, current, status, onLoadAndRender) {
     </div>`;
   document.body.appendChild(overlay);
 
-  function close() { overlay.remove(); document.removeEventListener('keydown', onEsc); }
-
-  function onEsc(e) { if (e.key === 'Escape') close(); }
-  document.addEventListener('keydown', onEsc);
+  // (TPT9489) A modal dialog that opens on its first option: see openBoardDialog().
+  function close() { overlay.remove(); dialog.release(); }
+  const dialog = openBoardDialog(overlay, { titleId: 'agent-assign-title', initialFocus: '.agent-assign-option', onEscape: close });
 
   overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) close(); });
 
@@ -4318,8 +4553,8 @@ export function showBulkAgentStartModal(unassignedTasks, onConfirm, opts = {}) {
   overlay.className = 'bulk-agent-start-overlay';
   overlay.innerHTML = `
     <div class="bulk-agent-start-modal">
-      <h3>${tc('board.startTasks', n)}</h3>
-      <p class="bulk-agent-start-sub">${tc('modal.tasksNeedAgent', n)}</p>
+      <h3 id="bulk-agent-start-title">${tc('board.startTasks', n)}</h3>
+      <p class="bulk-agent-start-sub" id="bulk-agent-start-desc">${tc('modal.tasksNeedAgent', n)}</p>
       <div class="bulk-agent-start-picker">${renderAgentPicker('bulkStartAgent', '', false, agents)}</div>
       <div class="bulk-agent-start-actions">
         <button type="button" class="bulk-agent-start-cancel">${t('btn.cancel')}</button>
@@ -4339,16 +4574,30 @@ export function showBulkAgentStartModal(unassignedTasks, onConfirm, opts = {}) {
     },
   });
 
+  // (TPT9489) A modal dialog that opens on the agent picker: see openBoardDialog(). The picker's
+  // list sits on <body> while it is open (initAgentPicker()), so it is one of the dialog's portals;
+  // Escape closes an open list before the dialog, and a closing dialog takes the list with it.
+  const listOpen = () => !!pickerEl._portaledDropdown;
+  const closeList = () => { if (listOpen()) _openAgentPickerClose?.(); };
   let closed = false;
   function close(canceled = false) {
     if (closed) return;
     closed = true;
+    closeList();
     overlay.remove();
-    document.removeEventListener('keydown', onEsc);
-    if (canceled && opts.onCancel) opts.onCancel();
+    try {
+      if (canceled && opts.onCancel) opts.onCancel();
+    } finally {
+      dialog.release(); // after onCancel, which turns the bulk bar's Start back on to take the focus
+    }
   }
-  function onEsc(e) { if (e.key === 'Escape') close(true); }
-  document.addEventListener('keydown', onEsc);
+  const dialog = openBoardDialog(overlay, {
+    titleId: 'bulk-agent-start-title',
+    descId: 'bulk-agent-start-desc',
+    initialFocus: '.agent-picker-trigger',
+    portals: '.agent-picker-dropdown[data-portaled="1"]',
+    onEscape: () => (listOpen() ? closeList() : close(true)),
+  });
   overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) close(true); });
   overlay.querySelector('.bulk-agent-start-cancel').addEventListener('click', () => close(true));
   confirmBtn.addEventListener('click', () => {
@@ -4377,8 +4626,8 @@ export function showBulkDepsModal(taskIds, onConfirm, opts = {}) {
   overlay.className = 'bulk-deps-overlay';
   overlay.innerHTML = `
     <div class="bulk-deps-modal">
-      <h3>${tc('bulk.depsTitle', n)}</h3>
-      <p class="bulk-deps-sub">${t('bulk.depsHint')}</p>
+      <h3 id="bulk-deps-title">${tc('bulk.depsTitle', n)}</h3>
+      <p class="bulk-deps-sub" id="bulk-deps-desc">${t('bulk.depsHint')}</p>
       <div class="modal-deps bulk-deps-field">
         <input class="modal-dep-input" type="text" placeholder="${escapeAttr(t('field.addDepPlaceholder'))}" autocomplete="off">
       </div>
@@ -4406,20 +4655,24 @@ export function showBulkDepsModal(taskIds, onConfirm, opts = {}) {
     closed = true;
     chipInput.destroy();
     overlay.remove();
-    // capture-phase listener — see onKeydown below
-    document.removeEventListener('keydown', onKeydown, true);
-    if (canceled && opts.onCancel) opts.onCancel();
+    try {
+      if (canceled && opts.onCancel) opts.onCancel();
+    } finally {
+      dialog.release();
+    }
   }
-  // Capture phase (same trick as _openImageLightbox, C981): fires BEFORE the
-  // typeahead input's own bubble-phase Escape handler, so while the dropdown is
-  // open Escape only dismisses the dropdown; a second Escape closes the modal.
-  function onKeydown(e) {
-    if (e.key !== 'Escape') return;
-    if (document.querySelector('.dep-typeahead-dropdown')) return;
-    e.stopPropagation();
-    close(true);
-  }
-  document.addEventListener('keydown', onKeydown, true);
+  // (TPT9489) A modal dialog that opens in its dependency field: see openBoardDialog(). The
+  // typeahead's list sits on <body> while it is open, so it is one of the dialog's portals. While
+  // the list is open, Escape is the field's own: it dismisses only the list, and a second Escape
+  // closes the dialog.
+  const dialog = openBoardDialog(overlay, {
+    titleId: 'bulk-deps-title',
+    descId: 'bulk-deps-desc',
+    initialFocus: '.modal-dep-input',
+    portals: '.dep-typeahead-dropdown',
+    ownsEscape: () => !!document.querySelector('.dep-typeahead-dropdown'),
+    onEscape: () => close(true),
+  });
   overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) close(true); });
   overlay.querySelector('.bulk-deps-cancel').addEventListener('click', () => close(true));
   overlay.querySelector('.bulk-deps-confirm').addEventListener('click', () => {
@@ -4427,7 +4680,6 @@ export function showBulkDepsModal(taskIds, onConfirm, opts = {}) {
     close();
     onConfirm(chosen);
   });
-  overlay.querySelector('.modal-dep-input').focus();
 }
 
 // Show the full ancestor chain, collapsing paths deeper than four levels to
@@ -4501,6 +4753,8 @@ export function setParentPaneExpanded(expanded) {
 // excludes reserve_task_keys placeholders, C1017) — the live N/M count is derived from what's
 // actually on screen since a drill-down's fetched rows never carry the list-route-only
 // childrenCount/completedChildrenCount fields (see subtask-count.js's buildSubtasksLabel doc).
+// (TPT9480) The description box carries .task-desc-md: the rendered Markdown reads as it does on
+// the board card and in Task Edit (styles.css).
 export function renderParentTaskPane(parentTask, { fallback, children } = {}) {
   const key = parentTask?.id ?? fallback?.taskKey;
   if (!key) return '';
@@ -4532,7 +4786,7 @@ export function renderParentTaskPane(parentTask, { fallback, children } = {}) {
     </div>
     ${tags ? `<div class="card-tags parent-task-pane-tags">${tags}</div>` : ''}
     ${desc ? `
-    <div class="parent-task-pane-desc${_parentPaneExpanded ? '' : ' clamped'}">${desc}</div>
+    <div class="parent-task-pane-desc task-desc-md${_parentPaneExpanded ? '' : ' clamped'}">${desc}</div>
     <button type="button" class="parent-task-pane-toggle">${_parentPaneExpanded ? t('chat.bubble.showLess') : t('chat.bubble.showMore')}</button>` : ''}
   </div>`;
 }
@@ -4607,9 +4861,80 @@ function _applyAgentPickerSelection(draft, value, { piModel } = {}, emptyValue =
   if (value === 'pi') draft.piModel = piModel || null;
 }
 
-// ── (TPT9323) Effort flyout of the bulk bar's 2-in-1 Agent + Effort menu ──
+// (TPT9457) The task field each agent's model is saved in, by its board and draft name
+// (bulk-changes.js BULK_MODEL_FIELDS holds the PATCH names).
+const _TASK_MODEL_FIELDS = Object.freeze({ claude: 'claudeModel', codex: 'codexModel', pi: 'piModel' });
+
+// (TPT9457) The Task Edit modal's Agent menu rows: the agents _taskAgentPickerOptions() offers —
+// Human, Claude Code, Codex, and Pi unless every configured Pi row is tool-less — one row each.
+// Pi's configured rows are Model rows of its flyout (taskAgentMenu()), not options of their own.
+function _taskAgentMenuIds() {
+  return ['human', 'claude', 'codex', ...(piOnlyToolLess(state.objectiveProviders) ? [] : ['pi'])];
+}
+
+// (TPT9457) The flyout options renderAgentPicker() takes as `menu`, shared by the bulk bar
+// (bulkEffortMenu() in initBulkActionBar()) and the Task Edit modal's Agent field
+// (taskAgentMenu()): the Model and Effort captions, the agents with an effort setting (Claude Code
+// and Codex, BULK_EFFORT_AGENTS), their levels (Agent default first, then EFFORT_LEVELS) and the
+// trigger's effort title. The caller passes each agent's models, the model the trigger names and
+// the effort it shows; renderAgentPicker() describes their shape.
+function agentFlyoutMenu({ models = {}, model, effort } = {}) {
+  return {
+    models,
+    modelHeading: t('bulk.model'),
+    model,
+    effortAgents: BULK_EFFORT_AGENTS,
+    effortHeading: t('field.effort'),
+    levels: [{ value: '', label: t('effort.inherit') }, ...EFFORT_LEVELS.map(value => ({ value, label: t(EFFORT_LABELS[value]) }))],
+    effort,
+    effortTagTitle: (level) => t('badge.effort', { level }),
+  };
+}
+
+// (TPT9457) A model's name in the Task Edit menu's "Project default" row and trigger: its row's
+// label without the registry's own " (default)" mark (as console-modal.js _modelDisplayName()
+// shows it), else shortModelName().
+function _agentMenuModelName(rows, id) {
+  const label = rows.find(m => m.value === id)?.label;
+  return label ? label.replace(/\s*\(default\)$/, '') : shortModelName(id);
+}
+
+// (TPT9457) The Task Edit modal's Agent menu (renderAgentPicker() `menu`): the bulk bar's flyouts
+// (agentFlyoutMenu()) over the same models (_bulkModelSource()), each agent's list headed by a
+// "Project default (<model>)" row (value ''): the task then runs the project's default model for
+// its agent — CLAUDE_MODEL (else opusplan), CODEX_MODEL (else the Codex default) or Pi's first
+// task-capable row — which the row's `tag` names in the trigger. `model` is the task's own model
+// for its agent (claudeModel, codexModel or piModel): null for the project default, undefined for
+// an agent without models. `effort` is its saved effort, null for Agent default. `projectConfig`
+// is the modal's own GET /api/config answer (the board's cached copy when it has none yet).
+function taskAgentMenu(task, projectConfig) {
+  const models = {};
+  for (const agent of Object.keys(_TASK_MODEL_FIELDS)) {
+    const { models: rows, configuredDefault } = _bulkModelSource(agent, projectConfig || undefined);
+    const name = configuredDefault ? _agentMenuModelName(rows, configuredDefault) : t('modal.codexDefault');
+    models[agent] = rows.length ? [{ value: '', label: `${t('modal.projectDefault')} (${name})`, tag: name }, ...rows] : [];
+  }
+  const field = _TASK_MODEL_FIELDS[task?.agentAssignee];
+  return agentFlyoutMenu({ models, model: field ? (task[field] || null) : undefined, effort: task?.effort || null });
+}
+
+// (TPT9457) One pick in the Task Edit modal's Agent menu, applied to its draft. A row sets the
+// agent alone: every agent keeps its own saved model and the task its effort, so switching away
+// and back loses neither. A Model row also sets that agent's model field ('' = Project default,
+// saved as null), and an Effort level the task's effort (null = Agent default). A field already
+// holding the picked value is left as it is, so a pick that changes nothing leaves the draft clean.
+function _applyAgentMenuPick(draft, value, { model, effort } = {}) {
+  const set = (key, next) => { if ((draft[key] || null) !== next) draft[key] = next; };
+  set('agentAssignee', value || null);
+  const field = _TASK_MODEL_FIELDS[value];
+  if (field && model !== undefined) set(field, model || null);
+  if (effort !== undefined && BULK_EFFORT_AGENTS.includes(value)) set('effort', effort || null);
+}
+
+// ── (TPT9323) Flyouts of the 2-in-1 agent menu — the bulk bar's and (TPT9457) the Task Edit
+// modal's Agent field: (TPT9456) Model, then Effort ──
 const _FLYOUT_CARET_SVG = '<svg class="agent-picker-flyout-caret" viewBox="0 0 6 10" width="6" height="10" fill="none" aria-hidden="true"><path d="M1 1l4 4-4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-const _EFFORT_CHECK_SVG = '<svg class="agent-picker-effort-check" viewBox="0 0 12 10" width="12" height="10" fill="none" aria-hidden="true"><path d="M1 5.2l3.4 3.3L11 1.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const _MENU_CHECK_SVG = '<svg class="agent-picker-check" viewBox="0 0 12 10" width="12" height="10" fill="none" aria-hidden="true"><path d="M1 5.2l3.4 3.3L11 1.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 // Four rising bars with the level's rank filled (low 1 … max 4); Agent default leaves all four
 // faint. Colored per level by CSS, like the card's .effort-badge.
@@ -4622,36 +4947,89 @@ function _effortBarsSvg(value) {
   return `<svg class="agent-picker-effort-bars" viewBox="0 0 14 14" width="14" height="14" aria-hidden="true">${bars}</svg>`;
 }
 
-// `effort.levels` rows are { value, label }, value '' = Agent default; `level` is the staged
+// `menu.levels` rows are { value, label }, value '' = Agent default; `level` is the staged
 // level of this row's agent: a level, null (Agent default) or undefined (none staged).
-function _effortLevelLabel(effort, level) {
-  return effort.levels?.find(row => (row.value || null) === (level ?? null))?.label || String(level ?? '');
+function _effortLevelLabel(menu, level) {
+  return menu.levels?.find(row => (row.value || null) === (level ?? null))?.label || String(level ?? '');
 }
 
-function _effortTagHtml(effort, level) {
-  const label = _effortLevelLabel(effort, level);
-  const title = effort.tagTitle ? effort.tagTitle(label) : label;
+function _effortTagHtml(menu, level) {
+  const label = _effortLevelLabel(menu, level);
+  const title = menu.effortTagTitle ? menu.effortTagTitle(label) : label;
   return `<span class="agent-picker-effort-tag agent-picker-effort-tag--${escapeAttr(level || 'default')}" title="${escapeAttr(title)}">${_effortBarsSvg(level)}<span class="agent-picker-effort-text">${escapeAttr(label)}</span></span>`;
 }
 
-function _effortFlyoutHtml(effort, level) {
-  const heading = escapeAttr(effort.heading || '');
-  const items = (effort.levels || []).map(({ value, label }) => {
-    const checked = level !== undefined && (value || null) === (level ?? null);
-    return `<li class="agent-picker-effort agent-picker-effort--${escapeAttr(value || 'default')}${checked ? ' active' : ''}" role="menuitemradio" aria-checked="${checked}" tabindex="-1" data-effort="${escapeAttr(value || '')}">${_effortBarsSvg(value)}<span class="agent-picker-effort-text">${escapeAttr(label)}</span>${checked ? _EFFORT_CHECK_SVG : ''}</li>`;
+// (TPT9456) The model the staged agent is saved with, beside it in the trigger: the name its
+// flyout row shows, the full id as the title. (TPT9457) `model` null is the Task Edit menu's
+// "Project default" row (value ''): its `tag`, the default model's name, shows, its label is the
+// title.
+function _modelTagHtml(models, model) {
+  const row = models.find(m => (m.value || null) === (model || null));
+  const label = model ? (row?.label || shortModelName(model)) : (row?.tag || row?.label || '');
+  return `<span class="agent-picker-model-tag" title="${escapeAttr(model || row?.label || '')}">${escapeAttr(label)}</span>`;
+}
+
+// (TPT9456) One captioned radio group of a flyout: the caption is drawn for the eye, and the
+// group's own aria-label names it for a screen reader.
+function _flyoutGroupHtml(kind, heading, items) {
+  const label = escapeAttr(heading || '');
+  return `<li class="agent-picker-submenu-section agent-picker-submenu-section--${kind}" role="none"><div class="agent-picker-submenu-heading" aria-hidden="true">${label}</div><ul class="agent-picker-submenu-group" role="group" aria-label="${label}">${items}</ul></li>`;
+}
+
+// `models` rows are { value, label, title? }; `model` is the checked id — the staged agent's
+// model — or undefined in another agent's flyout. (TPT9457) A row with value '' is the Task Edit
+// menu's "Project default", checked when `model` is null and set apart like Agent default.
+function _modelItemsHtml(models, model) {
+  return models.map((m) => {
+    const checked = model !== undefined && (m.value || null) === (model || null);
+    return `<li class="agent-picker-model${m.value ? '' : ' agent-picker-model--default'}${checked ? ' active' : ''}" role="menuitemradio" aria-checked="${checked}" tabindex="-1" data-model="${escapeAttr(m.value)}"${m.title ? ` title="${escapeAttr(m.title)}"` : ''}><span class="agent-picker-model-text">${escapeAttr(m.label || m.value)}</span>${checked ? _MENU_CHECK_SVG : ''}</li>`;
   }).join('');
-  return `${_FLYOUT_CARET_SVG}<ul class="agent-picker-submenu" role="menu" aria-label="${heading}" hidden><li class="agent-picker-submenu-heading" role="none" aria-hidden="true">${heading}</li>${items}</ul>`;
+}
+
+function _effortItemsHtml(levels, level) {
+  return (levels || []).map(({ value, label }) => {
+    const checked = level !== undefined && (value || null) === (level ?? null);
+    return `<li class="agent-picker-effort agent-picker-effort--${escapeAttr(value || 'default')}${checked ? ' active' : ''}" role="menuitemradio" aria-checked="${checked}" tabindex="-1" data-effort="${escapeAttr(value || '')}">${_effortBarsSvg(value)}<span class="agent-picker-effort-text">${escapeAttr(label)}</span>${checked ? _MENU_CHECK_SVG : ''}</li>`;
+  }).join('');
+}
+
+// (TPT9456) The flyout of one agent row, named after the agent: its models by name (when it has
+// any), then its effort levels (Claude Code and Codex). Only the staged agent's row (`active`)
+// checks a model and a level. No models and no levels (Human, or Pi before its rows are known):
+// no flyout.
+function _agentFlyoutHtml(menu, option, active) {
+  const models = menu.models?.[option.id] || [];
+  const groups = [];
+  if (models.length) groups.push(_flyoutGroupHtml('model', menu.modelHeading, _modelItemsHtml(models, active ? menu.model : undefined)));
+  if ((menu.effortAgents || []).includes(option.id)) {
+    groups.push(_flyoutGroupHtml('effort', menu.effortHeading, _effortItemsHtml(menu.levels, active ? menu.effort : undefined)));
+  }
+  if (!groups.length) return '';
+  return `${_FLYOUT_CARET_SVG}<ul class="agent-picker-submenu" role="menu" aria-label="${escapeAttr(option.label)}" hidden>${groups.join('')}</ul>`;
 }
 
 // `emptyLabel` renames the empty first option — the bulk bar's reads "Change agent…", since
 // there it means "no change", not "unassigned".
-// (TPT9323) `effort` makes the list the bulk bar's 2-in-1 Agent + Effort menu (_bulkEffortMenu()):
-// the row of each agent in `effort.agents` opens a flyout of `effort.levels` ({ value, label },
-// value '' = Agent default) under the `effort.heading` caption to its right, so one pick names
-// the agent and its effort, and the rows become keyboard menu items (initAgentPicker()).
-// `effort.current` is the staged effort of `currentValue` — undefined when none is staged, null
-// for Agent default — shown in the trigger after the agent and checked in its flyout.
-export function renderAgentPicker(name, currentValue, disabled, agents, currentPiModel = null, { emptyLabel, effort = null } = {}) {
+// (TPT9323) `menu` makes the list the bulk bar's 2-in-1 agent menu (bulkEffortMenu() in
+// initBulkActionBar()): the rows become keyboard menu items (initAgentPicker()), and an agent's
+// row opens a flyout to its right (_agentFlyoutHtml()), so one pick names the agent together with
+// its model or its effort. (TPT9456) `menu.models` maps an agent id to its models
+// ({ value, label, title? }), listed by name under the `menu.modelHeading` caption; the row of
+// each agent in `menu.effortAgents` also lists `menu.levels` ({ value, label }, value '' = Agent
+// default) under `menu.effortHeading`. `menu.model` is the model `currentValue` is saved with and
+// `menu.effort` its staged effort — undefined when none is staged, null for Agent default — both
+// shown in the trigger after the agent and checked in its flyout.
+// (TPT9457) Both the bulk bar and the Task Edit modal's Agent field pass `menu`, built by
+// agentFlyoutMenu() (bulkEffortMenu(), taskAgentMenu()); in a menu the rows are agent ids, so
+// `currentPiModel` stays null and a Pi model rides in `menu.model`. A model row may have value
+// '' — the modal's "Project default", checked and named (its `tag`) when `menu.model` is null — and
+// a saved model no row offers is still named in the trigger. A disabled picker shows the same
+// trigger without wiring.
+// (TPT9493) Without `menu` (the New Task form, the bulk agent start dialog) the list is a listbox
+// named "Agent": each row an option, the current one aria-selected, and the trigger says it opens
+// one (aria-haspopup="listbox", aria-expanded). Its rows take the same keys as a menu's
+// (initAgentPicker(), _wireAgentMenu()), without flyouts.
+export function renderAgentPicker(name, currentValue, disabled, agents, currentPiModel = null, { emptyLabel, menu = null } = {}) {
   const allOpts = [
     { id: '', piModel: null, label: emptyLabel || t('agent.unassigned'), icon: '' },
     ...agents.map(_normalizeAgentPickerOption),
@@ -4661,25 +5039,33 @@ export function renderAgentPicker(name, currentValue, disabled, agents, currentP
       ? { id: 'pi', piModel: currentPiModel || null, label: currentPiModel ? shortModelName(currentPiModel) : _AGENT_PICKER_LABELS.pi, icon: _agentPickerIcon('pi') }
       : allOpts[0]);
   const disabledClass = disabled ? ' agent-picker--disabled' : '';
-  const pinHint = currentValue === 'pi' ? piTaskPinHint(state.objectiveProviders, currentPiModel, t) : '';
+  const pinModel = menu ? (currentValue === 'pi' ? menu.model : null) : currentPiModel;
+  const pinHint = currentValue === 'pi' ? piTaskPinHint(state.objectiveProviders, pinModel, t) : '';
   const title = [disabled ? t('tooltip.cannotReassign') : '', pinHint].filter(Boolean).join('\n');
   const titleAttr = title ? ` title="${escapeAttr(title)}"` : '';
-  const effortAgents = effort ? new Set(effort.agents || []) : null;
-  const effortTag = effortAgents?.has(cur.id) && effort.current !== undefined ? _effortTagHtml(effort, effort.current) : '';
+  const curModels = menu?.models?.[cur.id] || [];
+  const modelTag = !menu || !cur.id || !Object.hasOwn(menu.models || {}, cur.id) ? ''
+    : menu.model ? _modelTagHtml(curModels, menu.model)
+      : menu.model === null && curModels.some(m => !m.value) ? _modelTagHtml(curModels, null) : '';
+  const effortTag = menu && (menu.effortAgents || []).includes(cur.id) && menu.effort !== undefined ? _effortTagHtml(menu, menu.effort) : '';
   const option = (o) => {
     const active = _agentPickerOptionMatches(o, currentValue, currentPiModel);
-    const flyout = effortAgents?.has(o.id) ? _effortFlyoutHtml(effort, active ? effort.current : undefined) : '';
-    const menuAttrs = effortAgents
+    const flyout = menu && o.id ? _agentFlyoutHtml(menu, o, active) : '';
+    const rowAttrs = menu
       ? ` role="menuitem" tabindex="-1"${active ? ' aria-current="true"' : ''}${flyout ? ' aria-haspopup="menu" aria-expanded="false"' : ''}`
-      : '';
-    return `<li class="agent-picker-option${active ? ' active' : ''}${flyout ? ' agent-picker-option--has-effort' : ''}" data-value="${escapeAttr(o.id)}" data-pi-model="${escapeAttr(o.piModel || '')}"${o.title ? ` title="${escapeAttr(o.title)}"` : ''}${menuAttrs}>${o.icon}<span>${escapeAttr(o.label)}</span>${flyout}</li>`;
+      : ` role="option" tabindex="-1" aria-selected="${active}"`;
+    return `<li class="agent-picker-option${active ? ' active' : ''}${flyout ? ' agent-picker-option--has-flyout' : ''}" data-value="${escapeAttr(o.id)}" data-pi-model="${escapeAttr(o.piModel || '')}"${o.title ? ` title="${escapeAttr(o.title)}"` : ''}${rowAttrs}>${o.icon}<span>${escapeAttr(o.label)}</span>${flyout}</li>`;
   };
+  // A disabled plain picker opens nothing, so its trigger announces no list.
+  const popupAttrs = menu ? ' aria-haspopup="menu" aria-expanded="false"'
+    : disabled ? '' : ' aria-haspopup="listbox" aria-expanded="false"';
+  const listAttrs = menu ? ' role="menu"' : ` role="listbox" aria-label="${escapeAttr(t('field.agent'))}"`;
   return `
-    <div class="agent-picker${disabledClass}${effortAgents ? ' agent-picker--effort' : ''}" data-name="${escapeAttr(name)}" data-pi-model="${escapeAttr(currentPiModel || '')}"${titleAttr}>
-      <button type="button" class="agent-picker-trigger"${disabled ? ' tabindex="-1"' : ''}${effortAgents ? ' aria-haspopup="menu" aria-expanded="false"' : ''}${titleAttr}>
-        ${cur.icon}<span class="agent-picker-label">${escapeAttr(cur.label)}</span>${effortTag}${_CARET_SVG}
+    <div class="agent-picker${disabledClass}${menu ? ' agent-picker--menu' : ''}" data-name="${escapeAttr(name)}" data-pi-model="${escapeAttr(currentPiModel || '')}"${titleAttr}>
+      <button type="button" class="agent-picker-trigger"${disabled ? ' tabindex="-1"' : ''}${popupAttrs}${titleAttr}>
+        ${cur.icon}<span class="agent-picker-label">${escapeAttr(cur.label)}</span>${modelTag}${effortTag}${_CARET_SVG}
       </button>
-      <ul class="agent-picker-dropdown${effortAgents ? ' agent-picker-dropdown--effort' : ''}"${effortAgents ? ' role="menu"' : ''} hidden>
+      <ul class="agent-picker-dropdown${menu ? ' agent-picker-dropdown--menu' : ''}"${listAttrs} hidden>
         ${allOpts.map(option).join('')}
       </ul>
       <input type="hidden" name="${escapeAttr(name)}" value="${escapeAttr(currentValue || '')}" data-pi-model="${escapeAttr(currentPiModel || '')}">
@@ -4712,8 +5098,9 @@ export function initAgentPicker(pickerEl, { onChange } = {}) {
 
   let _scrollHandler = null;
   let _resizeHandler = null;
-  // (TPT9323) The Agent + Effort menu's flyouts and keyboard, wired below for an `effort` picker.
-  let effortMenu = null;
+  // (TPT9323) The keyboard, and a `menu` picker's flyouts (the 2-in-1 agent menu), wired below.
+  // (TPT9493) A plain picker's list takes the same keys, without flyouts.
+  let agentMenu = null;
 
   function positionDropdown() {
     const rect = trigger.getBoundingClientRect();
@@ -4725,12 +5112,19 @@ export function initAgentPicker(pickerEl, { onChange } = {}) {
     } else {
       dropdown.style.top = (rect.bottom + 3) + 'px';
     }
-    effortMenu?.placeFlyout();
+    agentMenu?.placeFlyout();
   }
 
   function closeDropdown() {
-    effortMenu?.closeFlyout();
-    if (effortMenu) trigger.setAttribute('aria-expanded', 'false');
+    // (TPT9493) Focus on a row of the closing list goes back to the trigger, whoever closes it: a
+    // pick, Escape, Tab, or the bulk agent start dialog's own Escape (showBulkAgentStartModal()).
+    // A hidden row would strand it.
+    const refocus = dropdown.contains(document.activeElement);
+    agentMenu?.closeFlyout();
+    if (agentMenu) {
+      trigger.setAttribute('aria-expanded', 'false');
+      window.removeEventListener('keydown', agentMenu.onWindowKeydown, true);
+    }
     if (_scrollHandler) { window.removeEventListener('scroll', _scrollHandler, true); _scrollHandler = null; }
     if (_resizeHandler) { window.removeEventListener('resize', _resizeHandler); _resizeHandler = null; }
     dropdown.hidden = true;
@@ -4749,6 +5143,7 @@ export function initAgentPicker(pickerEl, { onChange } = {}) {
       dropdown.style.minWidth = '';
     }
     if (_openAgentPickerClose === closeDropdown) _openAgentPickerClose = null;
+    if (refocus) trigger.focus();
   }
 
   function openDropdown() {
@@ -4765,7 +5160,10 @@ export function initAgentPicker(pickerEl, { onChange } = {}) {
     window.addEventListener('scroll', _scrollHandler, true);
     window.addEventListener('resize', _resizeHandler);
     _openAgentPickerClose = closeDropdown;
-    if (effortMenu) trigger.setAttribute('aria-expanded', 'true');
+    if (agentMenu) {
+      trigger.setAttribute('aria-expanded', 'true');
+      window.addEventListener('keydown', agentMenu.onWindowKeydown, true);
+    }
   }
 
   trigger.addEventListener('click', (e) => {
@@ -4774,20 +5172,26 @@ export function initAgentPicker(pickerEl, { onChange } = {}) {
       closeDropdown();
     } else {
       openDropdown();
-      // (TPT9323) A keyboard click (Enter or Space: detail 0) takes focus into the menu.
-      if (effortMenu && e.detail === 0) effortMenu.focusRow();
+      // (TPT9323) A keyboard click (Enter or Space: detail 0) takes focus into the menu, on the
+      // current row; (TPT9493) a plain picker's list too.
+      if (agentMenu && e.detail === 0) agentMenu.focusRow();
     }
   });
 
-  // `extra` rides to onChange beside piModel — (TPT9323) { effort } for an Effort flyout pick:
-  // a level, or null for Agent default. Focus left inside the closing menu goes back to the trigger.
+  // `extra` rides to onChange beside piModel — (TPT9323) { effort } for an Effort flyout pick (a
+  // level, or null for Agent default), (TPT9456) { model } for a Model flyout pick. Focus left
+  // inside the closing menu goes back to the trigger (closeDropdown()).
   function pick(opt, extra = {}) {
     const value = opt.dataset.value;
     const piModel = value === 'pi' ? (opt.dataset.piModel || null) : null;
     hiddenInput.value = value;
     hiddenInput.dataset.piModel = piModel || '';
     pickerEl.dataset.piModel = piModel || '';
-    dropdown.querySelectorAll('.agent-picker-option').forEach(o => o.classList.toggle('active', o === opt));
+    dropdown.querySelectorAll('.agent-picker-option').forEach((o) => {
+      o.classList.toggle('active', o === opt);
+      // (TPT9493) A plain picker's listbox selects the picked row.
+      if (o.hasAttribute('aria-selected')) o.setAttribute('aria-selected', String(o === opt));
+    });
     const icon = value ? _agentPickerIcon(value) : '';
     const label = opt.querySelector('span')?.textContent || _AGENT_PICKER_LABELS[value] || t('agent.unassigned');
     trigger.innerHTML = `${icon}<span class="agent-picker-label">${escapeAttr(label)}</span>${_CARET_SVG}`;
@@ -4796,9 +5200,7 @@ export function initAgentPicker(pickerEl, { onChange } = {}) {
       if (pinHint) el.setAttribute('title', pinHint);
       else el.removeAttribute('title');
     }
-    const refocus = dropdown.contains(document.activeElement);
     closeDropdown();
-    if (refocus) trigger.focus();
     hiddenInput.dispatchEvent(new Event('change', { bubbles: true }));
     if (onChange) onChange(value, { piModel, ...extra });
   }
@@ -4810,28 +5212,34 @@ export function initAgentPicker(pickerEl, { onChange } = {}) {
     });
   });
 
-  if (pickerEl.classList.contains('agent-picker--effort')) {
-    effortMenu = _wireAgentEffortMenu({ trigger, dropdown, isOpen: () => !dropdown.hidden, open: openDropdown, close: closeDropdown, pick });
-  }
+  // (TPT9493) Every picker takes the keyboard; only a `menu` picker's rows have flyouts.
+  agentMenu = _wireAgentMenu({ trigger, dropdown, isOpen: () => !dropdown.hidden, open: openDropdown, close: closeDropdown, pick });
 }
 
-// (TPT9323) Flyouts and keyboard of the bulk bar's 2-in-1 Agent + Effort menu (renderAgentPicker()
-// `effort`). Rows are menu items with roving focus: ArrowDown/ArrowUp/Home/End move between them,
-// Enter or Space picks the row's agent alone, and ArrowRight opens a Claude Code or Codex row's
-// Effort flyout on its checked level (else the first). In the flyout ArrowDown/ArrowUp/Home/End
-// move, Enter or Space picks the agent and the level together, and ArrowLeft or Escape goes back
-// to the row. Escape on a row closes the menu, and Tab closes it and lets focus move on from the
-// trigger; ArrowDown/ArrowUp on the trigger open it. Keys stop at the menu, so the board's
+// (TPT9323) Flyouts and keyboard of the bulk bar's 2-in-1 agent menu (renderAgentPicker()
+// `menu`; (TPT9457) the Task Edit modal's Agent field too). Rows are menu items with roving
+// focus: ArrowDown/ArrowUp/Home/End move between them, Enter or Space picks the row's agent
+// alone, and ArrowRight opens the row's flyout — (TPT9456) its Model rows, then for Claude Code
+// and Codex its Effort levels — on its first checked item
+// (else the first item). In the flyout ArrowDown/ArrowUp/Home/End move through both groups,
+// Enter or Space picks the agent together with that model or level, and ArrowLeft or Escape goes
+// back to the row. Escape on a row closes the menu, and Tab closes it and lets focus move on from
+// the trigger; ArrowDown/ArrowUp on the trigger open it. Keys stop at the menu, so the board's
 // type-to-filter never takes a keystroke meant for it. The pointer opens a row's flyout on hover,
 // or with a click on its chevron; reaching another row while one is open switches after
 // FLYOUT_SWITCH_MS, so a diagonal path into the open flyout over the neighbouring row keeps it.
+// (TPT9493) A plain picker (no `menu`: the New Task form's Agent field, the bulk agent start
+// dialog) is wired here too. Its rows are listbox options without flyouts: the same keys open the
+// list, move, pick, close it and Tab out, and ArrowRight/ArrowLeft do nothing. Tab on the trigger
+// closes a list the pointer opened, so no list stays open behind the focus.
 const FLYOUT_SWITCH_MS = 160;
 const FLYOUT_EDGE = 8;
+const _FLYOUT_ITEM_SELECTOR = '.agent-picker-model, .agent-picker-effort';
 
-function _wireAgentEffortMenu({ trigger, dropdown, isOpen, open, close, pick }) {
+function _wireAgentMenu({ trigger, dropdown, isOpen, open, close, pick }) {
   const rows = () => [...dropdown.children].filter(el => el.classList.contains('agent-picker-option'));
   const flyoutOf = (row) => row?.querySelector('.agent-picker-submenu') || null;
-  const levels = (row) => [...(flyoutOf(row)?.querySelectorAll('.agent-picker-effort') || [])];
+  const items = (row) => [...(flyoutOf(row)?.querySelectorAll(_FLYOUT_ITEM_SELECTOR) || [])];
   let openRow = null;
   let switchTimer = null;
   const cancelSwitch = () => {
@@ -4840,15 +5248,24 @@ function _wireAgentEffortMenu({ trigger, dropdown, isOpen, open, close, pick }) 
   };
 
   // Right of the row; left of it when the viewport ends first, and shifted up or down to stay
-  // FLYOUT_EDGE inside it (the bulk bar sits at the bottom, so its menu opens upward).
+  // FLYOUT_EDGE inside it (the bulk bar sits at the bottom, so its menu opens upward). (TPT9457)
+  // With room on neither side (a narrow window, where the Task Edit modal's trigger spans the
+  // field) it overlaps the list instead, kept FLYOUT_EDGE inside the viewport's right edge.
   function placeFlyout() {
     const flyout = flyoutOf(openRow);
     if (!flyout || flyout.hidden) return;
     flyout.classList.remove('agent-picker-submenu--flip');
     flyout.style.marginTop = '';
+    flyout.style.marginLeft = '';
     const rect = flyout.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
-    if (rect.right > window.innerWidth - FLYOUT_EDGE) flyout.classList.add('agent-picker-submenu--flip');
+    const maxRight = window.innerWidth - FLYOUT_EDGE;
+    if (rect.right > maxRight) {
+      const row = openRow.getBoundingClientRect();
+      const gap = rect.left - row.right;
+      if (row.left - gap - rect.width >= FLYOUT_EDGE) flyout.classList.add('agent-picker-submenu--flip');
+      else flyout.style.marginLeft = `${Math.round(Math.max(maxRight - rect.right, FLYOUT_EDGE - rect.left))}px`;
+    }
     let shift = 0;
     if (rect.bottom > window.innerHeight - FLYOUT_EDGE) shift = window.innerHeight - FLYOUT_EDGE - rect.bottom;
     if (rect.top + shift < FLYOUT_EDGE) shift = FLYOUT_EDGE - rect.top;
@@ -4863,6 +5280,7 @@ function _wireAgentEffortMenu({ trigger, dropdown, isOpen, open, close, pick }) 
       flyout.hidden = true;
       flyout.classList.remove('agent-picker-submenu--flip');
       flyout.style.marginTop = '';
+      flyout.style.marginLeft = '';
     }
     openRow.classList.remove('is-open');
     openRow.setAttribute('aria-expanded', 'false');
@@ -4882,7 +5300,7 @@ function _wireAgentEffortMenu({ trigger, dropdown, isOpen, open, close, pick }) 
       placeFlyout();
     }
     if (focus) {
-      const list = levels(row);
+      const list = items(row);
       (list.find(el => el.classList.contains('active')) || list[0])?.focus();
     }
   }
@@ -4902,7 +5320,10 @@ function _wireAgentEffortMenu({ trigger, dropdown, isOpen, open, close, pick }) 
     list[next].focus();
   }
 
-  const pickLevel = (row, item) => pick(row, { effort: item.dataset.effort || null });
+  // (TPT9456) A Model row stages its model with the agent; an Effort level its level.
+  const pickItem = (row, item) => (item.classList.contains('agent-picker-model')
+    ? pick(row, { model: item.dataset.model })
+    : pick(row, { effort: item.dataset.effort || null }));
 
   for (const row of rows()) {
     const flyout = flyoutOf(row);
@@ -4929,10 +5350,10 @@ function _wireAgentEffortMenu({ trigger, dropdown, isOpen, open, close, pick }) 
     flyout.addEventListener('mouseenter', cancelSwitch);
     // A click on the caption or the flyout's padding picks nothing (the row would pick its agent).
     flyout.addEventListener('click', (e) => e.stopPropagation());
-    for (const item of levels(row)) {
+    for (const item of items(row)) {
       item.addEventListener('click', (e) => {
         e.stopPropagation();
-        pickLevel(row, item);
+        pickItem(row, item);
       });
       item.addEventListener('mouseenter', () => {
         if (dropdown.contains(document.activeElement)) item.focus({ preventScroll: true });
@@ -4943,19 +5364,24 @@ function _wireAgentEffortMenu({ trigger, dropdown, isOpen, open, close, pick }) 
   dropdown.addEventListener('keydown', (e) => {
     const row = e.target.closest?.('.agent-picker-option');
     if (!row || !dropdown.contains(row)) return;
-    const item = e.target.closest('.agent-picker-effort');
+    const item = e.target.closest(_FLYOUT_ITEM_SELECTOR);
     const key = e.key;
     if (key === 'Tab') {
-      close();
-      trigger.focus();
+      // (TPT9493) onWindowKeydown() has closed the list already, and a dialog's own Tab handling
+      // (the New Task form's Create modal, a dialog-focus layer's wrap) may have moved focus on
+      // from the trigger since: leave it there.
+      if (dropdown.contains(document.activeElement)) {
+        close();
+        trigger.focus();
+      }
       return;
     }
     e.stopPropagation();
     const move = key === 'ArrowDown' || key === 'ArrowUp' || key === 'Home' || key === 'End';
     if (item) {
-      if (move) step(levels(row), item, key);
+      if (move) step(items(row), item, key);
       else if (key === 'ArrowLeft' || key === 'Escape') { closeFlyout(); row.focus(); }
-      else if (key === 'Enter' || key === ' ') pickLevel(row, item);
+      else if (key === 'Enter' || key === ' ') pickItem(row, item);
       else return;
       e.preventDefault();
       return;
@@ -4979,10 +5405,24 @@ function _wireAgentEffortMenu({ trigger, dropdown, isOpen, open, close, pick }) 
       e.preventDefault();
       e.stopPropagation();
       close();
+    } else if (e.key === 'Tab' && isOpen()) {
+      // (TPT9493) A list the pointer opened closes as focus moves on, like one the keyboard opened.
+      close();
     }
   });
 
-  return { placeFlyout, closeFlyout, focusRow };
+  // (TPT9457) Window capture while the menu is open (initAgentPicker() adds and removes it): Tab
+  // from a row or item closes the menu here, ahead of a dialog-focus layer's capture-phase Tab trap
+  // (the Task Edit modal), which would send focus from a row — tabindex -1, outside the layer's
+  // cycle — to the layer's first control. Focus is back on the trigger and the key moves on from
+  // there, as it does on the board.
+  function onWindowKeydown(e) {
+    if (e.key !== 'Tab' || !dropdown.contains(document.activeElement)) return;
+    close();
+    trigger.focus();
+  }
+
+  return { placeFlyout, closeFlyout, focusRow, onWindowKeydown };
 }
 
 // Shared controls and caches used by Task Edit, New Task, and bulk actions.
@@ -8487,8 +8927,8 @@ configureTaskEditModal({
   refreshProjectMembers, _ensureProjectTags, _ensureProjectTaskList,
   unregisteredProjectTags, invalidateProjectTags,
   _projectTaskIndex, _projectTagName, _depTitleFor, _createDepsChipInput, dependencyKeyMarkup,
-  renderAgentPicker, initAgentPicker, _taskAgentPickerOptions,
-  _applyAgentPickerSelection, isAgentLocked,
+  renderAgentPicker, initAgentPicker, _taskAgentMenuIds, taskAgentMenu, _applyAgentMenuPick,
+  isAgentLocked,
   showReiterateModal, showDeleteConfirmModal, terminateSessionFromCard,
   updateClaudeButtons, syncActiveSessionsNav, applyParentSprintFollow, writeProjectBrowserTools,
   attachImagePaste,

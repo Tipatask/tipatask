@@ -879,30 +879,37 @@
     height: 20px;
   }
 
+  /* (TPT9435) The Create item shows one activity mark at a time, and its + icon never changes:
+     the spinner arc while an objective turn streams (.loading), or the dot once proposals wait
+     unseen with the Create modal closed (.ready). template.html never sets the two together, and
+     the dot's selector refuses a .loading or .running item, so a stale class cannot paint both.
+     Both marks are pseudo-elements of .left-nav-icon (position: relative), so neither moves the
+     icon, in the expanded menu or the collapsed rail.
+     The arc is --c-primary-border, the non-text accent: 3:1 on the card, the hover tint and the
+     active row's ground in every palette (raw --c-primary falls to ~1.6:1 on nord's hover). */
   .left-nav-btn--primary.loading .left-nav-icon::after {
     content: '';
     position: absolute;
     inset: -3px;
     border: 2px solid transparent;
-    border-top-color: var(--c-primary);
+    border-top-color: var(--c-primary-border);
     border-radius: 50%;
     animation: spin 0.8s linear infinite;
     pointer-events: none;
   }
 
-  .left-nav-btn--primary.ready .left-nav-icon {
-    color: #22c55e;
-  }
-
-  /* (TPT9389) An objective turn running with the Create modal closed: a pulsing dot on the icon's
-     corner, on top of the spinner ring above, and the label at full text strength. Shown in the
-     collapsed rail too, where the icon is all there is. --c-primary-border is the non-text accent
-     (3:1 on the card surface in every palette — raw --c-primary drops to ~2.2:1 on dark ones);
-     the ring around it is --c-bg-card, the rail's own surface, so it reads as a badge. */
+  /* (TPT9389) An objective turn running with the Create modal closed: the label at full text
+     strength beside the arc above. */
   .left-nav-btn--primary.running {
     color: var(--c-text);
   }
-  .left-nav-btn--primary.running .left-nav-icon::before {
+
+  /* (TPT9435) Proposals waiting unseen with the Create modal closed: a dot on the icon's corner,
+     the item's only mark in that state, popping in once when it appears. Shown in the collapsed
+     rail too, where the icon is all there is. --c-success, the colour of the flyout's "Ready to
+     review", clears 3:1 on the card and the hover tint in every palette; the ring around it is
+     --c-bg-card, the rail's own surface, so it reads as a badge. */
+  .left-nav-btn--primary.ready:not(.loading):not(.running) .left-nav-icon::before {
     content: '';
     position: absolute;
     top: -4px;
@@ -910,17 +917,31 @@
     width: 8px;
     height: 8px;
     border-radius: 50%;
-    background: var(--c-primary-border);
+    background: var(--c-success);
     box-shadow: 0 0 0 2px var(--c-bg-card);
-    animation: left-nav-running-pulse 1.4s ease-in-out infinite;
+    animation: left-nav-ready-in 0.2s ease-out;
     pointer-events: none;
   }
-  @keyframes left-nav-running-pulse {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0.35; }
+  @keyframes left-nav-ready-in {
+    from { opacity: 0; transform: scale(0.4); }
   }
   @media (prefers-reduced-motion: reduce) {
-    .left-nav-btn--primary.running .left-nav-icon::before { animation: none; }
+    .left-nav-btn--primary.loading .left-nav-icon::after { animation-duration: 2.4s; }
+    .left-nav-btn--primary.ready:not(.loading):not(.running) .left-nav-icon::before { animation: none; }
+  }
+  /* Forced colours drop background colours, and the dot is nothing else; they also paint the
+     arc's transparent sides, which would close it into a still ring. */
+  @media (forced-colors: active) {
+    .left-nav-btn--primary.loading .left-nav-icon::after {
+      forced-color-adjust: none;
+      border-color: transparent;
+      border-top-color: Highlight;
+    }
+    .left-nav-btn--primary.ready:not(.loading):not(.running) .left-nav-icon::before {
+      forced-color-adjust: none;
+      background: Highlight;
+      box-shadow: 0 0 0 2px Canvas;
+    }
   }
 
   /* (TPT9390) The Create item is a menu button: a chevron says it opens to the right while the
@@ -1780,7 +1801,8 @@
      make that height resolve to auto and detach the underline. Tag chips are the
      designated shrink victim instead (.tag-filter-chips, below). Do not add
      overflow:hidden here — .mobile-menu is position:absolute; top:100% inside this
-     element and would be clipped away entirely. */
+     element and would be clipped away entirely. (TPT9424) When the row still does not
+     fit, top-nav-fit.js adds compaction steps (§ Top nav fit, after .btn-board-refresh). */
   .top-nav {
     display: flex;
     align-items: center;
@@ -1803,7 +1825,7 @@
     align-items: center;
     gap: 0.15rem;
     height: 100%;
-    flex: 0 0 auto; /* (C1155) never squish the tabs */
+    flex: 0 0 auto; /* (C1155) never squish the tabs — on the plain bar; when it overflows, the TPT9424 fit steps take over (§ Top nav fit) */
   }
 
   .nav-tabs button {
@@ -2090,29 +2112,36 @@
     gap: 0.35rem;
   }
 
+  /* (TPT9424) No fixed min-width (was 110px): the wrap's automatic minimum is its content's —
+     the field's floor (.search-field below) beside the Clear button — so a squeezed bar never
+     cuts the field below the first word of its placeholder. */
   .search-input-wrap {
     display: flex;
     align-items: center;
     gap: 0.35rem;
     width: 180px;
     max-width: 420px;
-    min-width: 110px;
     flex: 0 1 auto;
     transition: width 0.2s;
   }
 
   /* (C1384) Positioning host for the inline clear X. Can't use .search-input-wrap for this —
      the "Clear" (all-filters) button is a flex sibling on the wrap's right edge and its width
-     varies by locale, so a `right:` offset anchored there would not land on the input itself. */
+     varies by locale, so a `right:` offset anchored there would not land on the input itself.
+     (TPT9424) --search-floor (set by updateSearchInputWidth(), task-board.js) is the width that
+     shows the first word of the localized placeholder; the field never shrinks below it. */
   .search-field {
     position: relative;
     display: flex;
     flex: 1 1 auto;
-    min-width: 0;
+    min-width: var(--search-floor, 0px);
   }
 
+  /* (TPT9424) width: 0 — the input fills .search-field (flex-grow) and adds no intrinsic width
+     of its own, so the field's floor alone decides how far the wrap can shrink. */
   .search-input {
     flex: 1 1 auto;
+    width: 0;
     min-width: 0;
     height: var(--nav-ctl-h);
     box-sizing: border-box;
@@ -2177,6 +2206,8 @@
     flex-shrink: 0;
   }
   button.search-reset-btn:not(:disabled):hover { background: var(--c-primary); color: var(--c-on-primary); }
+  /* (TPT9424) The icon face the "clear" top-nav fit step shows instead of the label. */
+  .search-reset-icon { display: none; width: 16px; height: 16px; flex-shrink: 0; }
   .search-reset-btn:disabled {
     opacity: 0.4;
     cursor: not-allowed;
@@ -2488,6 +2519,159 @@
     animation: spin 0.6s linear infinite;
   }
   .btn-board-refresh.loading { pointer-events: none; }
+
+  /* ── Top nav fit (TPT9424) ──
+     The bar holds the view tabs and the whole filter bar on one 48px row (C1155), and how wide
+     that is depends on the window, the left menu, the language and the filters in use. While it
+     does not fit, top-nav-fit.js fitTopNav() adds steps to .top-nav[data-fit], one at a time and
+     in this order, until it does:
+       clear      — Clear shows a funnel icon instead of its label (title/aria-label keep its name)
+       tight      — 1rem side padding (was 1.5rem), 0.5rem view-tab padding (was 0.75rem), and
+                    the tag filter and Reload as 30px squares
+       objectives — only with open objective tabs (C1462): their labels may shorten
+       menu       — only with open objective tabs: the burger menu, which lists them
+                    (.mobile-objective-tabs), replaces them in the row
+       tabs       — view tab labels may shorten, to about their first word
+       people     — the People filter shows its icon alone
+       status     — the Status filter label may shorten
+       views      — last resort: the view tabs join the burger menu too, as below 768px
+     With no step the bar is the plain C1155 layout. Any step lays the bar out as one flex line:
+     .nav-tabs, .nav-objective-tabs, .search-group and .search-input-wrap become display:contents,
+     so every control is a flex item of .top-nav with its own floor. Only the search field (down
+     to --search-floor, the first word of its placeholder) and the tag chips shrink; each later
+     step lets one more kind of label give way, so a label never shortens while room is left
+     elsewhere, and nothing pushes Clear or Reload past the edge. Spacing matches the plain bar:
+     0.35rem between controls, 0.15rem between tabs, at least 0.75rem after the last tab.
+     These rules are for 769px and up; at 768px and below the mobile top-nav rules hide the wide
+     controls, and the narrow block after this one holds the few steps that apply there. */
+  @media (min-width: 769px) {
+    .top-nav[data-fit] { gap: 0.35rem; }
+    .top-nav[data-fit] .nav-tabs,
+    .top-nav[data-fit] .nav-objective-tabs,
+    .top-nav[data-fit] .search-group,
+    .top-nav[data-fit] .search-input-wrap { display: contents; }
+    .top-nav[data-fit] .nav-objective-tabs:empty,
+    .top-nav[data-fit] .nav-objective-tabs[hidden] { display: none; }
+    .top-nav[data-fit] .nav-tabs > * + *,
+    .top-nav[data-fit] .nav-objective-tabs > * { margin-left: -0.2rem; }
+    /* In place of .search-group's margin-left: auto: pushes the filters to the right edge, and
+       with the two gaps around it keeps 0.75rem after the last tab. */
+    .top-nav[data-fit] .nav-tabs::after { content: ''; flex: 1 0 0.05rem; }
+    .top-nav[data-fit] .nav-tabs > button,
+    .top-nav[data-fit] .nav-tab-objective-wrap,
+    .top-nav[data-fit] .tag-filter-wrap { flex-shrink: 0; }
+    .top-nav[data-fit] .search-field { flex: 0 1 auto; width: var(--search-want, 180px); }
+
+    .top-nav[data-fit~="clear"] .search-reset-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: var(--nav-ctl-h);
+      padding: 0;
+    }
+    .top-nav[data-fit~="clear"] .search-reset-label { display: none; }
+    .top-nav[data-fit~="clear"] .search-reset-icon { display: block; }
+
+    .top-nav[data-fit~="tight"] { padding: 0 1rem; }
+    .top-nav[data-fit~="tight"] .nav-tabs > button[data-tab] { padding-left: 0.5rem; padding-right: 0.5rem; }
+    /* The tag filter and Reload become 30px squares, like the icon-only Clear beside them. */
+    .top-nav[data-fit~="tight"] .btn-tag-filter,
+    .top-nav[data-fit~="tight"] .btn-board-refresh {
+      justify-content: center;
+      width: var(--nav-ctl-h);
+      height: var(--nav-ctl-h);
+      box-sizing: border-box;
+      padding: 0;
+    }
+
+    .top-nav[data-fit~="objectives"] .nav-tab-objective-wrap {
+      flex-shrink: 1;
+      min-width: calc-size(max-content, min(size, 6rem));
+    }
+    /* The objective tabs are the extra: when even shortened they do not fit, the burger menu,
+       which lists them (.mobile-objective-tabs), stands in for them before any of the bar's own
+       controls shortens. */
+    .top-nav[data-fit~="menu"] .nav-objective-tabs { display: none; }
+    .top-nav[data-fit~="menu"] .burger-btn { display: flex; }
+
+    /* Floors: a label shorter than the floor keeps its full width; a longer one shortens to
+       about its first word and an ellipsis ("Project…", "Tablero…"). */
+    .top-nav[data-fit~="tabs"] .nav-tabs > button[data-tab] {
+      flex-shrink: 1;
+      min-width: calc-size(max-content, min(size, 4.6em + 1rem));
+    }
+    .top-nav[data-fit~="tabs"] .nav-tab-label {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* While labels give way, what shrank before holds at its floor (a step only runs once the
+       one before it is spent): the field keeps the first word, and the tag chips, already
+       squeezed to nothing, leave the row with their gap. "menu" lifts the objectives' hold —
+       the room the objective tabs leave goes back to the field first. */
+    .top-nav[data-fit~="objectives"]:not([data-fit~="menu"]) .search-field,
+    .top-nav[data-fit~="tabs"] .search-field { width: var(--search-floor); }
+    .top-nav[data-fit~="objectives"]:not([data-fit~="menu"]) .tag-filter-chips,
+    .top-nav[data-fit~="tabs"] .tag-filter-chips { display: none; }
+
+    .top-nav[data-fit~="people"] .people-filter-label { display: none; }
+
+    .top-nav[data-fit~="status"] .nav-tabs > button[data-tab] { width: calc-size(max-content, min(size, 4.6em + 1rem)); }
+    .top-nav[data-fit~="status"] .status-filter-wrap {
+      flex-shrink: 1;
+      min-width: calc-size(max-content, min(size, 5.75rem));
+    }
+    .top-nav[data-fit~="status"] .btn-filter-status { flex-shrink: 1; min-width: 0; }
+    .top-nav[data-fit~="status"] .status-filter-label {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Last resort, for a row that still does not fit (open objective tabs in the narrowest
+       windows): the burger menu holds the view tabs as well, as it does below 768px, and the
+       filters keep the row, right-aligned. */
+    .top-nav[data-fit~="views"] { justify-content: flex-end; }
+    .top-nav[data-fit~="views"] .nav-tabs { display: none; }
+    .top-nav[data-fit~="views"] .burger-btn { display: flex; }
+    /* Desktop widths otherwise keep the burger's menu and backdrop hidden outright (!important,
+       below); while the burger is in the row they open as they do below 768px. */
+    .top-nav[data-fit~="menu"] .mobile-menu,
+    .top-nav[data-fit~="views"] .mobile-menu { display: flex !important; }
+    .top-nav[data-fit~="menu"] + .mobile-menu-backdrop.open,
+    .top-nav[data-fit~="views"] + .mobile-menu-backdrop.open { display: block !important; }
+  }
+
+  /* (TPT9442) The narrow bar: at 768px and below the mobile rules (further down) leave People,
+     Status and Reload in the filter group, with the burger at the row's end. A selected member's
+     name or a long translation still makes that group wider than its room, and then Reload runs
+     on under the burger. fitTopNav() applies a shorter list of steps here (top-nav-fit.js
+     TOP_NAV_NARROW_FIT_STEPS), with the same names and meaning as above, but nothing is
+     flattened: the filter group keeps its own flex box and its controls shrink inside it.
+       tight  — 1rem side padding (was 1.5rem), Reload as a 30px square
+       people — the People filter shows its icon alone
+       status — the Status filter label may shorten, to about its first word and an ellipsis */
+  @media (max-width: 768px) {
+    .top-nav[data-fit~="tight"] { padding: 0 1rem; }
+    .top-nav[data-fit~="tight"] .btn-board-refresh {
+      width: var(--nav-ctl-h);
+      height: var(--nav-ctl-h);
+      box-sizing: border-box;
+      padding: 0;
+    }
+    .top-nav[data-fit~="people"] .people-filter-label { display: none; }
+    .top-nav[data-fit~="status"] .status-filter-wrap {
+      flex-shrink: 1;
+      min-width: calc-size(max-content, min(size, 5.75rem));
+    }
+    .top-nav[data-fit~="status"] .btn-filter-status { flex-shrink: 1; min-width: 0; }
+    .top-nav[data-fit~="status"] .status-filter-label {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+  }
 
   .content-area {
     padding: 1rem;
@@ -3252,11 +3436,16 @@
     pointer-events: none;
     transition: opacity 120ms ease;
   }
+  /* (TPT9489/TPT9494) [data-dialog-opener] marks the tray item whose dialog is still up (Edit's
+     Task Edit, Delete's confirmation, Rehash's dialogs: dialog-focus.js marks every layer's opener).
+     The tray stays shown as if that item still held the focus, so the item can take the focus back
+     when the dialog closes. */
   .card:hover .card-btn-group,
   .card.has-unmerged-worktree .card-btn-group,
   .card.has-left-uncommitted .card-btn-group,
   .card.card-expanded .card-btn-group,
   .card.selected .card-btn-group,
+  .card-btn-group:has([data-dialog-opener]),
   .card-btn-group:has(:focus-visible) {
     opacity: 1;
     pointer-events: auto;
@@ -3292,8 +3481,10 @@
     pointer-events: none;
   }
   .card-btn-group:hover > .btn-select-card .merge-attention-dot,
+  .card-btn-group:has([data-dialog-opener]) > .btn-select-card .merge-attention-dot,
   .card-btn-group:has(:focus-visible) > .btn-select-card .merge-attention-dot,
   .card-btn-group:hover > .btn-select-card .finish-attention-dot,
+  .card-btn-group:has([data-dialog-opener]) > .btn-select-card .finish-attention-dot,
   .card-btn-group:has(:focus-visible) > .btn-select-card .finish-attention-dot { visibility: hidden; }
   .card-action-menu {
     position: absolute;
@@ -3323,6 +3514,7 @@
     flex: 0 0 32px;
   }
   .card-btn-group:hover .card-action-menu,
+  .card-btn-group:has([data-dialog-opener]) .card-action-menu,
   .card-btn-group:has(:focus-visible) .card-action-menu {
     height: auto;
     opacity: 1;
@@ -3412,8 +3604,8 @@
      ≥500px tall, so the menu always fits inside them and they keep their clip. z-index lifts a
      resting card's menu over its neighbours; an expanded card's inline 101 still wins.
      :has() cannot nest, so keyboard focus is a descendant branch here rather than
-     .card-btn-group:has(:focus-visible). */
-  .card:not(.is-truncated):has(.card-btn-group:hover, .card-btn-group :focus-visible) {
+     .card-btn-group:has(:focus-visible). (TPT9489) So is a tray item whose dialog is up. */
+  .card:not(.is-truncated):has(.card-btn-group:hover, .card-btn-group :focus-visible, .card-btn-group [data-dialog-opener]) {
     overflow: visible !important;
     z-index: 102;
   }
@@ -3564,14 +3756,29 @@
     cursor: text;
   }
 
-  /* Markdown elements inside .card-desc */
-  .card-desc p, .modal-desc-display p { margin-bottom: 0.4em; }
-  .card-desc p:last-child, .modal-desc-display p:last-child { margin-bottom: 0; }
-  .card-desc ul, .card-desc ol, .modal-desc-display ul, .modal-desc-display ol { padding-left: 1.5em; margin-bottom: 0.4em; }
-  .card-desc ul, .modal-desc-display ul { list-style: disc; }
-  .card-desc ol, .modal-desc-display ol { list-style: decimal; }
-  .card-desc li, .modal-desc-display li { margin-bottom: 0.15em; }
-  .card-desc code {
+  /* ── Rendered task description: .task-desc-md (TPT9469) ──
+     What a task's description renders to (utils.js renderMarkdown()) reads the same wherever it
+     is shown. The board card's .card-desc (task-card.js renderCard()), the Task Edit modal's
+     .modal-desc-display (task-edit-modal.js), the subtask board's .parent-task-pane-desc
+     (task-board.js renderParentTaskPane()) and the To-Do drawer's .drawer-desc (template.html
+     openTodoDrawer()) all carry this class, and so (TPT9481) does each Task Edit comment's
+     .comment-body, a reply's quote included, so a comment reads like the description above it.
+     Every rule for an element inside the text hangs off it: paragraph and list spacing, bold
+     labels, the inline code and @file chips, fenced code.
+     A surface adds only its own box — size, body text colour, scrolling, how a fenced block's long
+     line gives way — and its own states (a completed card outlines its chips, the parent pane's
+     clamp cuts a fenced block at the third line). Style these elements through this class only, so
+     the surfaces cannot drift apart (task-desc-md.test.js fails on a rule that does not). Chip tokens are the palette's own in light and dark;
+     theme-default.test.js keeps the chip text at 4.5:1 in every palette and the chip fill distinct
+     from --c-bg-card, the ground every surface paints the text on (TPT9480). */
+  .task-desc-md p { margin-bottom: 0.4em; }
+  .task-desc-md p:last-child { margin-bottom: 0; }
+  .task-desc-md ul, .task-desc-md ol { padding-left: 1.5em; margin-bottom: 0.4em; }
+  .task-desc-md ul { list-style: disc; }
+  .task-desc-md ol { list-style: decimal; }
+  .task-desc-md li { margin-bottom: 0.15em; }
+  .task-desc-md strong, .task-desc-md b { font-weight: 700; }
+  .task-desc-md code {
     background: var(--c-bg-tier);
     color: var(--c-text-secondary);
     padding: 0.1em 0.35em;
@@ -3579,19 +3786,30 @@
     font-size: 0.85em;
     font-family: 'SF Mono', Monaco, Consolas, monospace;
   }
-  .card-desc pre {
+  .task-desc-md pre {
     overflow-x: auto;
     max-width: 100%;
     margin-bottom: 0.4em;
   }
-  .card-desc pre code { background: var(--c-bg-tier); display: block; padding: 0.5em; }
-  .card-desc .file-ref, .modal-desc-display .file-ref {
+  .task-desc-md pre code { background: var(--c-bg-tier); display: block; padding: 0.5em; }
+  .task-desc-md .file-ref {
     font-family: 'SF Mono', Monaco, Consolas, monospace;
     font-size: 0.85em;
     background: var(--c-bg-tier);
     color: var(--c-primary-text);
     padding: 0.1em 0.3em;
     border-radius: 3px;
+  }
+  /* (TPT9479) A web link ([text](https://…)) is accent text, underlined, and the same visited or
+     not: no rule names :visited, so the browser's own link colours never show (its dark-scheme
+     #9e9eff read 4.21:1 on nord's card). An uploaded file is a chip, a.file-attachment-link: same
+     specificity, later in this file, so it keeps its own look. A completed card paints its links
+     in --c-card-completed-text; the new-proposal tint has an override (.preview-card.new-task).
+     theme-default.test.js keeps the link at 4.5:1 on every card and modal ground in every palette,
+     a comment's included: the Task Edit panel, a reply quote's tint and a table header. */
+  .task-desc-md a {
+    color: var(--c-primary-text);
+    text-decoration: underline;
   }
 
   /* ── Hover overlay controls panel ── */
@@ -3842,8 +4060,10 @@
      now keeps the swatch's hue and chroma at one dark OKLCH lightness, like the Settings
      Workflow chips (TPT9117). The tint is mixed into an opaque --c-bg-card, the .tag-badge
      ground (TPT677): a bare translucent tint took on the closed-card, proposal and modal grounds
-     and dropped the name under 4.5:1 there. theme-default.test.js checks every swatch. */
-  .status-select, .card-status-select, .drawer-status {
+     and dropped the name under 4.5:1 there. theme-default.test.js checks every swatch.
+     (TPT9458) The Trello wizard's Open/Done badge is a status pill too: its state rules name the
+     colour (see .trello-card-status-badge), this rule paints it. */
+  .status-select, .card-status-select, .drawer-status, .trello-card-status-badge {
     background-color: color-mix(in srgb, var(--status-color, #7f849c) 18%, var(--c-bg-card));
     color: oklch(from var(--status-color, #7f849c) 0.45 c h);
   }
@@ -4136,6 +4356,9 @@
   .bulk-deps-modal h3 { margin: 0; font-size: 1rem; color: var(--c-text); }
   .bulk-deps-sub { margin: 0; font-size: 0.82rem; color: var(--c-text-muted); }
   .bulk-deps-field { min-height: 34px; max-height: 120px; overflow-y: auto; }
+  /* (TPT9489) The dialog opens with focus in this field, and its input draws no outline of its own
+     (.modal-dep-input), so the field shows the focus the way Task Edit's dependency field does. */
+  .bulk-deps-field:focus-within { border-color: var(--c-primary-border); box-shadow: 0 0 0 3px var(--c-primary-light); }
   .bulk-deps-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 4px; }
 
   /* Sprint combo-box */
@@ -5293,16 +5516,25 @@
     font-size: 0.82rem;
     color: var(--c-danger);
   }
+  /* (TPT9487) The import previews — the Reiterate → Trello modal's, and the Trello and Gmail
+     wizards' #tw-preview / #gw-preview, which carry this class too — show the Markdown a new task's
+     description will get, so they are description boxes: each carries .task-desc-md (task-board.js)
+     and paints the card surface the shared chip fill is set against (theme-default.test.js). The box
+     adds only its size and how a long line gives way: a long word or chip breaks, a fenced block
+     wraps instead of scrolling sideways inside the 280px-tall box. */
   .trello-import-preview {
     max-height: 280px;
     overflow-y: auto;
     padding: 12px;
     border: 1px solid var(--c-border);
     border-radius: 8px;
+    background: var(--c-bg-card);
     font-size: 0.85rem;
     line-height: 1.5;
     color: var(--c-text);
+    overflow-wrap: break-word;
   }
+  .trello-import-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; }
   .trello-import-attachments {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
@@ -5333,6 +5565,10 @@
     gap: 8px;
     justify-content: flex-end;
   }
+  /* (TPT9467) The flex display outranks the UA [hidden] rule. The single-card import modal
+     (showTrelloImportModal()) renders its action row hidden until a card is fetched; without this
+     its "Import into description" showed before the fetch and did nothing. */
+  .trello-import-actions[hidden] { display: none; }
   .btn-trello-cancel {
     background: transparent;
     border: 1.5px solid var(--c-border);
@@ -5381,7 +5617,7 @@
 
   /* C981: thumbnail-cap inline images in the edit modal description + comments
      so an oversized embedded image can't overflow .task-edit-panel. Click opens
-     _openImageLightbox() (task-board.js) for a full-size view. */
+     openImageLightbox() (image-lightbox.js) for a full-size view. */
   .modal-desc-display img,
   .comment-item img {
     max-width: 100%;
@@ -5427,6 +5663,10 @@
     gap: 12px;
     position: relative;
   }
+  /* (TPT9485) Each wizard's modal is its dialog (task-board.js openImportWizardDialog()). It holds
+     the focus itself only while a loading line is all it shows, as the dialog rather than a
+     control on it: no ring around the whole modal. Every step's controls show their own. */
+  .trello-wizard-modal:focus, .gmail-wizard-modal:focus { outline: none; }
   .trello-wizard-body {
     display: flex;
     flex-direction: column;
@@ -5517,35 +5757,61 @@
     border: 1.5px solid var(--c-border);
     border-radius: 7px;
     padding: 10px 14px;
-    background: var(--c-bg);
+    background: var(--c-bg-card);
     font-size: 0.88rem;
   }
+  /* (TPT9462) The wizard's status lines paint palette tokens. An error is --c-danger, which each
+     dark palette tunes for itself: .trello-wizard-error is the banner showError() appends to the
+     modal (on --c-bg-card), .trello-wizard-error-inline a failed card load inside the list's --c-bg
+     well. The empty line is --c-text-secondary, italic and quieter than the --c-text card names
+     (--c-text-muted read 4.31:1 on the well in parchment). The errors used to paint a fixed
+     #dc2626 (2.08:1 on nord's modal). theme-default.test.js checks each line on its ground in
+     every palette. */
   .trello-wizard-error {
-    color: #dc2626;
+    color: var(--c-danger);
     font-size: 0.85rem;
     margin: 0;
   }
   .trello-wizard-error-inline {
-    color: #dc2626;
+    color: var(--c-danger);
     font-size: 0.85rem;
     margin: 8px 12px;
   }
   .trello-wizard-empty {
-    color: var(--c-text-muted);
+    color: var(--c-text-secondary);
     font-size: 0.85rem;
     font-style: italic;
     margin: 8px 12px;
   }
+  /* (TPT9466) "Loading cards…" is the card list's whole content until the cards arrive, on the
+     list's --c-bg well. It reads like the empty line that may replace it: italic
+     --c-text-secondary at 0.85rem, inset 8px 12px like the rows, so the swap to cards, an empty
+     line or an error moves nothing. --c-text-muted read 4.31:1 on the well in parchment. The base
+     .trello-wizard-loading above stays for step 1's "Checking board association…", the whole
+     body on the modal's --c-bg-card, where --c-text-muted clears 4.5:1. */
+  .trello-wizard-card-list .trello-wizard-loading {
+    color: var(--c-text-secondary);
+    font-size: 0.85rem;
+    font-style: italic;
+    padding: 8px 12px;
+  }
 
+  /* (TPT9458) A card row's two chips paint palette tokens on an opaque ground of their own, so a
+     hovered or selected row (the primary tints over the list's --c-bg) leaves them as they are,
+     and neither fades. The list name is the neutral chip of .id-badge and .dep-badge. The
+     Open/Done badge is a status pill: each state names a palette colour in --status-color (Done
+     the success green, Open the neutral faint grey) and the status pill rules (.card-status-select)
+     paint the tint mixed into --c-bg-card and the ink. They used to paint white on fixed fills
+     (#61c454 2.20:1, #888 3.54:1) and fade the list chip to 0.8 (4.3:1 in every light palette).
+     theme-default.test.js checks both chips on every row ground in every palette. */
   .trello-card-list-badge {
     display: inline-block;
     font-size: 11px;
     padding: 2px 6px;
     border-radius: 10px;
     margin-left: 6px;
-    background: #c8d4e5;
-    color: #2c3e63;
-    opacity: 0.8;
+    background: var(--c-bg-tier);
+    color: var(--c-text-secondary);
     flex-shrink: 0;
   }
   .trello-card-status-badge {
@@ -5554,11 +5820,33 @@
     padding: 2px 6px;
     border-radius: 10px;
     margin-left: 6px;
-    color: #fff;
     flex-shrink: 0;
   }
-  .trello-card-status-badge.done { background: #61c454; }
-  .trello-card-status-badge.open { background: #888; }
+  .trello-card-status-badge.done { --status-color: var(--c-success); }
+  .trello-card-status-badge.open { --status-color: var(--c-text-faint); }
+
+  /* (TPT9478) The card and thread rows of both wizards are listbox options the keyboard moves
+     through (task-board.js wirePickList()). The focused row shows a 2px ring in --c-primary-border,
+     the non-text accent, drawn inside the row: the list scrolls and would clip a ring outside it.
+     It keeps 3:1 against the list's --c-bg and the hover and picked tints over it. Pointer focus
+     shows no ring (:focus-visible only), so a clicked row looks as it always did. Forced colours
+     drop the tints: the ring takes Highlight there, and the picked row keeps a Highlight edge (its
+     padding gives back the edge's width, so the text stays put). theme-default.test.js checks the
+     ring on every row ground in every palette. */
+  .trello-wizard-card-item:focus-visible,
+  .gmail-wizard-thread-item:focus-visible {
+    outline: 2px solid var(--c-primary-border);
+    outline-offset: -2px;
+  }
+  @media (forced-colors: active) {
+    .trello-wizard-card-item:focus-visible,
+    .gmail-wizard-thread-item:focus-visible { outline-color: Highlight; }
+    .trello-wizard-card-item.selected,
+    .gmail-wizard-thread-item.selected {
+      border-inline-start: 4px solid Highlight;
+      padding-inline-start: 8px;
+    }
+  }
 
   /* ── Gmail thread picker wizard ── */
   .gmail-wizard-overlay {
@@ -5599,22 +5887,45 @@
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .gmail-wizard-thread-item.selected .gmail-wizard-thread-subject { color: var(--c-primary-text); }
+  /* (TPT9466) Under the subject, a thread row has the meta line (sender · date) and the snippet,
+     each quieter than the line above. The meta line paints halfway between --c-text and
+     --c-text-secondary, the snippet --c-text-secondary, so both clear 4.5:1 on the list's --c-bg
+     and under the hover tint (--c-primary-lighter) in every palette, latte's tight text range
+     included. The selected row's tint (--c-primary-light) moves the ground furthest from the
+     well, so there both step up one grey (meta --c-text, snippet the halfway grey) and keep their
+     contrast under a project's brand tint too; the accent subject marks the row. They used to paint --c-text-muted
+     (3.74:1 on parchment's selected row) and --c-text-faint (2.40:1 on espresso's).
+     theme-default.test.js checks each line on every row ground in every palette. */
   .gmail-wizard-thread-meta {
-    font-size: 0.78rem; color: var(--c-text-muted); margin-top: 2px;
+    font-size: 0.78rem; color: color-mix(in srgb, var(--c-text) 50%, var(--c-text-secondary)); margin-top: 2px;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .gmail-wizard-thread-snippet {
-    font-size: 0.78rem; color: var(--c-text-faint); margin-top: 2px;
+    font-size: 0.78rem; color: var(--c-text-secondary); margin-top: 2px;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .gmail-wizard-thread-item.selected .gmail-wizard-thread-meta { color: var(--c-text); }
+  .gmail-wizard-thread-item.selected .gmail-wizard-thread-snippet {
+    color: color-mix(in srgb, var(--c-text) 50%, var(--c-text-secondary));
   }
   .gmail-wizard-preview {
     max-height: 220px; overflow-y: auto;
     border: 1.5px solid var(--c-border); border-radius: 7px; padding: 10px 14px;
-    background: var(--c-bg); font-size: 0.88rem;
+    background: var(--c-bg-card); font-size: 0.88rem;
   }
-  .gmail-wizard-error { color: #dc2626; font-size: 0.85rem; margin: 0; }
+  /* (TPT9462) Status lines as in the Trello wizard: --c-danger for an error (.gmail-wizard-error
+     on the modal, .gmail-wizard-error-inline inside the thread list's --c-bg well), italic
+     --c-text-secondary for an empty or not-connected list. */
+  .gmail-wizard-error { color: var(--c-danger); font-size: 0.85rem; margin: 0; }
+  .gmail-wizard-error-inline { color: var(--c-danger); font-size: 0.85rem; margin: 8px 12px; }
   .gmail-wizard-empty {
-    color: var(--c-text-muted); font-size: 0.85rem; font-style: italic; margin: 8px 12px;
+    color: var(--c-text-secondary); font-size: 0.85rem; font-style: italic; margin: 8px 12px;
+  }
+  /* (TPT9466) "Loading recent threads…" in the thread list's --c-bg well reads like the empty line,
+     as the Trello card list's loading line does. The base .gmail-wizard-loading stays for
+     "Checking Gmail connection…", the whole body on the modal's --c-bg-card. */
+  .gmail-wizard-thread-list .gmail-wizard-loading {
+    color: var(--c-text-secondary); font-size: 0.85rem; font-style: italic; padding: 8px 12px;
   }
 
   /* ── Card select button ──
@@ -5785,7 +6096,6 @@
   .bulk-action-bar .bulk-status-select,
   .bulk-action-bar .bulk-permission-mode-select,
   .bulk-action-bar .bulk-cowboy-select,
-  .bulk-action-bar .bulk-model-select,
   .bulk-action-bar .bulk-priority-combo .sprint-combo-input,
   .bulk-action-bar .bulk-assignee-input,
   .bulk-action-bar .agent-picker-trigger {
@@ -5806,20 +6116,17 @@
   .bulk-action-bar .bulk-status-select,
   .bulk-action-bar .bulk-permission-mode-select,
   .bulk-action-bar .bulk-cowboy-select,
-  .bulk-action-bar .bulk-model-select,
   .bulk-action-bar .bulk-priority-combo .sprint-combo-input,
   .bulk-action-bar .agent-picker-trigger { cursor: pointer; }
   .bulk-action-bar .bulk-status-select:hover,
   .bulk-action-bar .bulk-permission-mode-select:hover,
   .bulk-action-bar .bulk-cowboy-select:hover,
-  .bulk-action-bar .bulk-model-select:hover,
   .bulk-action-bar .bulk-priority-combo .sprint-combo-input:hover,
   .bulk-action-bar .bulk-assignee-input:hover,
   .bulk-action-bar .agent-picker-trigger:hover { border-color: var(--c-primary); }
   .bulk-action-bar .bulk-status-select:focus-visible,
   .bulk-action-bar .bulk-permission-mode-select:focus-visible,
   .bulk-action-bar .bulk-cowboy-select:focus-visible,
-  .bulk-action-bar .bulk-model-select:focus-visible,
   .bulk-action-bar .bulk-priority-combo .sprint-combo-input:focus,
   .bulk-action-bar .bulk-assignee-input:focus,
   .bulk-action-bar .agent-picker-trigger:focus-visible,
@@ -5848,14 +6155,6 @@
   @media (prefers-reduced-motion: reduce) {
     .bulk-cowboy-field:not([hidden]) { animation: none; }
   }
-  /* (TPT9212) Model select beside the agent picker, shown while the staged agent has models. */
-  .bulk-model {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .bulk-model[hidden] { display: none; }
-  .bulk-action-bar .bulk-model-select { width: 160px; text-overflow: ellipsis; }
   .bulk-action-bar .bulk-priority-combo .sprint-combo-input { width: 110px; }
   .bulk-action-bar .bulk-assignee-input { width: 160px; cursor: text; }
   .bulk-action-bar .agent-picker-trigger { min-width: 130px; }
@@ -5923,7 +6222,6 @@
   .bulk-action-bar .bulk-field.is-staged .bulk-status-select,
   .bulk-action-bar .bulk-field.is-staged .bulk-permission-mode-select,
   .bulk-action-bar .bulk-field.is-staged .bulk-cowboy-select,
-  .bulk-action-bar .bulk-field.is-staged .bulk-model-select,
   .bulk-action-bar .bulk-field.is-staged .bulk-priority-combo .sprint-combo-input,
   .bulk-action-bar .bulk-field.is-staged .bulk-assignee-input,
   .bulk-action-bar .bulk-field.is-staged .agent-picker-trigger {
@@ -6494,13 +6792,9 @@
 
   /* ── Objective form ── */
   .objective-form {
-    /* (TPT9389) The form renders in the Create modal: .objective-modal-body gives it its width
-       and scrolls it, so it carries no width formula or viewport height of its own. min-height
-       (not height) lets a form taller than the modal grow and scroll. (C1307) Top-anchored: the
-       shared mode header sits where Objective's does, whatever the form's height. */
+    /* The New Task form and preview give the panel its natural height. */
     display: flex;
     flex-direction: column;
-    min-height: 100%;
     justify-content: flex-start;
     gap: 1rem;
   }
@@ -6546,11 +6840,16 @@
 
   /* ── Manual task form fields ── */
   .new-task-field {
-    display: flex;
-    flex-direction: column;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
     gap: 0.35rem;
   }
+  .new-task-field > :not(label, .new-task-file) { grid-column: 1 / -1; }
   .new-task-field label {
+    grid-area: 1 / 1;
+    min-height: 1.5rem;
+    align-content: center;
+    padding-inline-end: 2rem;
     font-size: 0.82rem;
     font-weight: 600;
     color: var(--c-text-secondary);
@@ -6598,13 +6897,13 @@
   .new-task-composer-card {
     display: flex;
     flex-direction: column;
-    gap: 0.75rem;
+    gap: 0.5rem;
     min-width: 0;
   }
   .new-task-primary-fields {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: 0.75rem;
+    gap: 0.5rem;
     width: 100%;
     min-width: 0;
   }
@@ -6616,28 +6915,41 @@
   .new-task-form .new-task-field input,
   .new-task-form .new-task-field textarea {
     width: 100%;
-    padding: 0.8rem 1rem;
+    padding: 0.45rem 0.75rem;
     border: 1px solid var(--c-border-input);
     border-radius: 12px;
     background: var(--c-bg-sub-nav);
     font-size: 0.92rem;
   }
   .new-task-form .new-task-field input {
-    min-height: 2.75rem;
+    min-height: 2.25rem;
   }
   .new-task-form .new-task-field textarea {
-    min-height: 9rem;
+    min-height: 4rem;
+    height: clamp(4rem, 10vh, 6rem);
   }
   .new-task-file {
-    align-self: flex-end;
+    grid-area: 1 / 2;
+    margin-inline-end: 2rem;
   }
+  .new-task-file .embed-menu-trigger {
+    min-height: 1.5rem;
+    padding: 0 0.5rem;
+  }
+  /* Each recorder sits beside its field label, at the end of the row after File. */
   .new-task-form .audio-rec-btn {
-    margin-bottom: 0.35rem;
+    position: absolute;
+    inset-inline-end: 0;
+    bottom: 100%;
+    margin: 0 0 0.35rem;
   }
   .new-task-form .new-task-meta-fields {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.45rem 1rem;
     width: 100%;
     min-width: 0;
-    padding-top: 0.75rem;
+    padding-top: 0.5rem;
     border-top: 1px solid var(--c-border);
   }
   .new-task-form .new-task-actions {
@@ -6907,13 +7219,18 @@
     color: var(--c-text-secondary);
   }
 
+  /* The Objective heading row's History button. (TPT9452) No outline at rest, like the console
+     toggle and the (?) button beside it (.chat-console-toggle, .objective-help-btn): the three
+     and the modal's close button are one row of 32px controls that show a ground on hover and a
+     ring on keyboard focus. The border is kept, transparent, so forced colours draw it. */
   .btn-archive {
     display: flex;
     align-items: center;
     gap: 0.35rem;
-    padding: 0.3rem 0.7rem;
-    border-radius: 6px;
-    border: 1.5px solid var(--c-primary);
+    min-height: 32px;
+    padding: 0 0.7rem;
+    border-radius: 8px;
+    border: 1px solid transparent;
     background: transparent;
     color: var(--c-primary-text);
     font-size: 0.78rem;
@@ -6923,8 +7240,12 @@
   }
 
   .btn-archive:hover {
-    background: var(--c-primary);
-    color: var(--c-on-primary);
+    background: var(--c-primary-light);
+  }
+  .btn-archive:focus-visible,
+  .chat-console-toggle:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--c-primary-border);
   }
 
   .btn-archive svg { width: 14px; height: 14px; flex-shrink: 0; }
@@ -7013,16 +7334,13 @@
     line-height: 1.4;
   }
 
+  /* (TPT9452) A bare row at the top of the Objective transcript: no card around it. */
   .chat-history-banner {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 0.75rem;
-    padding: 0.75rem 0.9rem;
     margin-bottom: 0.85rem;
-    border: 1px solid var(--c-border);
-    border-radius: 10px;
-    background: var(--c-bg-card);
   }
 
   .btn-chat-history-load {
@@ -7612,6 +7930,10 @@
     /* Layer the tint over the opaque card surface so dark-theme rgba tints don't bleed */
     background: linear-gradient(var(--c-success-bg), var(--c-success-bg)), var(--c-bg-card);
   }
+  /* (TPT9479) A description link on this tint: --c-primary-text falls under 4.5:1 on it in mocha
+     and nord, so the link reads in the body text colour here, still underlined. File chips keep
+     their own look. */
+  .preview-card.new-task .task-desc-md a:not(.file-attachment-link) { color: var(--c-text); }
 
   .preview-card.modified-task {
     border-color: var(--c-info-border);
@@ -8752,8 +9074,8 @@
        the 3000+ dialogs, and below the lists its own fields move to <body> (inline z-index
        3100/3200). The backdrop is light enough for the board to stay readable through it; dark
        palettes take a deeper one, since their page is already close to the dim.
-     · Panel: one fixed size — the smaller of 1040 × 880 and the room the window leaves — never
-       sized by what it holds, so it does not move when the mode, a turn or the form changes.
+     · Panel: Objective keeps a fixed height through chat turns. New Task fits its form or
+       preview up to the available height.
        Its edge is a faint mix of the text colour: several dark palettes set --c-border to their
        card colour, where a --c-border edge would vanish.
      · No transform, filter or backdrop-filter on the overlay or the panel once open: an expanded
@@ -8804,6 +9126,10 @@
     outline: none;
     animation: objective-modal-panel-in 0.18s ease-out;
   }
+  .objective-modal-panel[data-mode="new_task"] {
+    height: auto;
+    max-height: 100%;
+  }
   @keyframes objective-modal-in {
     from { opacity: 0; }
   }
@@ -8844,8 +9170,7 @@
 
   /* The body is the dialog's scroll region for New Task; the Objective chat fills it exactly and
      scrolls its own transcript. No vertical padding here — the views carry it — so the sticky
-     header below has nothing to slide over. scrollbar-gutter keeps the content the same width in
-     both modes; the right padding is the inset minus that 10px track. */
+     header below has nothing to slide over. Objective reserves a 10px track inside its inset. */
   .objective-modal-body {
     flex: 1 1 auto;
     min-height: 0;
@@ -8853,6 +9178,10 @@
     overscroll-behavior: contain;
     scrollbar-gutter: stable;
     padding: 0 calc(var(--objective-modal-inset) - 10px) 0 var(--objective-modal-inset);
+  }
+  .objective-modal-panel[data-mode="new_task"] > .objective-modal-body {
+    scrollbar-gutter: auto;
+    padding-inline: var(--objective-modal-inset);
   }
   .objective-modal-body > .chat-container,
   .objective-modal-body > .objective-form {
@@ -8935,8 +9264,15 @@
 
   /* ── Objective chat state layouts (C1288, top anchoring C1307, modal TPT9389) ──
      The chat fills the Create modal's body exactly, so the body never scrolls in this mode: the
-     header stays at the top, the messages own the scroll region and the composer is the last,
-     non-shrinking row. With no turn yet the composer card takes the whole area instead. */
+     header stays at the top, the transcript owns the scroll region and the composer is the last,
+     non-shrinking row. With no turn yet the composer takes the whole area instead.
+     (TPT9452) Two frames: the view draws one outline of its own, the composer's textarea, inside
+     the modal's edge (.objective-modal-panel). The transcript (.chat-messages) and the composer
+     (.chat-input-area) are direct children of .chat-container and sit on the modal's ground with
+     no panel, card or rule around or between them. Everything else is set apart by spacing, and
+     a control by its ground: none at rest, a tint on hover, while selected or open, and a focus
+     ring. Task cards and attachment tiles are content and keep their own look; a popover or a
+     menu floats above the view and keeps its edge. */
   .objective-chat--empty,
   .objective-chat--active {
     height: 100%;
@@ -8949,24 +9285,10 @@
     justify-content: flex-start;
   }
 
-  .objective-chat--empty .chat-body,
-  .objective-chat--active .chat-body {
-    flex: 1 1 auto;
-    min-height: 0;
-  }
-
-  /* (C1296) Empty state: no full-region card — the composer alone carries the boxed look.
-     (TPT9389) In the fixed-size modal that composer takes the whole area under the header: the
-     brief gets a writing surface the size of the dialog, with the hint and the action row at its
-     foot, instead of a short box over an empty panel. The textarea fills by flex, so the inline
-     height autoGrowComposer() writes (the page-era grow-to-50vh) is overridden here, and it
-     scrolls once the brief outgrows it. */
-  .objective-chat--empty .chat-body {
-    flex: 1 1 auto;
-    background: transparent;
-    border: none;
-    padding: 0;
-  }
+  /* (TPT9389) Empty state: the composer takes the whole area under the header, so the brief
+     gets a writing surface the size of the dialog, with the hint and the action row at its foot.
+     The textarea fills by flex, so the inline height autoGrowComposer() writes (the page-era
+     grow-to-50vh) is overridden here, and it scrolls once the brief outgrows it. */
   .objective-chat--empty .chat-input-area {
     flex: 1 1 auto;
     min-height: 0;
@@ -8987,11 +9309,8 @@
     display: none;
   }
 
-  /* (C1296/C1308) Composer IS the card in both layouts — border moved off .chat-body so page
-     background remains visible around active messages too. (C1307) It uses the shared Create-
-     column width, so mode tabs can never protrude left of the form. */
-  .objective-chat--empty .chat-input-area,
-  .objective-chat--active .chat-input-area,
+  /* (C1307) New Task's fields are one card on the modal's ground, on the shared Create-column
+     width. The Objective composer has no card (TPT9452). */
   .new-task-composer-card {
     width: 100%;
     margin: 0;
@@ -9008,52 +9327,100 @@
     text-align: center;
   }
 
-  .objective-chat--active .chat-body {
-    overflow: hidden;
-    background: transparent;
-    border: none;
-    padding: 0;
-    margin-top: 0;
-  }
-
+  /* The transcript scrolls on the modal's ground. Its box reaches past the column on both sides
+     by --transcript-room, so a focus ring or a card's shadow at its edge is not clipped, and on
+     the right by its 10px scrollbar track as well, which is always reserved: a message's edge is
+     level with the heading row and the textarea whether or not the transcript scrolls.
+     --objective-well-pad is the room under the last message; the live save bar's sticky offset
+     reads it (.chat-save-bar below). */
   .objective-chat--active .chat-messages {
+    --objective-well-pad: 0.75rem;
+    --transcript-room: 4px;
     flex: 1 1 auto;
     min-height: 0;
     overflow-y: auto;
+    scrollbar-gutter: stable;
     justify-content: flex-start;
+    margin-inline: calc(-1 * var(--transcript-room)) calc(-1 * (var(--transcript-room) + 10px));
+    padding: var(--transcript-room) var(--transcript-room) var(--objective-well-pad);
     background: transparent;
+  }
+  /* The transcript's scrollbar stands in the track the body otherwise reserves for its own. */
+  .objective-modal-body:has(> .objective-chat--active) {
+    scrollbar-gutter: auto;
+    padding-inline: var(--objective-modal-inset);
+  }
+
+  .objective-modal-body--with-drawer {
+    position: relative;
+    display: flex;
+  }
+  .objective-modal-body--with-drawer:has(> .objective-chat--active) { padding-inline-end: 0; }
+  .objective-modal-body--with-drawer > .chat-container {
+    flex: 1 1 0;
+    min-width: 0;
+    margin-inline-end: var(--objective-modal-inset);
+  }
+  .objective-modal-body--with-drawer > .preview-drawer {
+    position: relative;
+    z-index: 3;
+    flex: none;
+  }
+  .objective-modal-body--with-drawer .preview-drawer-header {
+    padding-inline-end: 52px; /* space for the Create modal's close button */
+  }
+  .objective-modal-panel:has(.objective-modal-body--with-drawer) > .objective-modal-close {
+    top: 5px;
+  }
+  .objective-modal-body--with-drawer .composer-header-inner { padding-right: 0; }
+  .objective-modal-body--with-drawer .chat-input-actions { flex-wrap: wrap; }
+  .objective-chat--active .chat-stream-text.task-chat-md { white-space: normal; }
+
+  /* The left menu also takes window width. Keep the document readable when both columns
+     cannot fit inside Create; closing the drawer reveals the transcript at its full width. */
+  @media (max-width: 920px) {
+    .objective-modal-body--with-drawer > .chat-container { visibility: hidden; }
+    .objective-modal-body--with-drawer > .preview-drawer {
+      position: absolute;
+      inset: 0;
+      width: auto;
+    }
+    .objective-modal-body--with-drawer .preview-drawer-resize { display: none; }
+  }
+
+  /* A reply has no bubble: its text, its proposals and its save bar sit on the modal's ground,
+     so a reply still on its way is the typing dots and the progress line, with nothing around
+     them. The user's own messages keep their filled bubble. */
+  .objective-chat--active .chat-bubble--assistant {
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+  /* A reply spans the column at every window width, so its proposals and its save bar end
+     where the textarea does; the narrow-window .chat-msg cap is for the user's bubbles. */
+  .objective-chat--active .chat-msg--assistant {
+    max-width: 100%;
+  }
+  /* On the modal's ground, not a card: --c-text-muted at 0.75 is under 4.5:1 there. */
+  .objective-chat--active .chat-progress-stage {
+    color: var(--c-text-secondary);
+    opacity: 1;
   }
 
   /* ── New Objective guidance and polish (TPT9391) ──
      The Objective view of the Create modal reads top to bottom as: heading row, stage line,
-     then one content panel that ends in the composer.
-     · Spacing: 0.75rem between blocks and between cards; 1rem inside a panel.
+     transcript, composer.
+     · Spacing: 0.75rem between blocks and between cards.
      · Type: 0.72rem uppercase section labels, 0.82rem secondary text, 0.92rem body text.
-     · Edges: --objective-edge, the Create modal panel's own 14% text mix, so a panel border
-       stays visible in the dark palettes whose --c-border equals their card colour.
+     · Edges: --objective-edge, the Create modal panel's own 14% text mix, for the guide popover
+       and the stage line's divider: it stays visible in the dark palettes whose --c-border
+       equals their card colour.
      Secondary text is --c-text-secondary throughout: --c-text-muted is under 4.5:1 on --c-bg in
      several light palettes. */
   .chat-container {
     --objective-edge: color-mix(in srgb, var(--c-text) 14%, transparent);
-  }
-
-  /* Active chat: transcript and composer are one bordered panel — the transcript is its well
-     and the composer its foot — so the message box is attached to what it answers instead of
-     floating as a second card under it. */
-  .objective-chat--active .chat-body {
-    border: 1px solid var(--objective-edge);
-    border-radius: 16px;
-    background: color-mix(in srgb, var(--c-text) 4%, var(--c-bg));
-  }
-  .objective-chat--active .chat-messages {
-    --objective-well-pad: 1rem;
-    padding: var(--objective-well-pad);
-  }
-  .objective-chat--active .chat-input-area {
-    border: 0;
-    border-top: 1px solid var(--objective-edge);
-    border-radius: 0;
-    box-shadow: none;
   }
 
   /* Stage line: one borderless row under the heading — a dot, the current stage's name, its
@@ -9225,21 +9592,20 @@
     width: 100%;
     margin: 0;
     padding: 0.5rem 0.65rem;
-    border: 1px dashed var(--c-border-input);
+    /* (TPT9452) A faint ground instead of a dashed outline; forced colours draw the border. */
+    border: 1px solid transparent;
     border-radius: 8px;
-    background: transparent;
+    background: color-mix(in srgb, var(--c-text) 5%, transparent);
     color: var(--c-text-secondary);
     font: inherit;
     font-size: 0.82rem;
     line-height: 1.4;
     text-align: left;
     cursor: pointer;
-    transition: color 120ms ease, background 120ms ease, border-color 120ms ease;
+    transition: color 120ms ease, background 120ms ease;
   }
   .objective-example:hover {
-    border-style: solid;
-    border-color: var(--c-primary-border);
-    background: var(--c-primary-lighter);
+    background: var(--c-primary-light);
     color: var(--c-text);
   }
   .objective-example:focus-visible {
@@ -9290,26 +9656,26 @@
     flex: 0 0 auto;
   }
   /* (TPT9405) The (?) button ahead of History that opens New Objective's guide popover. Icon
-     only, as tall as History beside it; while the popover is open it keeps the accent tint. */
+     only, as tall as History beside it; while the popover is open it keeps the accent tint.
+     (TPT9452) No outline at rest — see .btn-archive. */
   .objective-help-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     align-self: stretch;
     flex-shrink: 0;
-    min-width: 1.9rem;
+    min-width: 32px;
     padding: 0 0.4rem;
-    border: 1.5px solid var(--c-border-input);
-    border-radius: 6px;
+    border: 1px solid transparent;
+    border-radius: 8px;
     background: transparent;
     color: var(--c-text-secondary);
     cursor: pointer;
-    transition: background 0.15s, color 0.15s, border-color 0.15s;
+    transition: background 0.15s, color 0.15s;
   }
   .objective-help-btn svg { width: 16px; height: 16px; }
   .objective-help-btn:hover,
   .objective-help-btn[aria-expanded="true"] {
-    border-color: var(--c-primary-border);
     background: var(--c-primary-light);
     color: var(--c-primary-text);
   }
@@ -9392,11 +9758,15 @@
 
   /* (C1320) Objective session tabs are chips, not panel tabs: nothing below them is a bordered
      panel to weld onto. The selected tab is an accent tint (--c-primary-light), never a surface
-     token, so it reads as an accent — not a light card — on every theme. */
+     token, so it reads as an accent — not a light card — on every theme.
+     (TPT9452) No outline at rest: the selected tab is told apart by its tint, the others are
+     bare labels that take a lighter tint on hover. The border is kept, transparent, so forced
+     colours still draw each chip's edge. The bar scrolls sideways and so clips its children:
+     the focus ring is drawn inside the chip. */
   .chat-tab-bar {
     display: flex;
     align-items: stretch;
-    gap: 0.5rem;
+    gap: 0.25rem;
     padding: 0;
     margin-top: 0.5rem;
     flex-wrap: nowrap;
@@ -9408,19 +9778,36 @@
     align-items: center;
     gap: 5px;
     padding: 0.4rem 0.75rem;
-    border: 1px solid var(--c-border);
+    border: 1px solid transparent;
     border-radius: 10px;
     background: transparent;
-    color: var(--c-text-muted);
+    /* --c-text-muted is under 4.5:1 on --c-bg in several light palettes. */
+    color: var(--c-text-secondary);
     font-size: 0.875rem;
     cursor: pointer;
     max-width: 200px;
     overflow: hidden;
-    transition: background 0.15s, color 0.15s, border-color 0.15s;
+    transition: background 0.15s, color 0.15s;
     position: relative;
   }
-  .chat-tab:hover { background: var(--c-primary-lighter); border-color: var(--c-border-input); color: var(--c-text); }
-  .chat-tab--active { background: var(--c-primary-light); border-color: var(--c-border-input); color: var(--c-text); font-weight: 500; }
+  .chat-tab:hover { background: var(--c-primary-lighter); color: var(--c-text); }
+  .chat-tab--active,
+  .chat-tab--active:hover { background: var(--c-primary-light); color: var(--c-text); font-weight: 500; }
+  .chat-tab:focus-visible,
+  .chat-tab-add:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 2px var(--c-primary-border);
+  }
+  @media (forced-colors: active) {
+    /* Forced colours drop the tint and the box-shadow ring: the selected tab's edge takes the
+       highlight colour, and focus is an outline drawn inside the chip. */
+    .chat-tab--active { border-color: Highlight; }
+    .chat-tab:focus-visible,
+    .chat-tab-add:focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
+  }
   .chat-tab-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .chat-tab-close {
     display: inline-flex; align-items: center; justify-content: center;
@@ -9449,26 +9836,17 @@
     display: inline-flex;
     align-items: center;
     padding: 0 0.75rem;
-    border: 1px dashed var(--c-border);
+    border: 1px solid transparent;
     border-radius: 10px;
     background: transparent;
-    color: var(--c-text-muted);
+    color: var(--c-text-secondary);
     font-size: 1rem;
     cursor: pointer;
     line-height: 1;
+    transition: background 0.15s, color 0.15s;
   }
-  .chat-tab-add:hover { background: var(--c-primary-lighter); color: var(--c-primary-text); }
+  .chat-tab-add:hover:not(:disabled) { background: var(--c-primary-lighter); color: var(--c-primary-text); }
   .chat-tab-add:disabled { opacity: 0.4; cursor: default; }
-
-  .chat-body {
-    border: 1px solid var(--c-border);
-    border-radius: 6px;
-    background: var(--c-bg-card);
-    padding: 0 0.75rem;
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-  }
 
   .chat-messages {
     display: flex;
@@ -9574,7 +9952,8 @@
 
   .chat-bubble--system {
     background: var(--c-bg-sub-nav);
-    color: var(--c-text-muted);
+    /* (TPT9468) --c-text-secondary, not --c-text-muted: muted read 4.06:1 on this pill in latte. */
+    color: var(--c-text-secondary);
     font-size: 0.82rem;
     text-align: center;
     border-radius: 12px;
@@ -11717,13 +12096,15 @@
     color: var(--c-warning);
   }
 
+  /* The Objective composer (chat-ui.js renderObjectiveContent()). (TPT9452) It sits on the Create
+     modal's ground with no card, rule or ground of its own: its textarea is the one outline
+     inside the modal's edge, and its controls show none at rest (see the Objective chat state
+     layouts above). */
   .chat-input-area {
     display: flex;
     flex-direction: column;
     gap: 0.65rem;
-    padding: 0.875rem 0;
-    border-top: 1px solid var(--c-border);
-    background: var(--c-bg-card);
+    width: 100%;
     position: sticky;
     bottom: 0;
     flex-shrink: 0;
@@ -11772,7 +12153,8 @@
     gap: 0.5rem;
     max-width: 100%;
     padding: 0.45rem 0.6rem;
-    border: 1px solid var(--c-danger-border);
+    /* (TPT9452) Its tinted ground sets it apart; the border only shows under forced colours. */
+    border: 1px solid transparent;
     border-radius: 6px;
     background: var(--c-danger-bg);
     color: var(--c-danger);
@@ -11820,7 +12202,7 @@
     gap: 0.75rem;
     align-items: center;
     min-width: 0;
-    padding: 0.15rem 0.125rem 0;
+    padding: 0.15rem 0 0;
   }
   .chat-input-action-controls {
     display: flex;
@@ -11895,6 +12277,107 @@
     cursor: not-allowed;
   }
 
+  /* ── Objective composer controls (TPT9452) — no outline at rest ──
+     Inside .chat-input-area the Model select, the File and Import triggers, Clear Draft and the
+     emphasized mic drop their resting border, and the first three their card ground: the
+     textarea above them is the composer's one outline. Each keeps its box (the border stays,
+     transparent, and forced colours still draw it), shows the accent tint on hover and while
+     its menu is open, and takes one focus ring: --c-primary-border, the 3:1 non-text accent.
+     The same classes keep their bordered look in the task chat, New Task and Task Edit. */
+  .chat-input-area .chat-model-selector select,
+  .chat-input-area .embed-menu-trigger,
+  .chat-input-area .import-menu-trigger,
+  .chat-input-area .btn-clear-draft,
+  .chat-input-area .audio-rec-btn.voice-btn-emphasis {
+    border-color: transparent;
+  }
+  .chat-input-area .chat-model-selector select,
+  .chat-input-area .embed-menu-trigger,
+  .chat-input-area .import-menu-trigger {
+    background-color: transparent;
+    transition: color 0.15s, background-color 0.15s;
+  }
+  /* With no box around it the select is as wide as the model it shows, at every window width,
+     so its arrow stays beside the name instead of where the longest option would end. */
+  .chat-input-area .chat-model-selector select {
+    field-sizing: content;
+    flex: 0 1 auto;
+  }
+  .chat-input-area .chat-model-selector select:hover:not(:disabled),
+  .chat-input-area .embed-menu-trigger:hover:not(:disabled),
+  .chat-input-area .embed-menu-trigger[aria-expanded="true"],
+  .chat-input-area .import-menu-trigger:hover,
+  .chat-input-area .import-menu-wrap:has(> .import-submenu) > .import-menu-trigger {
+    background-color: var(--c-primary-light);
+  }
+  .chat-input-area .embed-menu-trigger[aria-expanded="true"],
+  .chat-input-area .import-menu-wrap:has(> .import-submenu) > .import-menu-trigger {
+    color: var(--c-primary-text);
+  }
+  .chat-input-area .chat-model-selector select:focus-visible,
+  .chat-input-area .embed-menu-trigger:focus-visible,
+  .chat-input-area .import-menu-trigger:focus-visible,
+  .chat-input-area .btn-clear-draft:focus-visible,
+  .chat-input-area .btn-chat-send:focus-visible,
+  .chat-input-area .btn-chat-stop:focus-visible,
+  .chat-input-area .btn-chat-retry:focus-visible,
+  .chat-input-area .audio-rec-btn:focus-visible,
+  .chat-save-bar button:focus-visible {
+    outline: 2px solid var(--c-primary-border);
+    outline-offset: 2px;
+  }
+  /* The mic is level with the textarea's right edge, like the action row's last button. */
+  .chat-input-area .audio-rec-wrap--emphasis .audio-rec-btn {
+    margin-right: 0;
+  }
+  /* Narrow dialogs. The stacking rules further down stretch File and Import across the row, which
+     suits boxed buttons; without their boxes the two keep their own width. The action row stays
+     one row — Model at the left, File, Import and the primary action at the right — and wraps
+     only when it has to. At 480px and under the primary action takes a full row of its own and
+     the others share the row above it. */
+  @media (max-width: 768px) {
+    .chat-input-area .chat-input-actions {
+      flex-direction: row;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .chat-input-area .chat-model-selector {
+      width: auto;
+    }
+    .chat-input-area .chat-input-action-controls {
+      width: auto;
+      flex: 1 1 auto;
+      margin-left: auto;
+    }
+    .chat-input-area .embed-menu-wrap,
+    .chat-input-area .import-menu-wrap {
+      flex: 0 0 auto;
+    }
+    .chat-input-area .embed-menu-trigger,
+    .chat-input-area .import-menu-trigger {
+      width: auto;
+    }
+    .chat-input-area .btn-chat-send,
+    .chat-input-area .btn-chat-stop,
+    .chat-input-area .btn-chat-retry,
+    .chat-input-area .btn-clear-draft {
+      flex: 0 0 auto;
+    }
+  }
+  @media (max-width: 480px) {
+    .chat-input-area .chat-input-action-controls {
+      display: contents;
+    }
+    .chat-input-area .embed-menu-wrap {
+      margin-left: auto;
+    }
+    .chat-input-area .btn-chat-send,
+    .chat-input-area .btn-chat-stop,
+    .chat-input-area .btn-chat-retry {
+      flex: 1 1 100%;
+    }
+  }
+
   /* ── Embed dropdown trigger + Import trigger (C1241) — shared pill look so both sit as one
      matched pair below the chat, mirroring .chat-model-selector select's metrics ── */
   .embed-menu-wrap {
@@ -11937,6 +12420,7 @@
     flex-shrink: 0;
     opacity: 0.7;
   }
+
   /* ── Attachment strip (TPT9410) — embed-menu.js renderAttachmentStrip() ──
      Under every textarea that takes attachments, while it is edited: one 44px row of tiles that
      wraps — a square thumbnail per image, a chip (icon, name, kind) per file or project artifact.
@@ -11977,8 +12461,30 @@
   .attachment-tile--image {
     width: 44px;
     justify-content: center;
-    overflow: hidden;
     background: var(--c-bg-sub-nav);
+    cursor: zoom-in;
+  }
+  /* (TPT9433) The thumbnail is the tile's button: it opens the image preview (image-lightbox.js).
+     It clips the picture to the tile's inner corners, so its focus ring, drawn outside it, is not
+     clipped: the ring circles the tile 1px out, the × focus ring's distance. */
+  .attachment-tile-preview {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: zoom-in;
+    overflow: hidden;
+  }
+  .attachment-tile-preview:focus-visible {
+    outline: 2px solid var(--c-primary-border);
+    outline-offset: 2px;
   }
   .attachment-tile-thumb {
     display: block;
@@ -12115,6 +12621,29 @@
     border-radius: 6px;
     box-shadow: 0 8px 32px rgba(0,0,0,0.4);
   }
+  /* (TPT9433) image-lightbox.js. The overlay holds the focus while it is up, as the dialog itself
+     rather than a control on it: no ring around the window. Above a task modal opened over the
+     task chat window (3150). An image that cannot load leaves its message instead of an empty
+     backdrop, light on the backdrop, which is dark in every palette. */
+  .img-lightbox-overlay:focus { outline: none; }
+  body.task-chat-open .img-lightbox-overlay { z-index: 3160; }
+  .img-lightbox-overlay--broken .img-lightbox-img { display: none; }
+  .img-lightbox-error {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    max-width: min(320px, 90vw);
+    color: rgba(255, 255, 255, 0.88);
+    font-size: 0.9rem;
+    line-height: 1.4;
+    text-align: center;
+  }
+  .img-lightbox-error[hidden] { display: none; }
+  .img-lightbox-error svg { width: 40px; height: 40px; opacity: 0.8; }
+  @media (forced-colors: active) {
+    .img-lightbox-error { color: CanvasText; }
+  }
 
   .btn-chat-send {
     padding: 0.4rem 1rem;
@@ -12207,18 +12736,18 @@
   .btn-clear-subtask-ctx:hover { color: var(--c-primary-text); background: var(--c-primary-light); }
 
   /* (TPT257) Subtask preview stack: the "N subtasks will be created under <key>" line sits
-     directly under .subtask-context-banner (sibling of .chat-body, never inside the scroller).
+     directly under .subtask-context-banner (above .chat-messages, never inside that scroller).
      Text is rewritten in place by chat-task-preview.js refreshSubtaskSummary() on every
      Accept/Reject/Discard, so it must stay a single text node with no child markup. */
   .subtask-preview-summary {
     font-size: 0.8rem;
-    color: var(--c-text-muted);
+    color: var(--c-text-secondary); /* (TPT9468) AA on the dialog's --c-bg in every palette */
     padding: 0 0.75rem;
     margin: -0.25rem 0 0.5rem;
   }
 
   /* ── (TPT179) Rehash → Discuss: the discussed task, pinned above the transcript ──
-     Sibling of .chat-body (never inside .chat-messages, the scroller), so it stays put while the
+     A sibling above .chat-messages (never inside it, the scroller), so it stays put while the
      conversation scrolls and is visible in the empty layout where .chat-messages is hidden.
      The card inside is the board's own renderCard(..., { preview: true }) — no board controls. */
   .chat-discuss-preview {
@@ -12240,7 +12769,8 @@
     font-weight: 600;
     letter-spacing: 0.05em;
     text-transform: uppercase;
-    color: var(--c-text-muted);
+    /* (TPT9468) --c-text-secondary: muted read 4.31:1 on the dialog's --c-bg in parchment. */
+    color: var(--c-text-secondary);
   }
   .chat-discuss-card {
     display: block;
@@ -12275,14 +12805,16 @@
     color: var(--c-text-faint);
   }
   .card-preview-deps { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+  /* (TPT9452) A ground instead of a dashed outline; its text is on that ground at 4.5:1. */
   .chat-discuss-note {
     width: 100%;
     padding: 0.75rem;
-    border: 1px dashed var(--c-border);
+    border: 1px solid transparent;
     border-radius: 8px;
+    background: var(--c-bg-sub-nav);
     font-size: 0.85rem;
     text-align: center;
-    color: var(--c-text-muted);
+    color: var(--c-text-secondary);
   }
   .chat-discuss-note--loading { opacity: 0.7; }
 
@@ -12292,7 +12824,8 @@
     gap: 0.5rem;
     padding: 0.45rem 0.75rem;
     background: var(--c-warning-bg);
-    border: 1px solid var(--c-warning-border);
+    /* (TPT9452) Its tinted ground sets it apart; the border only shows under forced colours. */
+    border: 1px solid transparent;
     border-radius: 8px;
     color: var(--c-warning);
     font-size: 0.82rem;
@@ -12319,33 +12852,35 @@
 
   /* (TPT9391) A live save bar is pinned to the bottom edge of the transcript for as long as its
      reply is on screen, right above the composer: the count, Discard and Save Tasks stay in
-     reach however many proposals the reply holds. It spans the bubble (the negative margins
-     undo the bubble's padding) and takes the bubble's bottom corners. A resolved bar is a line
-     of text and scrolls with the reply. */
+     reach however many proposals the reply holds. (TPT9452) It is a row on the modal's own
+     ground, opaque so the proposals scroll under it, as wide as the transcript's box (the
+     negative margins undo --transcript-room); the soft shadow above it is its only edge. A
+     resolved bar is a line of text and scrolls with the reply. */
   .chat-bubble--assistant > .chat-save-bar:not(.resolved) {
     position: sticky;
     /* Sticky offsets count from the scroller's content edge; this takes the bar down through
-       the well's padding to the composer's top border. */
+       the room under the last message to the transcript's bottom edge. */
     bottom: calc(-1 * var(--objective-well-pad, 0px));
     z-index: 3;
     flex-wrap: wrap;
-    margin: 0.75rem -1rem -0.75rem;
-    padding: 0.65rem 1rem;
-    border-top: 1px solid var(--c-border);
-    border-radius: 0 0 15px 3px;
-    background: var(--c-bg-card);
+    margin: 0.75rem calc(-1 * var(--transcript-room, 0px)) 0;
+    padding: 0.65rem var(--transcript-room, 0px);
+    background: var(--c-bg);
     box-shadow: 0 -10px 16px -14px var(--c-shadow);
   }
 
+  /* (TPT9452) Icon only, no outline at rest — see .btn-archive. */
   .chat-console-toggle {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    padding: 0.3rem 0.7rem;
-    border-radius: 6px;
-    border: 1.5px solid var(--c-border-input);
+    min-width: 32px;
+    min-height: 32px;
+    padding: 0 0.5rem;
+    border-radius: 8px;
+    border: 1px solid transparent;
     background: transparent;
-    color: var(--c-text-muted);
+    color: var(--c-text-secondary);
     font-size: 0.78rem;
     line-height: normal;
     cursor: pointer;
@@ -12881,21 +13416,42 @@
   white-space: nowrap;
 }
 .parent-task-pane-tags { margin-top: 0.4rem; }
+/* (TPT9480) The description is rendered Markdown in a .task-desc-md box (renderParentTaskPane(),
+   task-board.js), on the card surface the board card and Task Edit paint it on: the shared chip
+   fill stands off --c-bg-card in every palette, the pane's own --c-bg-sub-nav only in some
+   (theme-default.test.js). The hairline keeps the box's edge where the two grounds sit close.
+   Long words and chips break like the card's. */
 .parent-task-pane-desc {
   margin-top: 0.4rem;
+  padding: 8px 12px;
+  border: 1px solid var(--c-border);
+  border-radius: 8px;
+  background: var(--c-bg-card);
   font-size: 0.82rem;
   color: var(--c-text-secondary);
   line-height: 1.4;
+  overflow-wrap: break-word;
 }
+/* A fenced block wraps its long lines inside the pane, as in Task Edit (.task-desc-md pre alone
+   would scroll it sideways). */
+.parent-task-pane-desc pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 /* Default (unclamped) state — full description. .clamped is added by renderParentTaskPane()
    whenever _parentPaneExpanded is false (task-board.js); the toggle button below flips it
-   in place without a re-render, same idiom as .breadcrumb-ellipsis. */
+   in place without a re-render, same idiom as .breadcrumb-ellipsis.
+   (TPT9480) The lines past the third are still laid out below it: they are clipped at the text
+   (content-box), not at the padding edge, or the fourth line shows through the bottom padding. */
 .parent-task-pane-desc.clamped {
   display: -webkit-box;
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
-  overflow: hidden;
+  overflow: clip;
+  overflow-clip-margin: content-box;
 }
+/* (TPT9480) A fenced block under the clamp: the clamp counts its lines only while it is no scroll
+   container (.task-desc-md pre scrolls sideways, and the whole block would show), and a cut inside
+   it clips the block's text at the cut, so the next line does not show through its padding. */
+.parent-task-pane-desc.clamped pre { overflow: visible; }
+.parent-task-pane-desc.clamped pre code { overflow: clip; overflow-clip-margin: content-box; }
 .parent-task-pane-toggle {
   display: block;
   margin-top: 0.2rem;
@@ -13108,7 +13664,14 @@
 .drawer-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; font-size: 0.8rem; }
 .drawer-cat, .drawer-sprint { color: var(--c-text-muted); }
 .drawer-tags { display: flex; flex-wrap: wrap; gap: 4px; margin: 8px 0 12px; }
-.drawer-desc { margin-top: 12px; font-size: 0.85rem; line-height: 1.55; }
+/* (TPT9480) The description: rendered Markdown in a .task-desc-md box (openTodoDrawer(),
+   template.html) on the card surface, like the Task Edit description — the shared chip fill is set
+   against --c-bg-card, not the drawer's --c-bg. Long words, chips and fenced lines wrap inside it. */
+.drawer-desc {
+  margin-top: 12px; padding: 10px 12px; border: 1px solid var(--c-border); border-radius: 8px;
+  background: var(--c-bg-card); font-size: 0.85rem; line-height: 1.55; overflow-wrap: break-word;
+}
+.drawer-desc pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .drawer-deps { margin-top: 16px; font-size: 0.8rem; color: var(--c-text-muted); }
 
 /* ── Turn timing breakdown ── */
@@ -13341,23 +13904,28 @@ img.agent-picker-icon {
   pointer-events: none;
 }
 
-/* ── (TPT9323) Bulk bar's 2-in-1 Agent + Effort menu (renderAgentPicker() `effort`) ──
-   The list stays vertical; the Claude Code and Codex rows carry a chevron and open their Effort
-   flyout to the right (left when the viewport ends first). The open dropdown is portaled to
-   <body>, so every rule keys on the dropdown's own --effort class, never on .agent-picker.
+/* ── (TPT9323) Bulk bar's 2-in-1 agent menu (renderAgentPicker() `menu`) ──
+   The list stays vertical; an agent row with a flyout carries a chevron and opens it to the right
+   (left when the viewport ends first). (TPT9456) The flyout lists the agent's models by name
+   under a "Model" caption — Claude Code, Codex and each Pi row — and, for Claude Code and Codex,
+   the Effort levels in a second captioned group below. The open dropdown is portaled to <body>,
+   so every rule keys on the dropdown's own --menu class, never on .agent-picker.
    Keyboard focus takes the hover tint plus an inset accent bar, so it reads apart from the
-   checked row or level; the transparent outline is the ring forced colors show. */
-.agent-picker-dropdown--effort .agent-picker-option:focus-visible,
+   checked row, model or level; the transparent outline is the ring forced colors show.
+   (TPT9493) A plain picker's rows (its listbox options) show focus the same way. */
+.agent-picker-option:focus-visible,
+.agent-picker-model:focus-visible,
 .agent-picker-effort:focus-visible {
   outline: 2px solid transparent;
   outline-offset: -2px;
   background: var(--c-primary-lighter);
   box-shadow: inset 3px 0 0 var(--c-primary-border);
 }
-.agent-picker-dropdown--effort .agent-picker-option.active:focus-visible,
+.agent-picker-option.active:focus-visible,
+.agent-picker-model.active:focus-visible,
 .agent-picker-effort.active:focus-visible { background: var(--c-primary-light); }
-.agent-picker-option--has-effort { position: relative; }
-.agent-picker-option--has-effort.is-open:not(.active) { background: var(--c-primary-lighter); }
+.agent-picker-option--has-flyout { position: relative; }
+.agent-picker-option--has-flyout.is-open:not(.active) { background: var(--c-primary-lighter); }
 .agent-picker-flyout-caret {
   flex-shrink: 0;
   /* The padding sits outside the 6px glyph (border-box would squeeze the glyph to nothing) and
@@ -13368,12 +13936,15 @@ img.agent-picker-icon {
   color: var(--c-text-muted);
   transition: color 0.1s, transform 0.12s;
 }
-.agent-picker-option--has-effort.is-open .agent-picker-flyout-caret {
+.agent-picker-option--has-flyout.is-open .agent-picker-flyout-caret {
   color: var(--c-primary-text);
   transform: translateX(2px);
 }
 .agent-picker-submenu {
   position: absolute;
+  /* (TPT9457) Above the later rows (each position: relative) when a narrow window makes it
+     overlap the list. */
+  z-index: 1;
   top: -4px;
   left: calc(100% + 3px);
   min-width: 168px;
@@ -13389,9 +13960,25 @@ img.agent-picker-icon {
   color: var(--c-text);
   font-size: 0.85rem;
   cursor: default;
+  /* (TPT9456) A long model list scrolls inside the flyout; placeFlyout() keeps it on screen. */
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  box-sizing: border-box;
   animation: agent-picker-flyout-in 0.12s ease-out;
 }
 .agent-picker-submenu[hidden] { display: none; }
+/* (TPT9456) One captioned radio group per section: Model, then Effort under a hairline. */
+.agent-picker-submenu-group {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.agent-picker-submenu-section + .agent-picker-submenu-section {
+  margin-top: 3px;
+  padding-top: 3px;
+  border-top: 1px solid var(--c-border-input);
+}
 .agent-picker-submenu--flip {
   left: auto;
   right: calc(100% + 3px);
@@ -13418,6 +14005,7 @@ img.agent-picker-icon {
   text-transform: uppercase;
   white-space: nowrap;
 }
+.agent-picker-model,
 .agent-picker-effort {
   display: flex;
   align-items: center;
@@ -13427,15 +14015,28 @@ img.agent-picker-icon {
   white-space: nowrap;
   transition: background 0.1s;
 }
+.agent-picker-model:hover,
 .agent-picker-effort:hover { background: var(--c-primary-lighter); }
+.agent-picker-model.active,
 .agent-picker-effort.active { background: var(--c-primary-light); color: var(--c-primary-text); }
-/* Agent default clears the level, so a rule sets it apart from the levels themselves. */
+/* (TPT9456) A model row is its name; a very long one (a colliding Pi id) ends in an ellipsis and
+   keeps the full id in its title. */
+.agent-picker-model-text {
+  flex: 1;
+  min-width: 0;
+  max-width: 24em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Agent default clears the level, so a rule sets it apart from the levels themselves; (TPT9457)
+   the Task Edit menu's Project default row is set apart from the models the same way. */
+.agent-picker-model--default,
 .agent-picker-effort--default {
   margin-bottom: 3px;
   border-bottom: 1px solid var(--c-border-input);
 }
 .agent-picker-effort-text { flex: 1; }
-.agent-picker-effort-check { flex-shrink: 0; margin-left: 12px; }
+.agent-picker-check { flex-shrink: 0; margin-left: 12px; }
 /* Level glyph: filled bars are the level's rank, faint ones the rest; tinted per level like the
    card's .effort-badge (low muted, medium text, high warning, max danger). */
 .agent-picker-effort-bars { flex-shrink: 0; display: block; color: var(--c-text-muted); }
@@ -13444,6 +14045,24 @@ img.agent-picker-icon {
 :is(.agent-picker-effort--medium, .agent-picker-effort-tag--medium) .agent-picker-effort-bars { color: var(--c-text); }
 :is(.agent-picker-effort--high, .agent-picker-effort-tag--high) .agent-picker-effort-bars { color: var(--c-warning); }
 :is(.agent-picker-effort--max, .agent-picker-effort-tag--max) .agent-picker-effort-bars { color: var(--c-danger); }
+/* (TPT9456) The model the staged agent is saved with, between the agent and its effort in the
+   trigger: "Claude Code │ Opus 5 │ ▂▄▆ High". A long name gives way first (ellipsis), never the
+   agent; its line box is taller than the text, so the clip never cuts a descender. Both tags paint
+   --c-text-secondary: they only show on a staged field, whose --c-primary-lighter tint takes
+   --c-text-muted under 4.5:1 in several palettes (latte and espresso 4.25:1). */
+.agent-picker-model-tag {
+  min-width: 0;
+  max-width: 11em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding-left: 8px;
+  border-left: 1px solid var(--c-border-input);
+  color: var(--c-text-secondary);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+}
 /* The staged effort beside the agent in the trigger: "Claude Code │ ▂▄▆ High". */
 .agent-picker-effort-tag {
   display: inline-flex;
@@ -13452,7 +14071,7 @@ img.agent-picker-icon {
   flex-shrink: 0;
   padding-left: 8px;
   border-left: 1px solid var(--c-border-input);
-  color: var(--c-text-muted);
+  color: var(--c-text-secondary);
   font-size: 0.75rem;
   font-weight: 600;
   line-height: 1;
@@ -13821,16 +14440,26 @@ body.left-nav-collapsed .task-edit-overlay--rail { left: 56px; }
   overflow-y: auto; word-break: break-word; line-height: 1.5;
   box-shadow: 0 1px 3px rgba(0,0,0,0.08); transition: border-color 120ms ease, box-shadow 120ms ease;
 }
-.modal-desc-display:hover { border-color: var(--c-primary); }
+/* The hover accent belongs to the editor trigger (role="button"): a locked or read-only
+   description, and the diff view's CURRENT side, open no editor and show none. */
+.modal-desc-display[role="button"]:hover { border-color: var(--c-primary); }
 .modal-desc-display[role="button"]:focus-visible,
 .diff-title-display[role="button"]:focus-visible {
   outline: 2px solid var(--c-primary-border);
   outline-offset: 2px;
 }
 .modal-desc-display:not([role="button"]) { cursor: default; }
-.modal-desc-display pre, .modal-desc-display code {
-  white-space: pre-wrap; word-break: break-all; max-width: 100%; overflow-x: auto;
-}
+/* (TPT9469) A locked description — a task in progress, a read-only task — is still the text to
+   read: it keeps full contrast, its own scroll, selectable text, live links and image previews.
+   .field-locked's fade and pointer-events: none are for the controls. Only the editor trigger is
+   off: editDescription() refuses, and a dropped file is not taken (task-edit-modal.js). */
+.modal-desc-display.field-locked { opacity: 1; pointer-events: auto; }
+/* (TPT9469) The elements inside the text are styled by .task-desc-md, as on the card. The modal's
+   own: a fenced block wraps its long lines instead of scrolling sideways, so the whole text shows
+   and nothing widens .task-edit-panel. It wraps between words, and inline code follows the
+   display's break-word like the card's: a chip moves to the next line whole. Either breaks inside
+   a word only when that word is longer than a line. */
+.modal-desc-display pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .modal-desc-textarea {
   /* (C1470) min-height/max-height/overflow-y and font-family mirror .modal-desc-display
      above — same box, same wrap points, so the click-to-edit swap has no height jump. */
@@ -14302,6 +14931,9 @@ body.left-nav-collapsed .task-edit-overlay--rail { left: 56px; }
 .task-edit-panel .modal-field-row > .modal-deps { width: 100%; box-sizing: border-box; }
 .task-edit-panel .modal-field-row > .sprint-combo,
 .task-edit-panel .modal-field-row > .agent-picker { justify-self: start; max-width: 100%; }
+/* (TPT9457) The Agent trigger names agent, model and effort; in a narrow panel it stops at the
+   field's width and the model's name gives way first (.agent-picker-model-tag ellipsis). */
+.task-edit-panel .modal-field-row > .agent-picker .agent-picker-trigger { max-width: 100%; }
 
 /* Controls sit on the group card in the recessed --c-bg-sub-nav fill (as in the New Task
    composer). The assignee display layer overlays its input, so both must share the fill. */
@@ -14433,14 +15065,15 @@ body.left-nav-collapsed .task-edit-overlay--rail { left: 56px; }
 /* C1310 — task-specific metadata composition. Shared controls retain their edit-modal
    implementations; only their placement and geometry change inside New Task. */
 .new-task-form .new-task-meta-fields > .modal-field-row {
-  grid-template-columns: 110px minmax(0, 1fr);
+  grid-template-columns: min(8rem, 42%) minmax(0, 1fr);
   gap: 8px;
   width: 100%;
   min-width: 0;
-  margin-bottom: 10px;
+  margin-bottom: 0;
 }
 .new-task-form .new-task-meta-fields > .modal-field-row > label {
   line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 .new-task-form .new-task-meta-fields > .modal-field-row > :not(label) {
   min-width: 0;
@@ -14458,6 +15091,15 @@ body.left-nav-collapsed .task-edit-overlay--rail { left: 56px; }
 .new-task-form .new-task-meta-row--compact > .agent-picker {
   justify-self: start;
   max-width: 100%;
+}
+.new-task-form .new-task-meta-fields .sprint-combo-input,
+.new-task-form .new-task-meta-fields .agent-picker-trigger {
+  min-width: 0;
+  max-width: 100%;
+}
+.new-task-form .agent-picker-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .new-task-form .new-task-meta-fields select,
 .new-task-form .new-task-meta-fields .sprint-combo-input,
@@ -14489,19 +15131,18 @@ body.left-nav-collapsed .task-edit-overlay--rail { left: 56px; }
   box-shadow: 0 0 0 3px var(--c-primary-light);
 }
 
-@media (max-width: 768px) {
-  .new-task-composer-card {
-    gap: 0.65rem;
-    padding: 0.85rem;
-  }
+@media (min-width: 540px) and (max-height: 550px) {
   .new-task-primary-fields {
-    gap: 0.65rem;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    align-items: start;
+    column-gap: 1rem;
   }
+}
+@media (max-width: 600px) {
   .new-task-form .new-task-meta-fields > .modal-field-row {
     grid-template-columns: minmax(0, 1fr);
     align-items: stretch;
-    gap: 0.35rem;
-    margin-bottom: 0.75rem;
+    gap: 0.2rem;
   }
   .new-task-form .new-task-meta-fields > .modal-field-row > label {
     width: 100%;
@@ -14512,14 +15153,17 @@ body.left-nav-collapsed .task-edit-overlay--rail { left: 56px; }
   .new-task-form .new-task-meta-fields .agent-picker-trigger {
     width: 100%;
   }
-  .new-task-form .new-task-actions {
-    margin-top: 0;
-  }
+}
+
+@media (max-width: 768px) {
+  .new-task-composer-card { padding: 0.75rem; }
 }
 
 @media (max-width: 480px) {
+  .new-task-form .new-task-meta-fields {
+    grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr));
+  }
   .new-task-composer-card {
-    padding: 0.75rem;
     border-radius: 12px;
   }
   .new-task-form .new-task-actions {
@@ -14581,44 +15225,61 @@ body.left-nav-collapsed .task-edit-overlay--rail { left: 56px; }
   font-size: 0.72rem;
 }
 /* (TPT9340) A body has no scroll region of its own: the Comments panel is the one scroll region.
-   A long body is clamped instead (.comment-body--clamped below). */
+   A long body is clamped instead (.comment-body--clamped below).
+   (TPT9481) The body is rendered Markdown in a .task-desc-md box (task-edit-modal.js
+   _renderCommentItem()), a reply's quote included: the shared rules draw its paragraphs, lists,
+   chips and fenced code as in the description. It keeps no whitespace of its own: renderMarkdown()
+   already turns a line break inside a paragraph into <br>, and the newlines it writes between
+   block tags would show as blank lines. Like every description box it paints the card surface,
+   with a hairline edge: the chip fill stands off --c-bg-card in every palette, but only 1.03 to
+   1.09:1 off the panel's --c-bg in seven dark palettes (theme-default.test.js). */
 .comment-body {
-  margin-top: 3px;
-  white-space: pre-wrap;
+  margin-top: 4px;
+  padding: 8px 12px;
+  border: 1px solid var(--c-border);
+  border-radius: 8px;
+  background: var(--c-bg-card);
   overflow-wrap: anywhere;
   color: var(--c-text);
   font-size: 0.85rem;
   line-height: 1.5;
 }
 /* (TPT9340) A body longer than about twelve lines, until Show more (task-edit-modal.js
-   _syncCommentClamps(), whose _COMMENT_CLAMP_LINES is this 12): the last two lines fade out. */
+   _syncCommentClamps(), whose _COMMENT_CLAMP_LINES is this 12): the last two lines fade out.
+   (TPT9481) The twelve lines are the content box's, padding and edge outside them. The cut text
+   fades into the card under an overlay in the card's own colour, as the collapsed description
+   does: a mask would fade the card's edge and ground too. */
 .comment-body--clamped {
-  max-height: calc(12 * 1lh); overflow: hidden;
-  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 2lh), transparent);
-  mask-image: linear-gradient(to bottom, #000 calc(100% - 2lh), transparent);
+  box-sizing: content-box; max-height: calc(12 * 1lh); overflow: hidden; position: relative;
+}
+.comment-body--clamped::after {
+  content: ''; position: absolute; left: 0; right: 0; bottom: 0;
+  height: calc(2lh + 8px);
+  background: linear-gradient(to bottom, transparent, var(--c-bg-card));
+  pointer-events: none;
 }
 .comment-clamp-toggle { margin-top: 2px; }
-/* (TPT54) mirrors .modal-desc-display pre/code below — an auto-posted resolution
-   comment's fenced log block has no wrap/scroll of its own otherwise and blows out
-   .task-edit-panel's width. */
-.comment-body pre, .comment-body code {
-  white-space: pre-wrap; word-break: break-all; max-width: 100%; overflow-x: auto;
-}
+/* (TPT54) A fenced block wraps its long lines, as the description's do (.modal-desc-display pre),
+   so an auto-posted resolution comment's log never widens .task-edit-panel. (TPT9481) It wraps
+   between words, and inline code follows the body's overflow-wrap like the description's: a chip
+   moves to the next line whole. Either breaks inside a word only when that word is longer than a
+   line. */
+.comment-body pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 /* (TPT9340) A markdown table keeps readable columns: no break inside a word in a cell (the body's
    overflow-wrap:anywhere let auto table layout squeeze each column to a few letters), header
    labels on one line, a floor under every column, and a table wider than the comment scrolls
-   sideways inside it. white-space:normal drops the body's pre-wrap, which would otherwise
-   render the newlines between the table's tags. */
+   sideways inside it. (TPT9481) Its lines are --c-border-input: --c-border is the card colour
+   itself in mocha, nord, rose and ink. */
 .comment-body table {
   display: block; width: max-content; max-width: 100%; overflow-x: auto;
   margin: 0.25em 0; border-collapse: collapse;
-  white-space: normal; overflow-wrap: normal; word-break: normal;
+  overflow-wrap: normal; word-break: normal;
   font-size: 0.95em; line-height: 1.45;
 }
 .comment-body th,
 .comment-body td {
   min-width: 6em; padding: 0.3rem 0.6rem;
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--c-border-input);
   text-align: left; vertical-align: top;
 }
 .comment-body th {
@@ -14672,7 +15333,7 @@ body.left-nav-collapsed .task-edit-overlay--rail { left: 56px; }
   grid-template-areas: "author quote toggle";
   align-items: baseline;
   column-gap: 8px;
-  margin: 4px 0 6px;
+  margin: 0 0 6px;
   padding: 4px 6px 4px 10px;
   border-left: 3px solid var(--c-primary-border);
   border-radius: 0 6px 6px 0;
@@ -14680,7 +15341,6 @@ body.left-nav-collapsed .task-edit-overlay--rail { left: 56px; }
   color: var(--c-text-secondary);
   font-size: 0.8rem;
   line-height: 1.45;
-  white-space: normal;
 }
 .comment-citation:not(:has(.comment-citation-author)) {
   grid-template-columns: minmax(0, 1fr) auto;
@@ -14706,10 +15366,6 @@ body.left-nav-collapsed .task-edit-overlay--rail { left: 56px; }
   overflow-wrap: anywhere;
 }
 .comment-citation-text > * + * { margin-top: 0.35em; }
-.comment-citation-text ul,
-.comment-citation-text ol { padding-left: 1.4em; }
-.comment-citation-text ul { list-style: disc; }
-.comment-citation-text ol { list-style: decimal; }
 .comment-citation-text blockquote {
   padding-left: 8px;
   border-left: 2px solid var(--c-border-input);
@@ -16036,6 +16692,13 @@ button.setup-modal-project-card { background: transparent; color: inherit; font:
   left: auto;
   right: 0;
 }
+/* (TPT9484) The Import… menu when its button starts a row of a narrow composer: right-anchored,
+   it would run past the window's left edge, so it lines up with the button's left edge instead
+   (import-menu.js adds the class when it measures that). */
+.import-submenu--up.import-submenu--start {
+  left: 0;
+  right: auto;
+}
 /* (TPT9346) An Embed menu moved to <body> (embed-menu.js `portal`, the Task Edit description):
    fixed beside its trigger — embed-menu.js sets top/left — and above the modal like the modal's
    other body dropdowns (3200; .task-edit-overlay is 3000, 3150 over the task chat window). */
@@ -16045,7 +16708,13 @@ button.setup-modal-project-card { background: transparent; color: inherit; font:
   left: 0;
   z-index: 3200;
 }
-/* Rows of a menu opened from the keyboard take the focus (embed-menu.js). */
+/* Rows of a menu opened from the keyboard take the focus: the File menu (embed-menu.js) and the
+   Import… menu (import-menu.js). (TPT9484) The focused row shows a 2px --c-primary-border ring
+   drawn inside it, since the artifact list scrolls and would clip a ring outside a row. It keeps
+   3:1 against the menu's --c-bg-card ground and the row tints over it in every palette, and a
+   project's brand accents are derived to keep it (brand-accents.js). Pointer focus paints no ring
+   (:focus-visible only), so a clicked row looks as it always did. Forced colours drop the tints:
+   the ring takes Highlight there. theme-default.test.js checks the ring in every palette. */
 .import-submenu-item:focus {
   outline: none;
   background: var(--c-primary-light);
@@ -16054,6 +16723,9 @@ button.setup-modal-project-card { background: transparent; color: inherit; font:
 .import-submenu-item:focus-visible {
   outline: 2px solid var(--c-primary-border);
   outline-offset: -2px;
+}
+@media (forced-colors: active) {
+  .import-submenu-item:focus-visible { outline-color: Highlight; }
 }
 /* ── Read-only attachments (TPT9411) — attachment-markup.js ──
    Text shown without editing it — descriptions, comments and chat replies (renderMarkdown()),
@@ -17170,7 +17842,8 @@ input.sma-pi-tools {
 .theme-dark .status-select,
 .theme-dark .card-status-select,
 .theme-dark .drawer-status,
-.theme-dark .status {
+.theme-dark .status,
+.theme-dark .trello-card-status-badge {
   background-color: color-mix(in srgb, var(--status-color, #94a3b8) 22%, var(--c-bg-card));
   color: color-mix(in srgb, var(--status-color, #94a3b8) 45%, #fff);
 }
@@ -17212,15 +17885,6 @@ input.sma-pi-tools {
 /* Dependency badges */
 .theme-dark .deps .dep-badge { background: var(--c-bg-tier); color: var(--c-text-secondary); }
 
-/* Code / file-ref chips inside card description */
-.theme-dark .card-desc code,
-.theme-dark .card-desc pre code { background: var(--c-bg-tier); color: var(--c-text-secondary); }
-.theme-dark .card-desc .file-ref,
-.theme-dark .modal-desc-display .file-ref {
-  background: var(--c-bg-tier);
-  color: var(--c-primary-text);
-}
-
 /* ── (TPT9060) Completed card text — every glyph in one muted grey ──
    A card in the configured completion role (data-status-role="complete", stamped by
    renderCard()/refreshCard() from statusRoleToken(), never a literal status name) paints its
@@ -17233,8 +17897,9 @@ input.sma-pi-tools {
    chip and the member avatar. No :hover rule restyles any of it, so the card stays muted on
    hover and when expanded.
    This block must stay after the component and .theme-dark colour rules: some of them share
-   its specificity (.theme-dark .id-badge.coding, .theme-dark .card-desc .file-ref) and a tie
-   goes to the later rule. theme-default.test.js guards the contrast band and the cascade. */
+   its specificity (.theme-dark .id-badge.coding) and a tie goes to the later rule. The
+   description's own chip rules (.task-desc-md code, .task-desc-md .file-ref) rank below it.
+   theme-default.test.js guards the contrast band and the cascade. */
 .card[data-status-role="complete"] :is(.card-title, .card-desc, .card-desc *, .card-preview-meta,
   .id-badge, .tag-badge, .deps, .dep-badge, .card-deps-label, .card-due, .effort-badge, .ai-stats) {
   color: var(--c-card-completed-text);
@@ -17773,6 +18438,18 @@ input.sma-pi-tools {
 @media (prefers-reduced-motion: reduce) {
   .project-identity-row .project-identity-input { transition: none; }
 }
+/* (TPT9492) Settings ▸ General ▸ Presets (#settings-presets-row, template.html): the work-domain
+   checkboxes on an auto-fit grid across the control column, Save on the line below. Rules of
+   their own, kept apart from the identity button rule above (TPT9495). */
+#settings-presets-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(9rem, 100%), 1fr));
+  gap: 6px 12px;
+  width: 100%;
+  font-size: .83rem;
+}
+#settings-presets-options label { display: flex; align-items: center; gap: 6px; }
+#settings-presets-options input { accent-color: var(--c-primary); }
 .project-rules { margin-block: .75rem; }
 .project-rules ul, .project-rules p { margin: .3rem 0; }
 .project-rules ul { padding-inline-start: 1.3rem; }

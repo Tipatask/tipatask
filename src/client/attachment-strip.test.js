@@ -4,6 +4,7 @@
 // upload's placeholder-to-URL swap, × and click on a tile, and the accent border of the tile whose
 // reference is under the pointer (syncStripHover()). Geometry is stubbed here: happy-dom lays
 // nothing out, so the mirror's span rectangles come from a table keyed by the reference's text.
+// (TPT9433) An image tile is a button that opens the image preview (image-lightbox.js).
 import assert from 'node:assert/strict';
 import { test, after } from 'node:test';
 import { Window } from 'happy-dom';
@@ -11,12 +12,14 @@ import { Window } from 'happy-dom';
 const window = new Window({ url: 'http://localhost:4455/' });
 for (const key of [
   'document', 'location', 'Event', 'MouseEvent', 'KeyboardEvent', 'HTMLElement', 'Node',
-  'getComputedStyle', 'localStorage', 'sessionStorage',
+  'MutationObserver', 'getComputedStyle', 'localStorage', 'sessionStorage',
 ]) Object.defineProperty(globalThis, key, { value: window[key], configurable: true });
 for (const key of ['window', 'self']) Object.defineProperty(globalThis, key, { value: window, configurable: true });
 Object.defineProperty(globalThis, 'navigator', { value: window.navigator, configurable: true });
 
 const { attachmentRefs, textWithoutRanges, renderAttachmentStrip, syncStripHover } = await import('./embed-menu.js');
+const { closeImageLightbox, isImageLightboxOpen } = await import('./image-lightbox.js');
+const { setLocale } = await import('./i18n.js');
 
 after(async () => { await window.happyDOM.abort(); });
 
@@ -240,13 +243,149 @@ test('keyboard removal moves the focus to the next tile; a locked field keeps it
   assert.equal(strip.classList.contains('attachment-strip--locked'), false);
 });
 
-test('a click on a tile selects its reference in the text', () => {
+test('a click on a file tile selects its reference in the text', () => {
   const ref = file('a.txt', 1);
   const { ta } = field(`one ${image(9)} two ${ref}`);
   const strip = renderAttachmentStrip(ta);
   tiles(strip)[1].dispatchEvent(new MouseEvent('click', { bubbles: true }));
   assert.equal(document.activeElement === ta, true);
   assert.equal(ta.value.slice(ta.selectionStart, ta.selectionEnd), ref);
+  assert.equal(isImageLightboxOpen(), false, 'a file has no preview');
+});
+
+// ── The image preview (TPT9433) ──
+
+const lightbox = () => document.querySelector('.img-lightbox-overlay');
+const preview = tile => tile.querySelector('.attachment-tile-preview');
+const escape = () => {
+  const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+  (document.activeElement || document.body).dispatchEvent(event);
+  return event;
+};
+
+test('an image tile is a button named for its image; the × stays its own control', () => {
+  const named = '![diagram.png](/api/projects/2/images/10)';
+  const { ta } = field(`one ${image(9)} two ${named} three ${file('a.txt', 1)}`);
+  const strip = renderAttachmentStrip(ta);
+  const [unnamed, diagram, chip] = tiles(strip);
+  const button = preview(unnamed);
+  assert.equal(button.tagName, 'BUTTON');
+  assert.equal(button.type, 'button');
+  assert.equal(button.tabIndex, 0, 'reached with Tab');
+  assert.equal(button.getAttribute('aria-haspopup'), 'dialog');
+  assert.equal(button.getAttribute('aria-label'), 'Preview image');
+  assert.equal(preview(diagram).getAttribute('aria-label'), 'Preview image diagram.png');
+  assert.equal(button.querySelector('img.attachment-tile-thumb').getAttribute('src'), '/api/images/2/9', 'the thumbnail is the button');
+  assert.equal(unnamed.querySelector(':scope > .attachment-tile-remove') !== null, true, 'the × beside it, not inside');
+  assert.equal(unnamed.title, 'Image', 'the tooltip still names the image');
+  assert.equal(chip.querySelector('.attachment-tile-preview') === null, true, 'a file tile has no preview button');
+});
+
+test('a click on an image tile opens the image preview; the text stays; Escape gives the focus to the tile', () => {
+  const { ta } = field(`one ${image(9)} two ${file('a.txt', 1)}`);
+  const strip = renderAttachmentStrip(ta);
+  const button = preview(tiles(strip)[0]);
+  const before = ta.value;
+  ta.focus();
+  ta.setSelectionRange(2, 5);
+  const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+  button.dispatchEvent(down);
+  assert.equal(down.defaultPrevented, true, 'pressing the tile leaves the focus in the field');
+  button.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+  const dialog = lightbox();
+  assert.ok(dialog, 'the preview is open');
+  assert.equal(dialog.querySelector('.img-lightbox-img').getAttribute('src'), '/api/images/2/9', 'the full-size image');
+  assert.equal(dialog.querySelector('.img-lightbox-img').alt, 'Image');
+  assert.equal(document.activeElement === dialog, true);
+  assert.equal(ta.value, before, 'the text is unchanged');
+  assert.deepEqual([ta.selectionStart, ta.selectionEnd], [2, 5], 'and so is its selection');
+  assert.equal(escape().defaultPrevented, true);
+  assert.equal(lightbox() === null, true);
+  assert.equal(document.activeElement === button, true, 'the focus is back on the tile');
+  assert.equal(ta.value, before);
+});
+
+test('Enter or Space on the focused tile opens it; a click on the preview closes it back to the tile', () => {
+  const { ta } = field(`![shot.png](${API}/images/3)`);
+  const strip = renderAttachmentStrip(ta);
+  const button = preview(tiles(strip)[0]);
+  button.focus();
+  button.click(); // what Enter and Space do on a focused button: a click with no pointer
+  assert.ok(lightbox());
+  assert.equal(lightbox().querySelector('.img-lightbox-img').alt, 'shot.png');
+  lightbox().dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  assert.equal(lightbox() === null, true);
+  assert.equal(document.activeElement === button, true);
+});
+
+test('the × of an image tile removes it without a preview; a locked field still previews', () => {
+  const { ta } = field(`${image(1)} ${image(2)}`);
+  const strip = renderAttachmentStrip(ta);
+  tiles(strip)[0].querySelector('.attachment-tile-remove').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  assert.equal(ta.value, image(2));
+  assert.equal(isImageLightboxOpen(), false);
+  ta.readOnly = true;
+  renderAttachmentStrip(ta);
+  preview(tiles(strip)[0]).dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  assert.equal(lightbox().querySelector('.img-lightbox-img').getAttribute('src'), '/api/images/2/2');
+  closeImageLightbox();
+  assert.equal(ta.value, image(2));
+});
+
+test('an image still uploading previews its own picture and says it is uploading', () => {
+  const { ta } = field('');
+  const strip = renderAttachmentStrip(ta);
+  const blob = `blob:${ORIGIN}/77ee`;
+  type(ta, `![img](${blob})`);
+  const button = preview(tiles(strip)[0]);
+  assert.equal(button.getAttribute('aria-label'), 'Preview image — uploading…');
+  button.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  assert.equal(lightbox().querySelector('.img-lightbox-img').getAttribute('src'), blob);
+  closeImageLightbox();
+  type(ta, image(12));
+  assert.equal(preview(tiles(strip)[0]) === button, true, 'the same button once it lands');
+  assert.equal(button.getAttribute('aria-label'), 'Preview image');
+});
+
+test('the tile\'s name follows the project language', () => {
+  const { ta } = field(`![diagram.png](${API}/images/10) ${image(9)}`);
+  const strip = renderAttachmentStrip(ta);
+  const labels = () => tiles(strip).map(tile => preview(tile).getAttribute('aria-label'));
+  try {
+    for (const [locale, expected] of [
+      ['uk', ['Переглянути зображення diagram.png', 'Переглянути зображення']],
+      ['zh', ['预览图像 diagram.png', '预览图像']],
+      ['es', ['Vista previa de la imagen diagram.png', 'Vista previa de la imagen']],
+      ['en', ['Preview image diagram.png', 'Preview image']],
+    ]) {
+      setLocale(locale);
+      renderAttachmentStrip(ta); // a host's re-render after a language switch
+      assert.deepEqual(labels(), expected, locale);
+    }
+  } finally {
+    setLocale('en');
+  }
+});
+
+test('a host that rebuilds its field under the preview gets the focus on the same image\'s new tile', () => {
+  const { host, ta } = field(`${image(9)} ${image(4)}`);
+  ta.id = 'composer-under-test';
+  const strip = renderAttachmentStrip(ta);
+  preview(tiles(strip)[1]).dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  // A render replaces the composer while the preview is up (the objective chat does on every one).
+  host.innerHTML = '<textarea id="composer-under-test"></textarea>';
+  const rebuilt = host.querySelector('textarea');
+  rebuilt.value = `${image(9)} ${image(4)}`;
+  const again = renderAttachmentStrip(rebuilt);
+  escape();
+  assert.equal(document.activeElement === preview(tiles(again)[1]), true);
+  // With that image gone from the new text, the focus goes to the new field.
+  preview(tiles(again)[0]).dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  host.innerHTML = '<textarea id="composer-under-test"></textarea>';
+  const emptied = host.querySelector('textarea');
+  renderAttachmentStrip(emptied);
+  escape();
+  assert.equal(document.activeElement === emptied, true);
 });
 
 // ── syncStripHover() ──

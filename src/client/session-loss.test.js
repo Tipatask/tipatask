@@ -26,7 +26,8 @@ async function withClient(task, run) {
   class Socket {
     static OPEN = 1; static CONNECTING = 0;
     constructor(url) { this.url = url; this.readyState = 0; sockets.push(this); }
-    send() {}
+    sent = [];
+    send(raw) { this.sent.push(JSON.parse(raw)); }
     close() { this.readyState = 3; this.onclose?.(); }
     open() { this.readyState = 1; this.onopen?.(); }
     frame(message) { this.onmessage?.({ data: JSON.stringify(message) }); }
@@ -100,7 +101,7 @@ test('lost terminal stays in nav; one Restart click uses card launch path and cl
     modal.openTerminal(task.id, task.title, '', task.status);
     await until(() => sockets.length === 1);
     const oldSocket = sockets[0];
-    assert.equal(new URL(oldSocket.url).searchParams.get('prompt'), null);
+    assert.equal(new URL(oldSocket.url).searchParams.get('startTerminal'), null);
     oldSocket.open();
     oldSocket.frame({ type: 'error', code: 'ESESSION_LOST', reason: 'signal:SIGTERM', at: new Date().toISOString() });
     oldSocket.close();
@@ -128,7 +129,7 @@ test('lost terminal stays in nav; one Restart click uses card launch path and cl
     await until(() => sockets.length === 2);
     assert.ok(requests.includes('/api/tasks/T417'), 'restart fetches current task through card path');
     const fresh = new URL(sockets[1].url);
-    assert.match(fresh.searchParams.get('prompt'), /Full task description/);
+    assert.equal(fresh.searchParams.get('startTerminal'), '1');
     assert.equal(fresh.searchParams.get('startedAt'), null);
     assert.equal(fresh.searchParams.get('agent'), 'claude');
     // The restarted xterm keeps the strip up, busy, until the fresh session confirms.
@@ -137,6 +138,8 @@ test('lost terminal stays in nav; one Restart click uses card launch path and cl
     assert.equal(busy.querySelector('.btn-restart-session').disabled, true);
     assert.equal(busy.querySelector('.btn-restart-session-label').textContent, 'Restarting…');
     sockets[1].open();
+    assert.equal(sockets[1].sent[0].type, 'terminal-start');
+    assert.match(sockets[1].sent[0].prompt, /Full task description/);
     sockets[1].frame({ type: 'terminal-state', startedAt: Date.now(), taskAgent: 'claude', phase: 'executing' });
     assert.equal(state.lostSessions.has(task.id), false);
     assert.equal(state.activeSessions.has(task.id), true);
@@ -160,7 +163,7 @@ test('lost terminal stays in nav; one Restart click uses card launch path and cl
     assert.equal(failed.querySelector('.btn-restart-session').disabled, false, 'a failed restart is retryable');
     document.querySelector('.btn-restart-session').click();
     await until(() => sockets.length === 4);
-    assert.ok(new URL(sockets[3].url).searchParams.get('prompt'));
+    assert.ok(new URL(sockets[3].url).searchParams.get('startTerminal'));
     sockets[3].open();
     sockets[3].frame({ type: 'terminal-state', startedAt: Date.now(), taskAgent: 'claude', phase: 'executing' });
     assert.equal(state.lostSessions.has(task.id), false);
@@ -255,10 +258,12 @@ test('completed-task Restart confirm stays interactive over the task workspace',
     assert.equal(document.querySelector('.modal-overlay'), null);
     assert.notEqual(workspace.inert, true);
     const fresh = new URL(sockets[0].url);
-    assert.match(fresh.searchParams.get('prompt'), /Completed task description/);
+    assert.equal(fresh.searchParams.get('startTerminal'), '1');
     assert.equal(fresh.searchParams.get('agent'), 'claude');
     assert.ok(document.querySelector('.terminal-session-lost--restarting'));
     sockets[0].open();
+    assert.equal(sockets[0].sent[0].type, 'terminal-start');
+    assert.match(sockets[0].sent[0].prompt, /Completed task description/);
     sockets[0].frame({ type: 'terminal-state', startedAt: Date.now(), taskAgent: 'claude', phase: 'executing' });
     assert.equal(state.lostSessions.has(task.id), false);
     assert.equal(document.querySelector('.terminal-session-lost'), null);

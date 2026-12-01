@@ -4,6 +4,7 @@ const { ipcMain, app } = require('electron');
 const { getWindowState, reconfigureWindowBackend, notifyProjectConfigChanged } = require('../window-state');
 const serverConfig = require('../../src/server/config');
 const { applyReopenToPatch } = require('../../src/server/reopen-closed-task');
+const { projectContextIdentity } = require('../../src/server/api-credentials');
 const { resolveCodingPrefix } = require('../../src/server/task-key-format');
 const { fileMimeExtensions, imageMimeExtension, validateAttachmentUpload } = require('../../src/server/attachment-mime');
 
@@ -358,6 +359,7 @@ function registerApiHandlers() {
 
   ipcMain.handle('api:project.settings', async (event) => {
     const backend = b(event);
+    const settingsContext = encodeURIComponent(projectContextIdentity(backend?.getProjectRoot?.()));
     const project = backend && typeof backend.getProjectSettings === 'function' ? await backend.getProjectSettings() : null;
     return {
       taskGroupLabel: project?.task_group_label || 'Batches',
@@ -372,7 +374,8 @@ function registerApiHandlers() {
       // C1558 — use_objective_grouping, kept identical to ws-handlers.js's GET /api/project/settings.
       useObjectiveGrouping: project?.use_objective_grouping === undefined || project?.use_objective_grouping === null
         ? true : !!project.use_objective_grouping,
-      // C1577 — sprint_sort_order, kept identical to ws-handlers.js's GET /api/project/settings.
+      // Bind a board pick to the account and project that supplied its effective order.
+      settingsContext,
       sprintSortOrder: project?.sprint_sort_order === 'desc' ? 'desc' : 'asc',
       // TPT632 — task_prefix through resolveCodingPrefix() (legacy 'C' fallback), kept
       // identical to ws-handlers.js's GET /api/project/settings.

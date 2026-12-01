@@ -132,8 +132,10 @@ async function save() {
 }
 
 const modalStart = () => modal().querySelector('.modal-actions-run [data-action="start"]');
+// (TPT9457) One row per agent; a Pi row's model is a Model row of its flyout.
 function pickAgent(agent, model) {
-  modal().querySelector(`.agent-picker-option[data-value="${agent}"]${model ? `[data-pi-model="${model}"]` : ''}`).click();
+  const row = modal().querySelector(`.agent-picker-option[data-value="${agent}"]`);
+  (model ? row.querySelector(`.agent-picker-model[data-model="${model}"]`) : row).click();
 }
 
 test('modal agent saves add and remove working Start controls in place for both task categories', async () => {

@@ -14,6 +14,8 @@
 import { t } from './i18n.js';
 import { hasOpenDialog } from './dialog-focus.js';
 import { createMode } from './create-modes.js';
+import { createPreviewDrawer } from './preview-drawer.js';
+import { scrollToFileLine } from './chat-file-preview.js';
 import { closeOpenEmbedMenu } from './embed-menu.js';
 
 export const OBJECTIVE_MODAL_ID = 'objective-modal';
@@ -26,6 +28,8 @@ const ESCAPE_OWNERS = '.import-submenu, .sprint-combo-dropdown, .tag-dropdown, '
   + '.preview-title.editing, .preview-desc.editing';
 const CLOSE_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>';
 
+let fileDrawer = null;
+let drawerChatId = null;
 let _closeHandler = null;
 let _isCovered = null;
 let _returnFocus = null;
@@ -45,6 +49,27 @@ function panel() {
 /** The element Create content renders into, or null before the dialog was first opened. */
 export function objectiveModalBody() {
   return host()?.querySelector('.objective-modal-body') || null;
+}
+
+// The body outlives transcript repaints. Only a different chat or leaving Create ends its tabs.
+export function objectiveFileDrawer(chatId) {
+  if (chatId !== drawerChatId) {
+    fileDrawer?.destroy();
+    fileDrawer = null;
+    drawerChatId = chatId;
+  }
+  if (chatId && !fileDrawer) {
+    fileDrawer = createPreviewDrawer(objectiveModalBody(), {
+      hostClass: 'objective-modal-body--with-drawer', onSelect: scrollToFileLine,
+    });
+  }
+  return fileDrawer;
+}
+
+// Replace only the view when the drawer is docked. Its panels, focus and in-flight reads survive.
+export function renderObjectiveModalBody(body, html) {
+  if (fileDrawer?.isOpen()) body.querySelector('.chat-container').outerHTML = html;
+  else body.innerHTML = html;
 }
 
 export function isObjectiveModalOpen() {
@@ -213,6 +238,7 @@ function applyLabels(overlay, mode) {
 export function openObjectiveModal({ mode = 'objective' } = {}) {
   const overlay = host() || build();
   const opened = overlay.hidden;
+  if (mode !== 'objective') objectiveFileDrawer(null);
   applyLabels(overlay, mode);
   if (opened) {
     const active = document.activeElement;
@@ -237,6 +263,7 @@ export function closeObjectiveModal({ restoreFocus = true } = {}) {
   if (!overlay || overlay.hidden) return false;
   closeOpenEmbedMenu();
   const hadFocus = overlay.contains(document.activeElement);
+  objectiveFileDrawer(null);
   overlay.hidden = true;
   overlay.querySelector('.objective-modal-body').innerHTML = '';
   document.documentElement.classList.remove('objective-modal-open', 'objective-modal-open--gutter');

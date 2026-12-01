@@ -560,6 +560,56 @@ try {
   assert.equal(commentStrip.querySelectorAll('.attachment-tile').length, 1);
   board.closeTaskEditModal(true);
   console.log('TPT9410_ATTACHMENT_STRIP_PASS');
+
+  // 18. (TPT9433) An image tile in the description editor's strip opens the image preview
+  // (image-lightbox.js): the editor stays open under it with its text as it was, Escape closes the
+  // preview alone and gives the focus to the tile, and Escape on the tile then closes the editor as
+  // before. The comment composer's image tile opens it too.
+  const previewOverlay = () => document.querySelector('.img-lightbox-overlay');
+  await board.openTaskEditModal('STRIP');
+  click(display());
+  ta = editor();
+  const descBefore = ta.value;
+  ta.setSelectionRange(3, 3);
+  const imageTile = tilesOf(descStrip())[0];
+  const tileButton = imageTile.querySelector('.attachment-tile-preview');
+  assert.equal(tileButton.getAttribute('aria-label'), 'Preview image');
+  click(tileButton);
+  assert.ok(previewOverlay(), 'a click on the image tile opens the preview');
+  assert.equal(previewOverlay().querySelector('.img-lightbox-img').getAttribute('src'), '/api/images/2/5');
+  assert.equal(document.activeElement === previewOverlay(), true);
+  assert.equal(editor() === ta && ta.isConnected, true, 'the editor stays open under the preview');
+  assert.equal(ta.value, descBefore, 'the text is unchanged');
+  key(previewOverlay(), 'Escape');
+  assert.equal(previewOverlay() === null, true);
+  assert.equal(modal().hidden, false, 'Escape closed the preview, not the modal');
+  assert.equal(editor() === ta, true, 'nor the editor');
+  assert.equal(document.activeElement === tileButton, true, 'the focus is back on the tile');
+  tileButton.click(); // Enter or Space on the focused tile
+  assert.ok(previewOverlay(), 'the keyboard opens it too');
+  click(previewOverlay());
+  assert.equal(previewOverlay() === null, true);
+  assert.equal(document.activeElement === tileButton, true);
+  assert.equal(editor() === ta, true);
+  assert.deepEqual([ta.value, ta.selectionStart], [descBefore, 3], 'the text and caret as they were');
+  assert.equal(tilesOf(descStrip())[1].querySelector('.attachment-tile-preview') === null, true, 'the file tile has no preview');
+  key(tileButton, 'Escape');
+  assert.equal(editor(), null, 'Escape on the tile closes the editor as before');
+  assert.equal(document.activeElement === display(), true);
+  // The comment composer's strip.
+  click(modal().querySelector('.modal-tab-btn[data-tab="comments"]'));
+  const composer = modal().querySelector('.comment-compose .comment-input');
+  composer.value = `See ![img](${API}/images/8)`;
+  composer.dispatchEvent(new Event('input', { bubbles: true }));
+  const commentTileButton = modal().querySelector('.comment-compose .attachment-strip .attachment-tile-preview');
+  click(commentTileButton);
+  assert.equal(previewOverlay().querySelector('.img-lightbox-img').getAttribute('src'), '/api/images/2/8');
+  key(previewOverlay(), 'Escape');
+  assert.equal(previewOverlay() === null, true);
+  assert.equal(document.activeElement === commentTileButton, true);
+  assert.equal(composer.value, `See ![img](${API}/images/8)`);
+  board.closeTaskEditModal(true);
+  console.log('TPT9433_STRIP_PREVIEW_PASS');
 } catch (err) {
   console.error(err);
   exitCode = 1;

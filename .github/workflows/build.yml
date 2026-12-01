@@ -354,6 +354,9 @@ jobs:
           path: installers
           merge-multiple: true
 
+      - name: Rename installers to their GitHub download names
+        run: node scripts/draft-release.js --rename-for-github installers
+
       # Checksums for every installer in the release; fails on an empty set or a missing entry.
       - name: Generate SHA256SUMS
         working-directory: installers

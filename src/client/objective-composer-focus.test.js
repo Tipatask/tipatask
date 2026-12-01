@@ -17,10 +17,10 @@ function extract(source, signature) {
   return source.slice(start, source.indexOf('\n}\n', start) + 2);
 }
 
-function repaintEnv(activeTab) {
+function repaintEnv(activeTab, tabsState = []) {
   const calls = [];
   const env = {
-    state: { activeTab },
+    state: { activeTab, tabsState, pendingScrollTop: false },
     reload: () => calls.push('reload'),
     renderTabBarOnly: () => calls.push('tab-bar'),
     Event: class { constructor(type) { this.type = type; } },
@@ -42,6 +42,28 @@ test('visible save, or a background save while off the objective tab, still relo
     const { env, calls } = repaintEnv(activeTab);
     env.repaintAfterSavedChatClosed({ wasVisible });
     assert.deepEqual(calls, ['reload'], `${activeTab}/${wasVisible}`);
+  }
+});
+
+// (TPT9454) A save closes only its own tab: the board takes over only for the last one.
+test('boardIfLast moves to the board only when the visible chat was the last objective tab', () => {
+  const last = repaintEnv('objective');
+  last.env.repaintAfterSavedChatClosed({ wasVisible: true, boardIfLast: true });
+  assert.equal(last.env.state.activeTab, 'board');
+  assert.equal(last.env.state.pendingScrollTop, true, 'the board opens at its top');
+  assert.deepEqual(last.calls, ['reload']);
+
+  for (const [label, args, tabs] of [
+    ['another tab is open', { wasVisible: true, boardIfLast: true }, [{ tabId: 'A' }]],
+    ['an empty tab from + is open', { wasVisible: true, boardIfLast: true }, [{ tabId: 'obj-new-1', chatState: null }]],
+    ['the path did not ask for the board', { wasVisible: true }, []],
+    ['the closed chat was not on screen', { wasVisible: false, boardIfLast: true }, []],
+  ]) {
+    const { env, calls } = repaintEnv('objective', tabs);
+    env.repaintAfterSavedChatClosed(args);
+    assert.equal(env.state.activeTab, 'objective', label);
+    assert.equal(env.state.pendingScrollTop, false, label);
+    assert.deepEqual(calls, args.wasVisible ? ['reload'] : ['tab-bar', 'tiptask:board-cache-stale'], label);
   }
 });
 
@@ -95,13 +117,17 @@ test('both save close paths capture visibility before cleanup and never reload b
   const bulk = preview.slice(preview.indexOf('state.sessionAgent = null;\n        // (TPT525)'));
   const bulkTail = bulk.slice(0, bulk.indexOf('return;'));
   assert.match(bulkTail, /const wasVisible = cs === state\.chatState;\s*cleanupChat\(cs, \{ force: true \}\);/);
-  assert.match(bulkTail, /repaintAfterSavedChatClosed\(\{ wasVisible \}\);/);
+  // (TPT9454) Save Tasks asks for the board only while its Objective view is still up.
+  assert.match(bulkTail, /const stayedOnObjective = startedOnObjective && state\.activeTab === 'objective';/);
+  assert.match(bulkTail, /repaintAfterSavedChatClosed\(\{ wasVisible, boardIfLast: stayedOnObjective \}\);/);
   assert.doesNotMatch(bulkTail, /\breload\(\)/);
+  assert.doesNotMatch(bulkTail, /state\.activeTab = /, 'where the save lands is repaintAfterSavedChatClosed()\'s decision');
 
   const check = extract(preview, 'export function checkAllCardsHandled(');
   assert.ok(check.indexOf('const wasVisible = cs === state.chatState;') < check.indexOf('cleanupChat(cs, { force: true });'));
-  assert.match(check, /cleanupChat\(cs, \{ force: true \}\);\s*\/\/[^\n]*\n\s*repaintAfterSavedChatClosed\(\{ wasVisible \}\);/);
+  assert.match(check, /cleanupChat\(cs, \{ force: true \}\);\s*\/\/[^\n]*\n\s*repaintAfterSavedChatClosed\(\{ wasVisible, boardIfLast: true \}\);/);
   assert.doesNotMatch(check, /\breload\(\)/);
+  assert.doesNotMatch(check, /state\.activeTab = /, 'where the save lands is repaintAfterSavedChatClosed()\'s decision');
 });
 
 test('template.html marks the board cache stale on a background save close', () => {

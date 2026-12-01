@@ -101,6 +101,61 @@ test('closing a lower layer keeps the top layer interactive and focused', async 
   });
 });
 
+// (TPT9494) The element a layer hands the focus back to carries data-dialog-opener while the layer
+// is up, so a container that shows its content only while hovered or holding keyboard focus (a
+// card's action tray, styles.css) keeps it shown and able to take the focus back.
+test('a layer marks its opener until it closes; layers that share an opener keep it marked until the last one closes', async () => {
+  await withClient(async ({ dialogFocus }) => {
+    document.body.innerHTML = '<button id="opener">Open</button><div id="a"><button id="in-a">a</button></div>'
+      + '<div id="b"><button>b</button></div><div id="c"><button>c</button></div>';
+    const [opener, a, b, c] = ['opener', 'a', 'b', 'c'].map(id => document.getElementById(id));
+    const marked = () => [...document.querySelectorAll('[data-dialog-opener]')].map(el => el.id);
+    opener.focus();
+    const la = dialogFocus.activateDialogFocus({ root: a });
+    assert.deepEqual(marked(), ['opener'], 'the element that had the focus is marked');
+    // A layer opened from inside another marks its own opener; one that names the same return
+    // target as a lower layer shares that mark.
+    const lb = dialogFocus.activateDialogFocus({ root: b });
+    assert.deepEqual(marked(), ['opener', 'in-a']);
+    lb.close();
+    assert.equal(document.activeElement === document.getElementById('in-a'), true);
+    assert.deepEqual(marked(), ['opener'], 'closed: its opener has the focus back and no mark');
+    const lc = dialogFocus.activateDialogFocus({ root: c, returnFocus: opener });
+    la.close();
+    assert.deepEqual(marked(), ['opener'], 'the layer still up keeps the shared mark');
+    lc.close();
+    assert.equal(document.activeElement === opener, true);
+    assert.deepEqual(marked(), [], 'the last layer gone, the mark goes');
+
+    // Nothing had the focus: <body> is never marked.
+    opener.blur();
+    const ld = dialogFocus.activateDialogFocus({ root: a });
+    assert.deepEqual(marked(), []);
+    assert.equal(document.body.hasAttribute('data-dialog-opener'), false);
+    ld.close();
+  });
+});
+
+test('a returnFocus function is read only on close; the element it names is marked while it takes the focus', async () => {
+  await withClient(async ({ dialogFocus }) => {
+    document.body.innerHTML = '<button id="opener">Open</button><button id="rebuilt">Rebuilt</button><div id="a"><button>a</button></div>';
+    const [opener, rebuilt, a] = ['opener', 'rebuilt', 'a'].map(id => document.getElementById(id));
+    let asked = 0;
+    opener.focus();
+    const layer = dialogFocus.activateDialogFocus({ root: a, returnFocus: () => { asked++; return rebuilt; } });
+    assert.equal(asked, 0, 'not read when the layer opens');
+    assert.equal(opener.hasAttribute('data-dialog-opener'), true, 'the element that had the focus is marked meanwhile');
+    const seen = [];
+    rebuilt.addEventListener('focus', () => seen.push(rebuilt.hasAttribute('data-dialog-opener')));
+    layer.close();
+    assert.equal(asked, 1);
+    assert.equal(document.activeElement === rebuilt, true);
+    assert.deepEqual(seen, [true], 'marked while it took the focus');
+    assert.equal(rebuilt.hasAttribute('data-dialog-opener'), false);
+    assert.equal(opener.hasAttribute('data-dialog-opener'), false);
+  });
+});
+
 test('status-change confirm is interactive over the workspace and every dismiss path releases it', async () => {
   await withClient(async ({ board, dialogFocus, flush }) => {
     document.body.innerHTML = '';

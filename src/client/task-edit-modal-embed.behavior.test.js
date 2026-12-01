@@ -20,6 +20,9 @@ test('Task Edit description: Embed, drop and paste insert at the caret, link to 
   // (TPT9410) The attachment strip under the description editor and the comment composer, and the
   // comment composer's File control, drop and paste.
   assert.match(result.stdout, /TPT9410_ATTACHMENT_STRIP_PASS/);
+  // (TPT9433) An image tile in either strip opens the image preview over the modal; the editor
+  // stays open under it and the focus comes back to the tile.
+  assert.match(result.stdout, /TPT9433_STRIP_PREVIEW_PASS/);
 });
 
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');

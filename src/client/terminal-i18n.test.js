@@ -412,6 +412,15 @@ for (const lang of ['en', 'uk']) {
       tab.chatState = followUp;
       state.chatState = followUp;
       let view = parse(chat.renderObjectiveContent());
+      // (TPT9452) The transcript and the composer are the view's own last two children, with no
+      // panel element around them, in the active and in the empty layout.
+      const framing = (v) => ({
+        layout: v.querySelector('.chat-container').className,
+        tail: [...v.querySelector('.chat-container').children].slice(-2).map(el => el.className),
+        panel: v.querySelector('.chat-body') !== null,
+        composerHoldsInput: v.querySelector('.chat-input-area > #chat-input') !== null,
+      });
+      assert.deepEqual(framing(view), { layout: 'chat-container objective-chat--active', tail: ['chat-messages', 'chat-input-area'], panel: false, composerHoldsInput: true });
       assert.equal(view.querySelector('#chat-input').getAttribute('placeholder'), copy.placeholderFollowUp);
       assert.equal(view.querySelector('#btn-load-earlier-history').textContent.trim(), copy.loadEarlier);
       assert.equal(view.querySelector('.chat-history-meta').textContent.trim(), copy.olderHidden);
@@ -429,6 +438,7 @@ for (const lang of ['en', 'uk']) {
       tab.chatState = null;
       state.chatState = null;
       view = parse(chat.renderObjectiveContent());
+      assert.deepEqual(framing(view), { layout: 'chat-container objective-chat--empty', tail: ['chat-messages', 'chat-input-area'], panel: false, composerHoldsInput: true });
       assert.ok(view.querySelector('#chat-input').getAttribute('placeholder').startsWith(copy.placeholderBriefStart));
       assert.equal(view.querySelector('#chat-brief-hint').textContent, copy.briefHint);
       state.cleanupInProgress = true; // the exit frame's debounced draft save must not outlive the run

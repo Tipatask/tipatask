@@ -247,7 +247,7 @@ function helpPage({ locale = 'en', mode = 'objective' } = {}) {
     const header = renderComposerHeader('<button class="btn-archive" id="btn-archive">History</button>', '',
       { helpHtml: renderObjectiveGuideHtml() });
     return new JSDOM(`<!doctype html><body><div class="chat-container">${header}`
-      + '<div class="chat-body"><textarea id="chat-input"></textarea></div></div>'
+      + '<div class="chat-input-area"><textarea id="chat-input"></textarea></div></div>'
       + '<button id="outside">Board</button></body>', { pretendToBeVisual: true });
   } finally {
     state.activeTab = previous;
@@ -629,8 +629,9 @@ test('Accept shows Saving while its write runs; a failed write puts the card bac
 
 test('wiring: the view mounts the stage slot, the guide behind the heading\'s (?) button, and the save paths drive the stage', () => {
   const render = chatSrc.slice(chatSrc.indexOf('export function renderObjectiveContent('), chatSrc.indexOf('export function refreshObjectiveContent('));
-  // (TPT9405) Nothing between the stage slot and the composer: the guide is the heading row's popover.
-  assert.match(render, /<div class="objective-stage-slot" id="objective-stage-slot">\$\{renderObjectiveStage\(\)\}<\/div>\s*<div class="chat-body">/);
+  // (TPT9405) Nothing between the stage slot and the transcript: the guide is the heading row's
+  // popover. (TPT9452) And no panel around the transcript and the composer.
+  assert.match(render, /<div class="objective-stage-slot" id="objective-stage-slot">\$\{renderObjectiveStage\(\)\}<\/div>\s*<div class="chat-messages" id="chat-messages"/);
   assert.match(render, /const guideHtml = !state\.chatState && !discussKey && !subtaskCtx && !originTaskKey\s*\? renderObjectiveGuideHtml\(\) : '';/);
   assert.match(render, /<\/button>`, tabBarHtml, \{ helpHtml: guideHtml \}\)\}/);
   assert.equal((render.match(/guideHtml/g) || []).length, 2, 'built once, handed to the heading row once');
@@ -652,7 +653,7 @@ test('wiring: the view mounts the stage slot, the guide behind the heading\'s (?
   assert.match(preview, /export function updateSaveBar\(targetMsgIdx\) \{\s*if \(!state\.chatState\) return;\s*refreshSubtaskSummary\(\);\s*syncObjectiveStage\(\);/);
 });
 
-test('styles: the save bar is pinned in the transcript and the composer is attached to it', () => {
+test('styles: the save bar is pinned in the transcript, on the modal\'s own ground', () => {
   const css = read('./styles.css');
   const rule = selector => {
     const start = css.indexOf(`\n  ${selector} {`);
@@ -662,9 +663,10 @@ test('styles: the save bar is pinned in the transcript and the composer is attac
   const bar = rule('.chat-bubble--assistant > .chat-save-bar:not(.resolved)');
   assert.match(bar, /position: sticky;/);
   assert.match(bar, /bottom: calc\(-1 \* var\(--objective-well-pad, 0px\)\);/);
-  assert.match(bar, /background: var\(--c-bg-card\);/);
-  const composer = css.slice(css.lastIndexOf('\n  .objective-chat--active .chat-input-area {'));
-  assert.match(composer.slice(0, composer.indexOf('\n  }')), /border: 0;\s*border-top: 1px solid var\(--objective-edge\);\s*border-radius: 0;\s*box-shadow: none;/);
+  // (TPT9452) Opaque, so the proposals scroll under it; no rule, no card corners of its own.
+  assert.match(bar, /background: var\(--c-bg\);/);
+  assert.doesNotMatch(bar.replace(/\/\*[\s\S]*?\*\//g, ''), /border|--c-bg-card/);
+  assert.match(rule('.objective-chat--active .chat-messages'), /--objective-well-pad: 0\.75rem;/);
   assert.match(rule('.preview-card.rejected > :not(.preview-card-actions)'), /opacity: 0\.5;/);
   assert.doesNotMatch(rule('.preview-card.rejected'), /opacity/);
   // (TPT9406) No chip for the default state, and Accept / Reject keep their place when one
@@ -711,7 +713,7 @@ test('styles: the save bar is pinned in the transcript and the composer is attac
   const help = rule('.objective-help-btn');
   assert.match(help, /align-self: stretch;/, 'as tall as History beside it');
   assert.match(help, /color: var\(--c-text-secondary\);/);
-  assert.match(help, /border: 1\.5px solid var\(--c-border-input\);/);
+  assert.match(help, /border: 1px solid transparent;/, 'no outline at rest (TPT9452)');
   assert.match(rule('.objective-help-btn:hover,\n  .objective-help-btn[aria-expanded="true"]'), /background: var\(--c-primary-light\);/);
   assert.match(rule('.objective-help-btn:focus-visible'), /box-shadow: 0 0 0 2px var\(--c-primary-border\);/);
   assert.match(css, /@media \(forced-colors: active\) \{\n {4}\.objective-help-btn\[aria-expanded="true"\] \{\n {6}background: Highlight;/);

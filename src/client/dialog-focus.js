@@ -7,19 +7,54 @@ let observer = null;
 const FOCUSABLE = 'a[href], button, input, select, textarea, [tabindex]';
 // Menus a shared widget moves to <body> while open belong to the layer that holds their
 // trigger, whatever that layer's own `portals` says (TPT9084): permission-mode-select.js's
-// listbox names its trigger in aria-labelledby.
-const SHARED_PORTALS = '.permission-mode-select-menu[data-portaled="1"]';
+// listbox names its trigger in aria-labelledby. (TPT9434) The left menu's Create flyout
+// (create-flyout.js) is named by its trigger's aria-controls; the task workspace holds that
+// trigger in the left-nav rail it keeps live as one of its own portals, so the flyout opens
+// over the workspace as part of its layer.
+const SHARED_PORTALS = '.permission-mode-select-menu[data-portaled="1"], .create-flyout-menu';
 
 function top() { return layers[layers.length - 1]; }
 
-function ownsSharedPortal(layer, portal) {
-  const trigger = document.getElementById(portal.getAttribute('aria-labelledby') || '');
-  return !!trigger && layer.root.contains(trigger);
+// (TPT9494) [data-dialog-opener] marks the element a layer hands the focus back to, so a container
+// that shows its content only while hovered or holding keyboard focus keeps that element shown,
+// and focusable, while the layer is up: a card's action tray (styles.css) hid once the focus moved
+// into the dialog, and `visibility: hidden` left its item unable to take the focus back. Counted,
+// so two layers that mark one element do not clear each other's mark.
+const openerMarks = new WeakMap();
+
+function markOpener(el, root) {
+  if (el?.nodeType !== 1 || el === document.body || el === document.documentElement || root?.contains(el)) {
+    return () => {};
+  }
+  openerMarks.set(el, (openerMarks.get(el) || 0) + 1);
+  el.setAttribute('data-dialog-opener', '');
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const count = (openerMarks.get(el) || 1) - 1;
+    if (count > 0) {
+      openerMarks.set(el, count);
+      return;
+    }
+    openerMarks.delete(el);
+    el.removeAttribute('data-dialog-opener');
+  };
+}
+
+function sharedPortalTrigger(portal) {
+  const named = document.getElementById(portal.getAttribute('aria-labelledby') || '');
+  if (named) return named;
+  if (!portal.id) return null;
+  return [...document.querySelectorAll('[aria-controls]')]
+    .find(el => el.getAttribute('aria-controls').split(/\s+/).includes(portal.id)) || null;
 }
 
 function portalsFor(layer) {
   const own = layer.portals ? [...document.body.querySelectorAll(layer.portals)] : [];
-  const shared = [...document.body.querySelectorAll(SHARED_PORTALS)].filter(el => ownsSharedPortal(layer, el));
+  // The layer holds a trigger in its root or in one of its own portals.
+  const holds = el => !!el && (layer.root.contains(el) || own.some(portal => portal.contains(el)));
+  const shared = [...document.body.querySelectorAll(SHARED_PORTALS)].filter(el => holds(sharedPortalTrigger(el)));
   const toasts = document.body.querySelectorAll(':scope > .tt-toast--dismissible');
   return [...new Set([...own, ...shared, ...toasts])].filter(el => !layer.root.contains(el) && el.isConnected);
 }
@@ -85,9 +120,20 @@ export function hasOpenDialog() {
   return layers.length > 0;
 }
 
+// (TPT9434) Whether `el` sits behind the top layer: one is open and `el` is in neither its root
+// nor its portals, so the layer keeps it inert and out of reach. create-flyout.js opens only
+// while its trigger is not behind one.
+export function isBehindDialog(el) {
+  return !!top() && !inside(top(), el);
+}
+
+// The element the layer will hand the focus back to — its `returnFocus` element, or the element that
+// had the focus when it opened when `returnFocus` is a function (read only when the layer closes) or
+// absent — carries data-dialog-opener until the layer closes (see markOpener()).
 export function activateDialogFocus({ root, initialFocus, returnFocus, portals } = {}) {
   if (!root?.isConnected) throw new Error('Dialog root must be connected');
   const layer = { root, initialFocus, returnFocus: returnFocus || document.activeElement, portals };
+  const unmarkOpener = markOpener(typeof layer.returnFocus === 'function' ? document.activeElement : layer.returnFocus, root);
   layers.push(layer);
   if (layers.length === 1) {
     document.addEventListener('keydown', onKeydown, true);
@@ -116,16 +162,22 @@ export function activateDialogFocus({ root, initialFocus, returnFocus, portals }
         document.removeEventListener('keydown', onKeydown, true);
         document.removeEventListener('focusin', onFocusin, true);
       }
-      if (!wasTop) return;
-      const candidate = typeof layer.returnFocus === 'function' ? layer.returnFocus() : layer.returnFocus;
-      // The saved element may sit in a lower layer that closed meanwhile (now inert background):
-      // it must lie in the layer that is top now, and no ancestor may be inert.
-      if (candidate?.isConnected && !inertWithin(candidate) && candidate.getClientRects().length
-        && (!top() || inside(top(), candidate))) {
-        candidate.focus({ preventScroll: true });
-      } else if (top()) {
-        focusFirst(top());
+      if (wasTop) {
+        const candidate = typeof layer.returnFocus === 'function' ? layer.returnFocus() : layer.returnFocus;
+        // The saved element may sit in a lower layer that closed meanwhile (now inert background):
+        // it must lie in the layer that is top now, and no ancestor may be inert.
+        if (candidate?.isConnected && !inertWithin(candidate) && candidate.getClientRects().length
+          && (!top() || inside(top(), candidate))) {
+          // (TPT9494) Marked while it takes the focus: a target rebuilt while the layer was up (a
+          // re-rendered card's tray item) holds no mark of its own yet.
+          const unmarkTarget = markOpener(candidate);
+          candidate.focus({ preventScroll: true });
+          unmarkTarget();
+        } else if (top()) {
+          focusFirst(top());
+        }
       }
+      unmarkOpener();
     },
   };
 }

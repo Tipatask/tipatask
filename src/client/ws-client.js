@@ -36,9 +36,21 @@ export function wsSend(ws, type, payload) {
   }
 }
 
+// Task descriptions and verbatim handoffs can exceed the HTTP upgrade's header limit
+// after URL encoding. Only the launch options belong in the handshake.
+export function buildTerminalWsUrl(taskId, { prompt, ...options } = {}) {
+  if (prompt) options.startTerminal = '1';
+  return buildWsUrl(taskId, options);
+}
+
+export function sendTerminalPrompt(ws, prompt) {
+  if (prompt) wsSend(ws, 'terminal-start', { prompt });
+}
+
 export function startTerminalSession(taskId, extraParams, opts = {}) {
   return new Promise((resolve) => {
-    const ws = new WebSocket(buildWsUrl(taskId, extraParams));
+    const ws = new WebSocket(buildTerminalWsUrl(taskId, extraParams));
+    ws.onopen = () => sendTerminalPrompt(ws, extraParams?.prompt);
     let settled = false;
     let sawConfig = false;
     let terminalState = null;

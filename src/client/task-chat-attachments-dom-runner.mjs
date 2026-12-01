@@ -192,6 +192,26 @@ try {
 
   assert.deepEqual(stripTiles().map(tile => tile.dataset.key), ['/api/images/2/77', '/api/images/2/78', '/api/images/2/79']);
 
+  // (TPT9433) An image tile opens the image preview over the chat window, the draft as it was;
+  // Escape closes the preview alone — the chat stays open — and the focus is back on the tile.
+  const previewButton = stripTiles()[1].querySelector('.attachment-tile-preview');
+  previewButton.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+  const lightbox = query('.img-lightbox-overlay');
+  assert.ok(lightbox, 'the image preview is open');
+  assert.equal(lightbox.querySelector('.img-lightbox-img').getAttribute('src'), '/api/images/2/78');
+  assert.equal(document.activeElement === lightbox, true);
+  assert.equal(input.value, content, 'the draft is unchanged');
+  lightbox.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  assert.equal(query('.img-lightbox-overlay') === null, true);
+  assert.equal(query('.task-chat-modal') !== null && document.body.classList.contains('task-chat-open'), true, 'the chat window stays open');
+  assert.equal(document.activeElement === previewButton, true, 'the focus is back on the tile');
+  previewButton.click(); // Enter or Space on the focused tile
+  assert.equal(query('.img-lightbox-overlay') !== null, true);
+  query('.img-lightbox-overlay').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  assert.equal(query('.task-chat-modal') !== null, true);
+  assert.equal(input.value, content);
+  console.log('TPT9433_TASK_CHAT_PREVIEW_PASS');
+
   // 4. Send: the turn carries the references, and shows every image where it was inserted: a block
   // of its own lines (TPT9411), its text around it without the blanks that touched it.
   send.click();

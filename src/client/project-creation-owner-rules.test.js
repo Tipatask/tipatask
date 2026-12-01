@@ -87,15 +87,16 @@ test('the creator sets the new project’s rules in the policy dialog; confirm l
 
     $('#wiz-owner-rules-btn').click();
     const add = document.querySelector('.policy-modal [data-add]');
-    add.value = 'sprint_sort_order';
+    assert.equal(add.querySelector('option[value="sprint_sort_order"]'), null, 'sprint order is a personal preference');
+    add.value = 'task_group_label';
     add.dispatchEvent(new Event('change', { bubbles: true }));
-    const order = document.querySelector('.policy-modal [data-rule="sprint_sort_order"]');
-    order.value = JSON.stringify('desc');
-    order.dispatchEvent(new Event('input', { bubbles: true }));
+    const groups = document.querySelector('.policy-modal [data-rule="task_group_label"]');
+    groups.value = JSON.stringify('Jars');
+    groups.dispatchEvent(new Event('input', { bubbles: true }));
     document.querySelector('.policy-modal [data-save]').click();
     await flush();
     assert.equal(document.querySelector('.policy-modal'), null, 'Save closes the dialog');
-    assert.equal($('#wiz-owner-rules-summary').textContent, 'Sprint order');
+    assert.equal($('#wiz-owner-rules-summary').textContent, 'Group tasks into');
     assert.equal(document.activeElement === $('#wiz-owner-rules-btn'), true, 'focus stays on the row');
 
     $('#wiz-next-btn').click();
@@ -106,13 +107,13 @@ test('the creator sets the new project’s rules in the policy dialog; confirm l
     $('[value="home"]').click();
     $('#wiz-next-btn').click();
     const rules = $('.project-rules').textContent;
-    assert.match(rules, /Sprint order · Newest first \(Project owner\)/);
+    assert.match(rules, /Group tasks into · Jars \(Project owner\)/);
     assert.match(rules, /Atlas/);
     $('#wiz-confirm-btn').click();
   });
   assert.ok(detail, 'the wizard completed');
-  assert.deepEqual(detail.apiProject.ownerRules, { sprint_sort_order: 'desc' });
-  assert.deepEqual(detail.apiProject.settings, { sprint_sort_order: 'desc', language: 'uk' }, 'the project starts with the values its rules lock');
+  assert.deepEqual(detail.apiProject.ownerRules, { task_group_label: 'Jars' });
+  assert.deepEqual(detail.apiProject.settings, { task_group_label: 'Jars', language: 'uk' }, 'the project starts with the values its rules lock');
 });
 
 test('linking an existing project offers no creator rules', async () => {
@@ -173,8 +174,8 @@ async function runCreateHandler(t, { saveProjectOwnerPolicy }) {
   });
   return handler({}, {
     projectPath: projectDir, apiBaseUrl: 'https://api.example.test', userToken: 'user-token',
-    apiProject: { isNew: true, name: 'Fresh', projectPresets: ['home'], identity: {}, settings: { sprint_sort_order: 'desc' },
-      ownerRules: { sprint_sort_order: 'desc' } },
+    apiProject: { isNew: true, name: 'Fresh', projectPresets: ['home'], identity: {}, settings: { task_group_label: 'Jars' },
+      ownerRules: { task_group_label: 'Jars' } },
     deviceName: 'Mac', preset: null, agentPreference: { taskAgent: 'claude', availableAgents: ['claude'], piModels: [] },
   });
 }
@@ -185,7 +186,7 @@ test('project:create-from-wizard saves the creator’s rules once the project ex
   assert.equal(res.ok, true, res.error);
   assert.equal(res.policyError, null);
   // The arguments come from the vm realm: compare their JSON.
-  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [{ apiBaseUrl: 'https://api.example.test', token: 'user-token', projectId: 52, rules: { sprint_sort_order: 'desc' } }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [{ apiBaseUrl: 'https://api.example.test', token: 'user-token', projectId: 52, rules: { task_group_label: 'Jars' } }]);
 });
 
 test('project:create-from-wizard reports refused rules without failing the creation', async (t) => {

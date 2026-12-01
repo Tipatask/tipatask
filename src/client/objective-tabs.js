@@ -5,9 +5,10 @@
 // drives these from state.activeSessions and the occasional task:updated in-progress
 // transition — see ai/architecture/tt-task-subtasks.md § objectiveTabs for the full contract).
 
-export const MAX_OBJECTIVE_TABS = 3; // .top-nav is flex-wrap:nowrap by design (C1155) and
-  // .nav-tabs never squishes — .search-group is the sole shrink victim, so the tab list
-  // can't grow indefinitely. FIFO-evict the oldest once this cap is exceeded.
+export const MAX_OBJECTIVE_TABS = 3; // .top-nav is one flex-wrap:nowrap row by design (C1155):
+  // when it overflows, the top-nav fit (top-nav-fit.js, TPT9424) shortens these tabs and then
+  // moves them into the burger menu, so the tab list still can't grow indefinitely. FIFO-evict
+  // the oldest once this cap is exceeded.
 
 // Collapse whitespace + ellipsis-truncate, same idiom as objective-parent-task.js's
 // (module-private) truncateTitle() — shorter budget here since a nav tab is far narrower

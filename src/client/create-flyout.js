@@ -9,8 +9,14 @@
 // has to paint over whatever is beside the rail — the board, the Create modal, a task terminal.
 // styles.css puts it at the rail's edge (expanded, collapsed, narrow window); only its vertical
 // position is computed here, from the Create item.
+//
+// (TPT9434) The task workspace (task-edit-modal.js) is a dialog-focus.js layer that keeps the
+// left menu live as one of its portals. dialog-focus.js admits this menu to whichever layer holds
+// the Create item (its trigger names it in aria-controls), so the menu opens over the workspace on
+// every pane — Edit, Agent Terminal, Chat — without being made inert or having focus pulled back
+// out of it. Only a layer that covers the Create item (Settings, a confirm) keeps it shut.
 import { t } from './i18n.js';
-import { hasOpenDialog } from './dialog-focus.js';
+import { hasOpenDialog, isBehindDialog } from './dialog-focus.js';
 import { CREATE_MODES, createMode } from './create-modes.js';
 
 export const CREATE_FLYOUT_ID = 'create-flyout';
@@ -135,11 +141,12 @@ export function syncCreateFlyout({ current = null, running = false, ready = fals
 /**
  * Shows the menu. `via` is what opened it ('hover' | 'click' | 'keyboard'); `focus` moves the
  * keyboard into it ('first' | 'last'). Calling it on an open menu only updates those two.
- * False when there is no mounted menu, or a dialog owns the page.
+ * False when there is no mounted menu, or the Create item is behind a dialog. A dialog that
+ * keeps the Create item live — the task workspace — does not stop it: the menu opens over it.
  */
 export function openCreateFlyout({ via = 'click', focus = null } = {}) {
   const el = host();
-  if (!el || !_trigger?.isConnected || hasOpenDialog()) return false;
+  if (!el || !_trigger?.isConnected || isBehindDialog(_trigger)) return false;
   cancelOpen();
   cancelClose();
   _via = via;
@@ -264,11 +271,20 @@ function onMenuMouseover(event) {
 // ── Dismissal ──
 
 // Escape is taken here, in the window's capture phase, ahead of every other listener: the menu
-// closes and nothing behind it does — not the Create modal, not a task terminal beside the rail.
-// Only while the keyboard is on the Create item or in the menu; an Escape typed anywhere else
-// belongs to whatever has focus, and a hover menu simply stays under the pointer.
+// closes and nothing behind it does — not the Create modal, not the task workspace beside the
+// rail. Only while the keyboard is on the Create item or in the menu; an Escape typed anywhere
+// else belongs to whatever has focus, and a hover menu simply stays under the pointer.
 function onWindowKeydownCapture(event) {
-  if (event.key !== 'Escape' || !isCreateFlyoutOpen() || !inside(document.activeElement)) return;
+  if (!isCreateFlyoutOpen()) return;
+  // (TPT9434) Over a dialog-focus layer (the task workspace) that layer's capture-phase Tab trap
+  // runs before the menu's own handler and would send focus to the layer's first control. Close
+  // first: focus is back on the Create item, and the layer's Tab cycle moves on from there.
+  if (event.key === 'Tab' && !event.altKey && !event.ctrlKey && !event.metaKey
+    && hasOpenDialog() && !!host()?.contains(document.activeElement)) {
+    closeCreateFlyout();
+    return;
+  }
+  if (event.key !== 'Escape' || !inside(document.activeElement)) return;
   event.preventDefault();
   event.stopPropagation();
   closeCreateFlyout();
@@ -281,9 +297,10 @@ function onDocumentPointerdown(event) {
 function onDocumentFocusin(event) {
   if (!isCreateFlyoutOpen() || inside(event.target)) return;
   // A hover menu follows the pointer, not the keyboard: a chat repaint that puts focus back in
-  // its composer must not take the menu from under the pointer. A dialog that opened is another
-  // matter — the menu is behind it now.
-  if (_via === 'hover' && !hasOpenDialog()) return;
+  // its composer must not take the menu from under the pointer — nor does the task workspace
+  // focusing one of its panes. A dialog that covers the Create item is another matter — the
+  // menu is behind it now.
+  if (_via === 'hover' && !isBehindDialog(_trigger)) return;
   closeCreateFlyout();
 }
 

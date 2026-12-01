@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import { Window } from 'happy-dom';
+import * as filePreview from './chat-file-preview.js';
 
 // The task chat window's widgets, driven for real: task-chat.js runs in a vm against a
 // happy-dom document with its collaborators stubbed (same approach as task-merge.test.js), the
@@ -73,6 +74,7 @@ function harness(t, { topLayer = () => true, draftStorage = new Map(), projectPa
     state: { objectiveProviders: [], objectiveModel: '' },
     showActionConfirm: async () => true,
     createPreviewDrawer: () => ({ destroy() {} }),
+    ...filePreview,
     activateDialogFocus: () => ({ close() {}, focusFirst() {}, isTop: topLayer }),
     // English reads as the bare key; any other locale is prefixed, so a relabel is visible.
     t: (key, params) => (locale === 'en' ? '' : `${locale}:`) + (params ? `${key}:${Object.values(params).join(',')}` : key),

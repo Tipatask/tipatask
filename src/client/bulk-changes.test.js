@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   hasBulkChanges, stagedBulkFields, stageBulkField, stageBulkAgent, stageBulkModel, stageBulkEffort, stageBulkDesignMode, resolveBulkAgentModel,
-  bulkPatchBody, bulkCowboyBlockedTaskIds, agentHasEffort, BULK_MODEL_FIELDS, BULK_EFFORT_AGENTS,
+  stageBulkMenuPick, bulkPatchBody, bulkCowboyBlockedTaskIds, agentHasEffort, BULK_MODEL_FIELDS, BULK_EFFORT_AGENTS,
   splitBulkEditable, bulkApplyWrites,
 } from './bulk-changes.js';
 import { CODEX_MODELS, CLAUDE_MODELS, EFFORT_LEVELS, normalizeAgentModels } from './constants.js';
@@ -243,6 +243,75 @@ test('bulkPatchBody saves the staged effort with the agent only', () => {
   assert.deepEqual(bulkPatchBody({ agent: 'human', effort: 'high' }), { agent_assignee: 'human' });
   assert.deepEqual(bulkPatchBody({ agent: 'codex', effort: 'extreme' }), { agent_assignee: 'codex' });
   assert.deepEqual(bulkPatchBody({ status: 'on_fire', effort: 'high' }), { status: 'on_fire' }, 'no effort without an agent');
+});
+
+// (TPT9456) The agent menu's flyouts list every model of the row's agent by name, with the
+// Effort levels below for Claude Code and Codex: one pick stages the agent with its model or its
+// level, and Apply saves all three.
+
+test('stageBulkModel trims the picked id and stages only a real one beside an agent with models', () => {
+  const codex = stageBulkAgent({}, 'codex');
+  assert.deepEqual(stageBulkModel(codex, ' gpt-6-luna '), { agent: 'codex', model: 'gpt-6-luna' });
+  for (const empty of ['', '   ', null, undefined, 7, {}]) {
+    assert.deepEqual(stageBulkModel({ ...codex, model: 'gpt-6-luna' }, empty), codex, `${String(empty)} removes the pick`);
+  }
+  assert.deepEqual(stageBulkModel(stageBulkEffort(codex, 'high'), 'gpt-6-luna'), { agent: 'codex', effort: 'high', model: 'gpt-6-luna' },
+    'a model pick leaves the staged effort alone');
+});
+
+test('stageBulkMenuPick: a row stages the agent alone, a Model row adds its model, an Effort level its level', () => {
+  assert.deepEqual(stageBulkMenuPick({}, 'claude'), { agent: 'claude', claudeDesignMode: false });
+  assert.deepEqual(stageBulkMenuPick({}, 'claude', { model: 'claude-opus-5' }), { agent: 'claude', claudeDesignMode: false, model: 'claude-opus-5' });
+  assert.deepEqual(stageBulkMenuPick({}, 'codex', { effort: 'max' }), { agent: 'codex', effort: 'max' });
+  assert.deepEqual(stageBulkMenuPick({}, 'codex', { effort: null }), { agent: 'codex', effort: null }, 'Agent default');
+  // Each Pi row is a Model row of the Pi flyout; Pi has no effort.
+  const rows = ['openrouter/qwen/qwen3-coder', 'openrouter/deepseek/deepseek-r1'];
+  for (const row of rows) assert.deepEqual(stageBulkMenuPick({}, 'pi', { model: row }), { agent: 'pi', model: row });
+  assert.deepEqual(stageBulkMenuPick({}, 'pi', { model: rows[1], effort: 'high' }), { agent: 'pi', model: rows[1] });
+  assert.deepEqual(stageBulkMenuPick({ status: 'on_fire' }, 'human', { model: 'gpt-6-luna', effort: 'high' }), { status: 'on_fire', agent: 'human' });
+  assert.deepEqual(stageBulkMenuPick({ agent: 'codex', model: 'gpt-6-luna', effort: 'low' }, ''), {}, '"Change agent…" drops all three');
+});
+
+test('picks in the staged agent\'s own flyout add up; another agent\'s flyout starts it afresh', () => {
+  let changes = stageBulkMenuPick({ status: 'on_fire' }, 'claude', { model: 'claude-sonnet-5' });
+  changes = stageBulkMenuPick(changes, 'claude', { effort: 'high' });
+  assert.deepEqual(changes, { status: 'on_fire', agent: 'claude', claudeDesignMode: false, model: 'claude-sonnet-5', effort: 'high' },
+    'an effort pick keeps the model pick');
+  changes = stageBulkMenuPick(stageBulkDesignMode(changes, true), 'claude', { model: 'claude-opus-5' });
+  assert.deepEqual(changes, { status: 'on_fire', agent: 'claude', claudeDesignMode: true, model: 'claude-opus-5', effort: 'high' },
+    'a model pick keeps the effort and Design mode');
+  assert.deepEqual(stageBulkMenuPick(changes, 'claude'), changes, 'the bare row keeps both');
+  assert.deepEqual(stageBulkMenuPick(changes, 'codex', { model: 'gpt-6-luna' }), { status: 'on_fire', agent: 'codex', model: 'gpt-6-luna' },
+    'another agent drops the Claude effort and Design mode');
+  assert.deepEqual(stageBulkMenuPick(changes, 'codex', { effort: 'low' }), { status: 'on_fire', agent: 'codex', effort: 'low' },
+    'and the Claude model');
+  assert.deepEqual(stageBulkMenuPick(changes, 'pi', { model: 'openrouter/qwen/qwen3-coder' }), { status: 'on_fire', agent: 'pi', model: 'openrouter/qwen/qwen3-coder' });
+});
+
+test('Apply writes one PATCH per task carrying the agent, its picked model and its effort', () => {
+  const claudeModels = normalizeAgentModels('claude', { models: [
+    { id: 'claude-opus-5', isLatest: true }, { id: 'claude-sonnet-5' }, { id: 'opusplan' },
+  ] });
+  const tasks = [{ id: 'A' }, { id: 'B', canEdit: true }, { id: 'C' }, { id: 'D', canEdit: false }];
+  const reassignable = new Set(['A', 'B', 'D']); // C is in progress: it keeps its agent
+  let changes = stageBulkMenuPick({ status: 'on_fire' }, 'claude', { model: 'claude-sonnet-5' });
+  changes = stageBulkMenuPick(changes, 'claude', { effort: 'high' });
+  const model = resolveBulkAgentModel('claude', { picked: changes.model, models: claudeModels, configuredDefault: 'opusplan' });
+  assert.equal(model, 'claude-sonnet-5', 'the picked model wins over the project default');
+  const full = { status: 'on_fire', agent_assignee: 'claude', claude_model: 'claude-sonnet-5', effort: 'high', claude_design_mode: false };
+  assert.deepEqual(bulkApplyWrites(changes, tasks, { reassignable, model }), {
+    writes: [{ id: 'A', body: full }, { id: 'B', body: full }, { id: 'C', body: { status: 'on_fire' } }],
+    skipped: ['D'],
+  });
+  // A Pi row and a Codex model ride in their agent's own field, next to the agent.
+  const piRows = ['openrouter/qwen/qwen3-coder', 'openrouter/deepseek/deepseek-r1'];
+  const pi = stageBulkMenuPick({}, 'pi', { model: piRows[1] });
+  assert.deepEqual(bulkApplyWrites(pi, [{ id: 'A' }], { model: resolveBulkAgentModel('pi', { picked: pi.model, models: piRows, configuredDefault: piRows[0] }) }),
+    { writes: [{ id: 'A', body: { agent_assignee: 'pi', pi_model: piRows[1] } }], skipped: [] });
+  const codex = stageBulkMenuPick(stageBulkMenuPick({}, 'codex', { effort: null }), 'codex', { model: 'gpt-6-luna' });
+  assert.deepEqual(bulkApplyWrites(codex, [{ id: 'A' }], { model: resolveBulkAgentModel('codex', { picked: codex.model, models: liveCodex }) }),
+    { writes: [{ id: 'A', body: { agent_assignee: 'codex', codex_model: 'gpt-6-luna', effort: null } }], skipped: [] },
+    'Agent default is written as a cleared effort beside the model');
 });
 
 test('bulkPatchBody carries every staged field in one body', () => {

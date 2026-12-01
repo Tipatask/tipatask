@@ -42,15 +42,20 @@ setGlobal('fetch', async url => ({
 }));
 
 // Layout stubs. A comment body is "tall" when its text runs past 600 characters; the description
-// when it runs past 300. A collapsed description shows 83px (its three-line clamp).
+// when it runs past 300. A collapsed description shows 83px (its three-line clamp). A body holding
+// a marker from edgeHeights has that height instead.
 const LONG_BODY_PX = 1200;
 const SHORT_BODY_PX = 60;
+let edgeHeights = new Map();
 const proto = window.HTMLElement.prototype;
 const savedLayout = ['clientWidth', 'clientHeight', 'scrollHeight'].map(key => [key, Object.getOwnPropertyDescriptor(proto, key)]);
 const laidOut = el => !el.closest('[hidden]') && el.style?.display !== 'none';
 const is = (el, cls) => !!el.classList?.contains(cls);
 const contentPx = (el) => {
-  if (is(el, 'comment-body')) return el.textContent.trim().length > 600 ? LONG_BODY_PX : SHORT_BODY_PX;
+  if (is(el, 'comment-body')) {
+    for (const [marker, px] of edgeHeights) if (el.textContent.includes(marker)) return px;
+    return el.textContent.trim().length > 600 ? LONG_BODY_PX : SHORT_BODY_PX;
+  }
   if (is(el, 'modal-desc-display')) return el.textContent.trim().length > 300 ? 900 : 40;
   return 0;
 };
@@ -180,6 +185,35 @@ test('long comment bodies are clamped with Show more; a short one shows whole wi
   }
   assert.equal(clamped(42), false, 'a short comment is not clamped');
   assert.equal(toggleOf(42).hidden, true, 'a short comment has no visible toggle');
+});
+
+test('a body measures long only when its text passes the limit: the card padding is not counted', async () => {
+  // (TPT9481) A body is a card whose padding lies outside its twelve lines (.comment-body--clamped
+  // is content-box), so _syncCommentClamps() measures its text: the scroll height less that padding.
+  const style = document.createElement('style');
+  style.textContent = '.comment-body { line-height: 20px; padding-top: 8px; padding-bottom: 8px; }';
+  document.head.appendChild(style);
+  const listBefore = api.tasks.comments.list;
+  // The limit is 14 lines of 20px (the 12 shown and 2 of slack); each stubbed height adds 16px of padding.
+  edgeHeights = new Map([['EDGE-AT', 14 * 20 + 16], ['EDGE-PAST', 14 * 20 + 1 + 16]]);
+  // (happy-dom's DOMPurify drops a comment's leading line, which no assertion reads.)
+  api.tasks.comments.list = async () => [
+    { id: 71, content: 'Opening line.\n\nEDGE-AT text', comment_type: 'comment', created_at: '2026-11-17T09:00:00.000Z', updated_at: null, user: BOB },
+    { id: 72, content: 'Opening line.\n\nEDGE-PAST text', comment_type: 'comment', created_at: '2026-11-17T09:01:00.000Z', updated_at: null, user: BOB },
+  ];
+  try {
+    await open();
+    showTab('comments');
+    assert.equal(getComputedStyle(bodyOf(71)).paddingTop, '8px', 'the padding rule applies');
+    assert.equal(clamped(71), false, 'text exactly at the limit is not long, padding or not');
+    assert.equal(toggleOf(71).hidden, true);
+    assert.equal(clamped(72), true, 'text one pixel past the limit is long');
+    assert.equal(toggleOf(72).hidden, false);
+  } finally {
+    api.tasks.comments.list = listBefore;
+    edgeHeights = new Map();
+    style.remove();
+  }
 });
 
 test('nothing is clamped while the Comments tab is hidden; showing it measures', async () => {
@@ -354,7 +388,12 @@ test('styles.css: the clamps, the toggles and comment tables', () => {
   assert.equal(cssLines, 12);
   assert.equal(jsLines, cssLines, 'task-edit-modal.js measures against the same line count');
   assert.match(clampRule, /overflow: hidden;/);
-  assert.match(clampRule, /\bmask-image: linear-gradient\(/);
+  // (TPT9481) The body is a card: its twelve lines are the content box's, and the cut text fades
+  // into the card under an overlay in the card's own colour; a mask would fade its edge too.
+  assert.match(clampRule, /box-sizing: content-box;/);
+  assert.match(clampRule, /position: relative;/);
+  assert.doesNotMatch(clampRule, /mask-image/);
+  assert.match(rule('.comment-body--clamped::after'), /linear-gradient\(to bottom, transparent, var\(--c-bg-card\)\)/);
   // One scroll region: a body no longer scrolls inside the Comments panel, which still does.
   assert.doesNotMatch(rule('.comment-body'), /max-height|overflow-y/);
   assert.match(styles, /\.modal-scroll-body > \.modal-tab-panel\[data-tab="comments"\],\s*\.modal-scroll-body > \.modal-tab-panel\[data-tab="notifications"\] \{\s*flex: 1 1 auto; min-height: 8rem; overflow-y: auto;/);

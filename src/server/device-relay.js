@@ -54,6 +54,22 @@ function remoteApprovalRequest(session) {
   return null;
 }
 
+// (TPT9448) What a session frame says about a live run beyond its state: whether it waits for a
+// person (the Task App rail's "(needs attention)": the latch index.js broadcastAttentionFor()
+// raises and broadcastAttentionCleared() lowers, never while the watchdog holds the run paused)
+// and the permission mode it runs in now (its policy, replaced only by a confirmed live switch;
+// `inherited` while the mode is the project's default). Changes reach the relay through the
+// 'details' event, and report() resends only when the frame differs.
+const PERMISSION_MODES = ['plan', 'auto', 'bypass'];
+function sessionDetails(session) {
+  const policy = session.permissionPolicy;
+  const mode = PERMISSION_MODES.includes(policy?.mode) ? policy.mode : null;
+  return {
+    needs_attention: session.alive === true && session._attentionBroadcasted === true && !session._pause,
+    permission_mode: mode ? { mode, inherited: policy.inherited === true } : null,
+  };
+}
+
 function runId(session) {
   return session._relayRunId ||= randomUUID();
 }
@@ -324,7 +340,7 @@ function connectDeviceRelay({ getProjects, getSessions, handleCommand, events = 
       if (!project) return;
       const frame = { type: 'session', local_id: runId(session), project_id: project.projectId,
         task_key: session.taskId, state, agent: session.taskAgent,
-        ...(state === 'exited' && Number.isSafeInteger(session.exitCode) ? { exit_code: session.exitCode } : {}) };
+        ...(state === 'exited' ? (Number.isSafeInteger(session.exitCode) ? { exit_code: session.exitCode } : {}) : sessionDetails(session)) };
       const stamp = JSON.stringify(frame);
       if (reported.get(frame.local_id) === stamp) return;
       if (state !== 'exited' && !started.has(frame.local_id) && started.size >= Math.min(64, limits.max_sessions)) return;
@@ -607,7 +623,7 @@ function connectDeviceRelay({ getProjects, getSessions, handleCommand, events = 
             const p = projectFor(session);
             if (!p) return;
             const reportFrame = { local_id: runId(session), project_id: p.projectId, task_key: session.taskId,
-              state: session.alive ? 'running' : 'starting', agent: session.taskAgent };
+              state: session.alive ? 'running' : 'starting', agent: session.taskAgent, ...sessionDetails(session) };
             reports.push(reportFrame);
             if (Buffer.byteLength(JSON.stringify(hello)) > limits.max_device_frame_bytes) { reports.pop(); break; }
             started.add(reportFrame.local_id);
@@ -670,6 +686,12 @@ function connectDeviceRelay({ getProjects, getSessions, handleCommand, events = 
         } else clearProjectStreams();
       },
       state(session, state) { if (ready) report(session, state); },
+      // A live run's attention or permission mode changed: resend its current state, once.
+      details(session) {
+        if (ready && (session.alive || session._starting || session._launching || session._queued) && !session._relayEnded) {
+          report(session, session.alive ? 'running' : 'starting');
+        }
+      },
       output(session, data) { if (ready && projectFor(session)) output(session, data); },
       local(session) { if (ready && projectFor(session)) { remoteControllers.delete(runId(session)); announceController(session); } },
       approval(session) { if (ready && projectFor(session)) approval(session); },
@@ -685,8 +707,9 @@ function connectDeviceRelay({ getProjects, getSessions, handleCommand, events = 
   const onOutput = (session, data) => { for (const connection of connections.values()) connection.output(session, data); };
   const onLocal = session => { for (const connection of connections.values()) connection.local(session); };
   const onApproval = session => { for (const connection of connections.values()) connection.approval(session); };
+  const onDetails = session => { for (const connection of connections.values()) connection.details(session); };
   events.on('state', onState); events.on('output', onOutput); events.on('local', onLocal);
-  events.on('approval', onApproval);
+  events.on('approval', onApproval); events.on('details', onDetails);
   events.on('config', sync);
   const stopAccountWatch = subscribeAccountChanges(sync);
   const poll = () => { sync(); if (!stopped) { pollTimer = setTimer(poll, pollMs); pollTimer.unref?.(); } };
@@ -697,7 +720,7 @@ function connectDeviceRelay({ getProjects, getSessions, handleCommand, events = 
       stopped = true; clearTimer(pollTimer);
       stopAccountWatch();
       events.off('state', onState); events.off('output', onOutput); events.off('local', onLocal);
-      events.off('approval', onApproval);
+      events.off('approval', onApproval); events.off('details', onDetails);
       events.off('config', sync);
       for (const connection of connections.values()) connection.close();
       connections.clear();
@@ -705,5 +728,5 @@ function connectDeviceRelay({ getProjects, getSessions, handleCommand, events = 
   };
 }
 
-module.exports = { connectDeviceRelay, terminalEvents, runId, captureSessionOwner, accountIdentity, utf8Tail, relayUrl, remoteApprovalRequest, isTerminalReport,
+module.exports = { connectDeviceRelay, terminalEvents, runId, captureSessionOwner, accountIdentity, utf8Tail, relayUrl, remoteApprovalRequest, isTerminalReport, sessionDetails,
   OBJECTIVE_TASK_KIND, TASK_KINDS };

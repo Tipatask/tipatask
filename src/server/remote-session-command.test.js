@@ -566,6 +566,56 @@ test('a run keeps its startedAt through every reattach; a restart is a new run w
   assert.equal(h.spawns.length, 2);
 });
 
+test('a long Unicode kickoff reaches the queued task launch intact', async t => {
+  const h = harness(t);
+  const viewer = new FakeViewer();
+  let admitted = false;
+  sessionQueue.setAdmission({ tryReserve: () => ({ allowed: admitted }), snapshot: () => null });
+  const prompt = 'Почати перевірку 🧪 & # / '.repeat(230);
+  assert.ok(encodeURIComponent(prompt).length > 16384);
+  const connected = handleConnection(viewer, viewerRequest(h.root, 'taskId=TPT1&startTerminal=1'),
+    h.sessions, () => h.backend);
+  assert.equal(h.sessions.size, 0);
+  viewer.emit('message', Buffer.from(JSON.stringify({ type: 'terminal-start', prompt })), false);
+  await connected;
+  assert.ok(viewer.sent.some(frame => frame.type === 'session-queued'));
+  assert.equal(h.spawns.length, 0);
+  // The running state fires after getSpawnSpec and PTY creation, without a live client.
+  const started = new Promise(resolve => {
+    const onState = (session, state) => {
+      if (state === 'running' && session.projectPath === h.root) {
+        terminalEvents.off('state', onState);
+        resolve();
+      }
+    };
+    terminalEvents.on('state', onState);
+    t.after(() => terminalEvents.off('state', onState));
+  });
+  viewer.close();
+  admitted = true;
+  sessionQueue.drain();
+  await started;
+  assert.deepEqual(h.spawns.map(spec => spec.prompt), [prompt]);
+  h.exit();
+});
+
+test('an interrupted or malformed kickoff never occupies a start slot', async t => {
+  const h = harness(t);
+  for (const outcome of ['close', 'malformed', 'timeout']) {
+    const viewer = new FakeViewer();
+    const connected = handleConnection(viewer, viewerRequest(h.root, 'taskId=TPT1&startTerminal=1'),
+      h.sessions, () => h.backend);
+    if (outcome === 'close') viewer.close();
+    if (outcome === 'malformed') viewer.emit('message', '{}');
+    if (outcome === 'timeout') t.mock.timers.tick(15000);
+    await connected;
+    if (outcome !== 'close') assert.equal(viewer.sent.at(-1)?.code, 'EKICKOFF');
+    assert.equal(h.sessions.size, 0);
+    assert.equal(sessionQueue.size(), 0);
+  }
+  assert.equal(h.spawns.length, 0);
+});
+
 test('a run started in Task App carries no origin and sends no remote-session-state frame', async t => {
   const h = harness(t);
   const frames = captureBroadcasts(t, h.root);

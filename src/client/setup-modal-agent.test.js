@@ -152,6 +152,39 @@ test('re-authenticate: no agent enabled blocks Next; Confirm saves only the re-c
   });
 });
 
+test('browser sign-in accepts only the opened popup on the configured API origin', async () => {
+  await withModal(undefined, async ({ modal }) => {
+    const apiOrigin = 'https://api.example.test';
+    const popup = { closed: false };
+    let login;
+    window.open = url => { login = new URL(url); return popup; };
+    modal.openReauth({
+      projectPath: '/tmp/p',
+      existingConfig: { API_BASE_URL: apiOrigin + '/base', API_PROJECT_ID: '7' },
+    });
+    $('#setup-signin-btn').click();
+    assert.equal(login.origin, apiOrigin);
+    assert.equal(login.searchParams.get('opener_origin'), window.location.origin);
+    assert.equal(login.searchParams.get('project_id'), '7');
+
+    function deliver(origin, source, token) {
+      window.dispatchEvent(new window.MessageEvent('message', {
+        origin, source, data: { type: 'tipatask-reauth-done', token },
+      }));
+    }
+    const authorizations = [];
+    globalThis.fetch = async (_url, options) => {
+      authorizations.push(options.headers.Authorization);
+      return { ok: true, json: async () => [] };
+    };
+    deliver('https://other.example.test', popup, 'wrong-origin');
+    deliver(apiOrigin, window, 'wrong-window');
+    deliver(apiOrigin, popup, 'accepted');
+    await Promise.resolve();
+    assert.deepEqual(authorizations, ['Bearer accepted']);
+  });
+});
+
 test('first setup discards a late profile response after the user changes project', async () => {
   let finishFirst;
   const firstRead = new Promise(resolve => { finishFirst = resolve; });

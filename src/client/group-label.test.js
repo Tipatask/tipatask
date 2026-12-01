@@ -365,6 +365,38 @@ test('loadGroupLabel keeps the shown sprint order while a save is unsettled, the
   }
 });
 
+test('a settings refresh or queued pick from a previous account cannot replace the new account’s order', async () => {
+  const originalSettings = api.project.settings;
+  const oldRead = deferred();
+  const firstSave = deferred();
+  const requests = [];
+  try {
+    await withProjectUpdate((fields, context) => {
+      requests.push({ fields, context });
+      return firstSave.promise;
+    }, async () => {
+      api.project.settings = async () => ({ settingsContext: 'alice', sprintSortOrder: 'asc' });
+      await loadGroupLabel();
+      api.project.settings = () => oldRead.promise;
+      const loading = loadGroupLabel();
+      const saving = saveSprintSortOrder('desc');
+      const queued = saveSprintSortOrder('asc');
+      await flush();
+      api.project.settings = async () => ({ settingsContext: 'bob', sprintSortOrder: 'desc' });
+      await loadGroupLabel();
+      oldRead.resolve({ settingsContext: 'alice', sprintSortOrder: 'asc' });
+      await loading;
+      firstSave.reject(new Error('context changed'));
+      assert.equal((await saving).stale, true);
+      assert.equal((await queued).stale, true);
+      assert.deepEqual(requests, [{ fields: { sprint_sort_order: 'desc' }, context: 'alice' }]);
+      assert.equal(getSprintSortOrder(), 'desc');
+    });
+  } finally {
+    api.project.settings = originalSettings;
+  }
+});
+
 // (TPT632) task_prefix — the settings route already ran it through resolveCodingPrefix();
 // the client still adopts only a derived-prefix shape and falls back to the legacy 'C'.
 test('default seed for taskPrefix is the legacy C', () => {

@@ -3,7 +3,7 @@ import state from './state.js';
 import { DRAFT_KEY_OBJECTIVE, ACTIVE_NEW_TAB_KEY, LAST_PROMPT_KEY, CHAT_STATE_KEY, OBJECTIVE_MODEL_KEY, modelLabel, ensureAgentModels } from './constants.js';
 import {
   saveDraft, loadDraft, clearDraft, getObjectiveDraftKey,
-  escapeAttr, stripAnsi, stripJsonFromDisplay,
+  escapeAttr, stripAnsi, stripJsonFromDisplay, renderMarkdown,
   parseObjectiveResult, buildObjectivePrompt, fetchWithRetry,
   showToast, projectHeader, isPristineObjectiveTab,
   isSubmitShortcut, isMacPlatform, submitShortcutLabel,
@@ -25,11 +25,14 @@ import { saveRecipe } from './recipe-sidebar.js';
 import { renderCardHtml, ensureExistingSnapshot, renderDiscussPreviewHtml, getLockedCardTarget } from './chat-task-preview.js';
 import { countPendingSubtaskCards, hasProposalCards } from './subtask-preview.js';
 import { attachImagePaste } from './task-board.js';
-import { DROPDOWN_CARET_SVG, embedMenuHtml, attachEmbedMenu, closeOpenEmbedMenu, renderAttachmentStrip } from './embed-menu.js';
+import { embedMenuHtml, attachEmbedMenu, closeOpenEmbedMenu, renderAttachmentStrip } from './embed-menu.js';
+import { importMenuHtml } from './import-menu.js'; // (TPT9484) the Import… button; template.html attaches its menu
 import { openTaskEditModal } from './task-edit-modal.js';
 import { showActionConfirm } from './action-confirm.js';
 import { api } from './api-client.js';
 import { countUnresolvedCards } from './chat-finalize.js';
+import { openChatFileLink, linkTranscriptImages } from './chat-file-preview.js';
+import { objectiveFileDrawer } from './objective-modal.js';
 import { ensureFileLinkHandler } from './file-attach.js';
 import { userMessageHtml } from './task-chat-model.js';
 import { requestPermission, notify, clearDebounce, objectiveTag, isNotifyEnabled } from './notifications.js';
@@ -948,9 +951,18 @@ function renderTabBarOnly() {
 // checkAllCardsHandled()) closed its chat via cleanupChat(). Same rule as closeTab()'s
 // `if (wasActive) renderActiveTab(); else renderTabBarOnly();`: a chat that finished in a
 // BACKGROUND tab while another objective tab is on screen must not reload() — that rewrites
-// #app.innerHTML and steals focus/caret from the composer the user is typing in. Only the tab
+// the Objective view and steals focus/caret from the composer the user is typing in. Only the tab
 // strip is patched; the board cache is marked stale (template.html) for the next board visit.
-export function repaintAfterSavedChatClosed({ wasVisible } = {}) {
+// (TPT9454) A finished chat closes only its own tab. `boardIfLast` is the save path asking for
+// the board once its chat is gone; it applies only when that chat was the visible one and no
+// objective tab is left, and the board render then takes the Create modal down (template.html
+// dropCreateModalForBoardRender()). While any other tab is open — a chat, or an empty one from
+// + — the modal stays up and the reload shows the tab cleanupChat() put on screen.
+export function repaintAfterSavedChatClosed({ wasVisible, boardIfLast = false } = {}) {
+  if (wasVisible && boardIfLast && state.tabsState.length === 0) {
+    state.activeTab = 'board';
+    state.pendingScrollTop = true; // the saved tasks are on the board: open it at its top
+  }
   if (wasVisible || state.activeTab !== 'objective') { reload(); return; }
   renderTabBarOnly();
   document.dispatchEvent(new Event('tiptask:board-cache-stale'));
@@ -1732,7 +1744,7 @@ export function updateStreamingBubble() {
   const lastBubble = bubbles[bubbles.length - 1]; // last in DOM = newest (chronological order)
   if (!lastBubble) return;
 
-  const textEl = lastBubble.querySelector('.chat-stream-text');
+  const textEl = lastBubble.querySelector('.chat-stream-text.task-chat-md');
   if (textEl) {
     let stripped = stripJsonFromDisplay(lastMsg.content);
     // If cards exist and JSON fragments remain, suppress
@@ -1742,7 +1754,8 @@ export function updateStreamingBubble() {
         stripped = '';
       }
     }
-    textEl.textContent = stripped;
+    textEl.innerHTML = renderMarkdown(stripped, { cache: false });
+    linkTranscriptImages(textEl);
   }
 
   // (TPT9086) Each streamed chunk keeps the newest text in view.
@@ -2010,8 +2023,8 @@ export function renderObjectiveContent(options = {}) {
           displayText = '';
         }
       }
-      if (displayText) {
-        body += `<div class="chat-stream-text">${escapeAttr(displayText)}</div>`;
+      if (displayText || msg.streaming) {
+        body += `<div class="chat-stream-text task-chat-md">${renderMarkdown(displayText, { cache: !msg.streaming })}</div>`;
       }
       const proposalNotice = objectiveProposalNotice(msg);
       if (proposalNotice) body += `<div class="chat-stream-text">${escapeAttr(proposalNotice)}</div>`;
@@ -2111,8 +2124,8 @@ export function renderObjectiveContent(options = {}) {
     ? `<div class="subtask-context-banner origin-context-banner">${escapeAttr(t('chat.originCaption'))} <strong>${escapeAttr(originTaskKey)}${originTab && originTab.title ? ' — ' + escapeAttr(originTab.title) : ''}</strong> <button class="btn-clear-origin-ctx" title="${escapeAttr(t('chat.originExit'))}">&#x2715;</button></div>`
     : '';
 
-  // (TPT179) Outside .chat-body/.chat-messages on purpose — never scrolls with the transcript and
-  // stays visible in the empty layout, where .chat-messages is display:none.
+  // (TPT179) Outside .chat-messages on purpose — never scrolls with the transcript and stays
+  // visible in the empty layout, where .chat-messages is display:none.
   const discussPreviewHtml = discussKey ? renderDiscussPreviewHtml(discussKey, ensureDiscussTask(discussKey)) : '';
 
   const tabBarHtml = state.tabsState.length > 0
@@ -2137,7 +2150,6 @@ export function renderObjectiveContent(options = {}) {
       ${originBannerHtml}
       ${discussPreviewHtml}
       <div class="objective-stage-slot" id="objective-stage-slot">${renderObjectiveStage()}</div>
-      <div class="chat-body">
       <div class="chat-messages" id="chat-messages" data-active-tab="${escapeAttr(state.chatState && state.chatState.taskId ? String(state.chatState.taskId) : '')}" ${transcriptStampAttrs(state.chatState)}>
         ${historyBannerHtml}
         ${messagesHtml}
@@ -2154,7 +2166,7 @@ export function renderObjectiveContent(options = {}) {
           ${buildModelSelectorHtml(inputDisabled)}
           <div class="chat-input-action-controls">
             ${buildEmbedMenuHtml(inputDisabled)}
-            <div class="import-menu-wrap"><button class="import-menu-trigger" type="button" aria-haspopup="true">${t('nav.import')}${DROPDOWN_CARET_SVG}</button></div>
+            ${importMenuHtml()}
             ${hasDraft ? `<button class="btn-clear-draft" id="clear-objective-draft">${escapeAttr(t('form.clearDraft'))}</button>` : ''}
             ${canRetry
               ? `<button class="btn-chat-retry" id="btn-chat-retry">
@@ -2175,7 +2187,6 @@ export function renderObjectiveContent(options = {}) {
             }
           </div>
         </div>
-      </div>
       </div>
     </div>`;
 }
@@ -2239,6 +2250,22 @@ export function ensureGlobalChatBindings() {
     // re-written or it loses its own save-bar state on the next restore.
     document.addEventListener('tiptask:chat-persist-purged', () => { saveChatDraft(); saveChatState(); });
   }
+}
+
+function bindObjectiveReplyFiles(messages) {
+  const viewer = objectiveFileDrawer(state.chatState && (state.chatState.taskId || state.activeTabId));
+  if (!viewer) return;
+  for (const reply of messages.querySelectorAll('.chat-msg--assistant')) linkTranscriptImages(reply);
+  // Capture before a proposal card can expand and before the document's attachment handler.
+  const openLink = (event) => {
+    if (event.type === 'auxclick' && event.button !== 1) return;
+    const link = event.target.closest?.('.chat-msg--assistant a[href]');
+    if (openChatFileLink(event, link, viewer) && link.closest('.card-expanded')) {
+      window.TipTask.taskCard.collapseCard();
+    }
+  };
+  messages.addEventListener('click', openLink, true);
+  messages.addEventListener('auxclick', openLink, true);
 }
 
 // ── Attach chat input handlers (called each render cycle while a New-section tab is active) ──
@@ -2682,6 +2709,7 @@ export function attachChatHandlers() {
   // Toggling is DOM-only (no reload()), so scroll position / streaming state are untouched.
   const chatMessagesEl = document.getElementById('chat-messages');
   if (chatMessagesEl) {
+    bindObjectiveReplyFiles(chatMessagesEl);
     chatMessagesEl.addEventListener('click', (e) => {
       const btn = e.target.closest('.chat-bubble-expand-btn');
       if (!btn || !state.chatState) return;

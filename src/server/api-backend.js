@@ -148,7 +148,7 @@ let _userIdGeneration = 0;
 let _statusesEntry = null; // { rows, at }
 
 // ── Project settings cache (C1215) — same invalidation discipline as _statusesEntry ──
-let _projectSettingsEntry = null; // { row, at, fallback }
+let _projectSettingsEntry = null; // { row, localPresets, at, fallback }
 let _effectiveSettingsEntry = null; // API { settings, source, is_creator }
 let _settingsGeneration = 0;
 let _settingsSaveQueue = Promise.resolve();
@@ -169,6 +169,16 @@ function _settingsRequestContext(includeWrites = true, credentials = getCredenti
       throw Object.assign(new Error('Project settings context changed; reload settings'), { contextChanged: true });
     }
   };
+}
+
+// The API owns the selection even when this checkout cannot refresh its files yet.
+function _applyProjectPresets(project, baseUrl) {
+  try {
+    require('./project-seeder').syncProjectPresets(_projectRoot, project, baseUrl);
+    return null;
+  } catch (err) {
+    return err.message;
+  }
 }
 
 function _rememberSettings(data) {
@@ -1703,7 +1713,10 @@ const backend = {
     const { readProjectLogo } = require('../project-profile.mjs');
     const logo = await readProjectLogo(credentials.baseUrl, credentials.token, credentials.projectId, project.identity);
     assertCurrent();
-    return { context: encodeURIComponent(projectContextIdentity(_projectRoot)), name: project.name, policy: project.policy, identity: project.identity, logo,
+    const { selectedPresetIds } = require('./project-seeder');
+    const projectPresets = selectedPresetIds(project.projectPresets ?? readProjectConfig(_projectRoot)?.projectPresets);
+    const presetRefreshError = project.projectPresets ? _applyProjectPresets(project, credentials.baseUrl) : null;
+    return { context: encodeURIComponent(projectContextIdentity(_projectRoot)), name: project.name, projectPresets, presetRefreshError, policy: project.policy, identity: project.identity, logo,
       editable: project.canManageIdentity, policyEditable: project.canManagePolicy === true };
   },
 
@@ -1779,6 +1792,9 @@ const backend = {
   // Compatibility row for metadata consumers (task_prefix, name, reindex timestamp,
   // capabilities) and runtime preference consumers. Preferences always use /settings.
   async getProjectSettings(opts = {}) {
+    // A sibling process (the desktop window or agent server) may have refreshed the checkout.
+    const localPresets = JSON.stringify(_projectRoot && readProjectConfig(_projectRoot)?.projectPresets);
+    if (_projectSettingsEntry && _projectSettingsEntry.localPresets !== localPresets) _projectSettingsEntry = null;
     let assertCurrent;
     try {
       assertCurrent = _settingsRequestContext();
@@ -1801,7 +1817,7 @@ const backend = {
         row.canManageIdentity = !!effective?.identity && data.capabilities?.includes('settings:manage') === true;
         row.canManagePolicy = !!effective?.policy && data.capabilities?.includes('policy:manage') === true;
       }
-      _projectSettingsEntry = { row, at: Date.now(), fallback: !row };
+      _projectSettingsEntry = { row, localPresets, at: Date.now(), fallback: !row };
       return row;
     } catch (err) {
       if (opts.strict) throw err;
@@ -1810,7 +1826,7 @@ const backend = {
       if (_projectSettingsEntry && !_projectSettingsEntry.fallback) return _projectSettingsEntry.row;
       const cached = readSettingsCache(readProjectConfig(_projectRoot));
       if (cached) return cached.settings;
-      _projectSettingsEntry = { row: null, at: Date.now(), fallback: true };
+      _projectSettingsEntry = { row: null, localPresets, at: Date.now(), fallback: true };
       return null;
     }
   },
@@ -1842,15 +1858,28 @@ const backend = {
       return Object.keys(fields).some(field => PROJECT_IDENTITY_FIELDS.includes(field))
         ? { ...data.settings, identity: data.identity } : data.settings;
     }
-    const assertCurrent = _settingsRequestContext();
-    try {
-      const data = await apiRequest('PATCH', '', fields);
-      assertCurrent();
-      _invalidateSettings();
-      return (data && data.project) || null;
-    } catch (err) {
-      throw unwrapStatusesApiError(err);
-    }
+    const credentials = getCredentials();
+    const assertIdentity = _settingsRequestContext(false, credentials);
+    return withProjectLock('project-metadata:' + _projectRoot, async () => {
+      assertIdentity();
+      try {
+        const data = await apiRequest('PATCH', '', fields, { allowForbidden: true });
+        assertIdentity();
+        _invalidateSettings();
+        const project = data?.project;
+        if (Object.hasOwn(fields, 'projectPresets')) {
+          const saved = project?.projectPresets;
+          if (String(project?.id) !== String(credentials.projectId) || !Array.isArray(saved)
+            || saved.length !== fields.projectPresets.length || !fields.projectPresets.every(id => saved.includes(id))) {
+            throw new Error('Project API did not confirm the selected presets');
+          }
+          project.presetRefreshError = _applyProjectPresets(project, credentials.baseUrl);
+        }
+        return project || null;
+      } catch (err) {
+        throw unwrapStatusesApiError(err);
+      }
+    });
   },
 
   // C1182 — Workflow tab CRUD (add/rename/recolor/delete/reorder statuses + move a

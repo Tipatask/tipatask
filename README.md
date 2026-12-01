@@ -8,10 +8,12 @@
 [![Test](https://github.com/Tipatask/tipatask/actions/workflows/test.yml/badge.svg)](https://github.com/Tipatask/tipatask/actions/workflows/test.yml)
 [![Latest release](https://img.shields.io/github/v/release/Tipatask/tipatask?include_prereleases)](https://github.com/Tipatask/tipatask/releases)
 
-TipΔTask is a desktop app for working with AI coding agents. Plan your tasks on a board,
-hand them to Claude, Codex or Pi, and watch the work happen in one place. It also keeps a
-small knowledge base about your project, so agents start each task with real context instead
-of rediscovering your codebase every time.
+TipΔTask is project management for teams and developers working with AI coding agents: it
+turns plans into tasks that Claude Code, Codex or Pi carry out, with one shared view of the
+development pipeline for everyone involved. This repository is the desktop app: plan tasks on
+a board, hand them to an agent, and watch the work happen in one place. It also keeps a small
+knowledge base about your project, so agents start each task with real context instead of
+rediscovering your codebase every time.
 
 <p align="center">
   <img src="docs/tipatask-demo-10s-cropped.gif" alt="Animated demonstration of the TipΔTask desktop app interface" width="960">
@@ -28,7 +30,7 @@ Grab the installer for your system from the
 |---|---|---|
 | macOS (Apple Silicon) | `TipATask-<version>-arm64.dmg` | Open it and drag TipATask to Applications. |
 | macOS (Intel) | `TipATask-<version>-x64.dmg` | Same as above, using the x64 file. |
-| Windows | `TipATask Setup <version>.exe` | Run the installer. |
+| Windows | `TipATask.Setup.<version>.exe` | Run the installer. |
 | Linux (x64, glibc 2.35+) | `TipATask-<version>.AppImage` | Make it executable and run it. |
 | Debian / Ubuntu | `tipatask-app_<version>_amd64.deb` | `sudo apt install ./<file>.deb` |
 | Arch / Artix | `tipatask-app-<version>.pacman` | `sudo pacman -U ./<file>.pacman` |

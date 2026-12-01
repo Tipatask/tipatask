@@ -19,6 +19,7 @@ const { attachBackendBroadcasts, detachBackendBroadcasts } = require('./backend-
 const { createBackendEvictor, BACKEND_EVICT_SWEEP_MS } = require('./backend-eviction');
 const { createHttpHandler, handleConnection, handleRemoteSessionCommand, endChatsForAccountChange, drainSessionQueue, sessionQueue, setDeviceIdentity } = require('./ws-handlers');
 const websocket = require('./websocket');
+const { terminalEvents } = require('./device-relay'); // (TPT9448) attention edges reach the relay
 const { preloadAgentDetection, listAllAgentModels } = require('./task-agent');
 const { fetchStatusRoles, isClosedName } = require('./status-roles');
 const { createTaskChangePoll } = require('./task-change-poll');
@@ -626,6 +627,7 @@ function broadcastAttentionFor(sessionKey, detail = null) {
   session._attentionBroadcasted = true;
   session._attentionLastBroadcast = { kind, promptText };
   websocket.broadcastToProject(session.projectPath, 'attention-needed', { taskId: session.tabId, kind, promptText, agent: agentId });
+  terminalEvents.emit('details', session);
 }
 
 function broadcastAttentionCleared(sessionKey) {
@@ -635,6 +637,7 @@ function broadcastAttentionCleared(sessionKey) {
   session._attentionBroadcasted = false;
   session._attentionLastBroadcast = null;
   websocket.broadcastToProject(session.projectPath, 'attention-cleared', { taskId: session.tabId });
+  terminalEvents.emit('details', session);
 }
 
 // C982: interactive Claude/Codex TUIs never exit on their own (C482), so the agent

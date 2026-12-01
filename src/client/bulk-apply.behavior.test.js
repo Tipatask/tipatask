@@ -47,15 +47,19 @@ test('bulk Cowboy labels and hints render in en, uk, zh and es', () => {
   assert.match(runDomRunner().stdout, /TPT9209_BULK_COWBOY_LOCALES_PASS/);
 });
 
-test('bulk Model select offers each agent\'s available models, resets on agent change and Apply saves the model', () => {
+test('bulk agent menu offers each agent\'s available models, resets the pick on agent change and Apply saves the model', () => {
   assert.match(runDomRunner().stdout, /TPT9212_BULK_MODEL_PASS/);
 });
 
-test('bulk Model label and hint render in en, uk, zh and es', () => {
+test('bulk agent menu Model caption renders in en, uk, zh and es', () => {
   assert.match(runDomRunner().stdout, /TPT9212_BULK_MODEL_LOCALES_PASS/);
 });
 
-test('bulk agent picker opens an Effort flyout beside Claude Code and Codex, by pointer and keyboard, and Apply saves agent plus effort', () => {
+test('bulk agent menu lists every configured model by name, both Pi rows with no bare Pi entry, and Apply saves agent, model and effort', () => {
+  assert.match(runDomRunner().stdout, /TPT9456_BULK_AGENT_MODELS_PASS/);
+});
+
+test('bulk agent menu keeps the Effort levels beside Claude Code and Codex, by pointer and keyboard, and Apply saves agent plus effort', () => {
   assert.match(runDomRunner().stdout, /TPT9323_BULK_AGENT_EFFORT_PASS/);
 });
 

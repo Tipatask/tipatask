@@ -314,14 +314,17 @@ try {
   assert.equal(permissionTrigger().disabled, true);
   assert.ok(modal().querySelector('.comment-input'));
   board.closeTaskEditModal(true);
+  // (TPT9457) The Agent picker carries the model and effort, and locks and unlocks with the status.
+  const agentPicker = () => modal().querySelector('.agent-picker[data-name="agentAssignee"]');
   await board.openTaskEditModal('LOCKED');
   assert.equal(modal().querySelector('.modal-title-input').readOnly, true);
-  assert.equal(modal().querySelector('.modal-agent-model-select')?.disabled, true);
+  assert.equal(agentPicker().classList.contains('agent-picker--disabled'), true);
+  assert.equal(modal().querySelector('.modal-agent-model-select'), null, 'the menu holds the model');
   const statusSelect = modal().querySelector('.modal-status-select');
   statusSelect.value = 'pending';
   statusSelect.dispatchEvent(new Event('change', { bubbles: true }));
   assert.equal(modal().querySelector('.modal-title-input').readOnly, false);
-  assert.equal(modal().querySelector('.modal-agent-model-select')?.disabled, false);
+  assert.equal(agentPicker().classList.contains('agent-picker--disabled'), false);
   board.closeTaskEditModal(true);
 
   // Preview and dependency paths retain their distinct controls after extraction.
@@ -695,7 +698,8 @@ try {
   state.sessionAgent = 'codex'; // A saved Pi choice takes precedence over a remembered agent.
   const kimi = 'openrouter/moonshotai/kimi-k3';
   state.objectiveProviders = [{ id: 'pi', configuredModels: ['image/model', kimi], toolLessModels: ['image/model'] }];
-  const piChoice = () => modal().querySelector(`.agent-picker-option[data-value="pi"][data-pi-model="${kimi}"]`);
+  // (TPT9457) Pi's rows are Model rows of its flyout in the Agent menu.
+  const piChoice = () => modal().querySelector(`.agent-picker-option[data-value="pi"] .agent-picker-model[data-model="${kimi}"]`);
   const updateBeforePi = api.tasks.update;
   let releasePiSave;
   api.tasks.update = async (id, patch) => {

@@ -181,6 +181,17 @@
             <button type="button" class="settings-row-btn" id="settings-agents-edit"></button>
           </div>
         </div>
+        <div class="settings-row" id="settings-presets-row" hidden>
+          <div class="settings-row-label">
+            <span id="settings-presets-label"></span>
+            <p class="settings-row-hint" id="settings-presets-hint"></p>
+          </div>
+          <div class="settings-row-control">
+            <div id="settings-presets-options" role="group" aria-labelledby="settings-presets-label" aria-describedby="settings-presets-hint"></div>
+            <button type="button" class="settings-row-btn settings-row-btn-primary" id="settings-presets-save"></button>
+          </div>
+          <p class="settings-notice" id="settings-presets-message" role="status" hidden></p>
+        </div>
       </section>
       <section class="settings-section">
         <h3 class="settings-section-title" id="settings-remote-control-title"></h3>
@@ -565,7 +576,7 @@ const {
   applySearchFilter, clearSearchQuery, showConfirmModal, showDeleteConfirmModal, showSplitModal, showReiterateModal,
   spawnSplitObjectiveTab,
   showActionConfirm, forgetLocalSession, syncActiveSessionsNav,
-  updateClaudeButtons, updateSearchInputWidth,
+  updateClaudeButtons, updateSearchInputWidth, fitTopNav,
   initBulkActionBar, updateBulkActionBar, clearBulkSelection, renderBreadcrumbs, expandBreadcrumbs,
   renderParentTaskPane, setParentPaneExpanded,
   openAgentAssignModal,
@@ -867,8 +878,8 @@ function setLeftNavCollapsed(collapsed) {
   taskBoard.toggleSidebar(collapsed);
 }
 
+// (TPT9435) The Create item's icon, in every state: its activity marks are drawn around it.
 const PLUS_NAV_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>';
-const TICK_NAV_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
 // (TPT9390) On the Create item: it opens a menu to the right.
 const CHEVRON_NAV_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 6 15 12 9 18"/></svg>';
 
@@ -930,7 +941,8 @@ function openCreateMode(mode) {
   // (C1258) The picked mode is already showing: a full render would rebuild identical markup
   // AND innerHTML-wipe an in-progress composer (lost caret, closed File/Import popovers,
   // collapsed textarea). syncLeftNavFromState() is required, not optional: the tickSeen write
-  // just above flips getObjectiveNavState().isReady, which drives the tick/plus icon swap.
+  // just above flips getObjectiveNavState().isReady, which drives the ready state of the Create
+  // item (its dot, its accessible name) and of its flyout's New Objective entry.
   // Keyboard focus goes back into the modal, and the board behind it is not scrolled.
   if (alreadyShown) {
     syncLeftNavFromState();
@@ -960,7 +972,7 @@ function syncLeftNavPanel(isTasksSection, isNewSection, isStreaming, isReady) {
           <span class="left-nav-label">${escapeAttr(t('nav.tasks'))}</span>
         </button>
         <button class="left-nav-btn left-nav-btn--primary" data-section="new" type="button">
-          <span class="left-nav-icon"></span>
+          <span class="left-nav-icon">${PLUS_NAV_SVG}</span>
           <span class="left-nav-label">${escapeAttr(t('nav.create'))}</span>
           <span class="left-nav-chevron" aria-hidden="true">${CHEVRON_NAV_SVG}</span>
         </button>
@@ -1066,18 +1078,20 @@ function syncLeftNavPanel(isTasksSection, isNewSection, isStreaming, isReady) {
   const humanHeading = panel.querySelector('#active-human-tasks-heading');
   if (humanHeading) humanHeading.textContent = t('nav.humanTasks');
   newBtn?.classList.toggle('active', isNewSection);
-  newBtn?.classList.toggle('loading', isStreaming);
-  newBtn?.classList.toggle('ready', isReady);
-  if (newBtn) newBtn.setAttribute('aria-busy', isStreaming ? 'true' : 'false');
-  const iconEl = newBtn?.querySelector('.left-nav-icon');
-  if (iconEl) iconEl.innerHTML = isReady ? TICK_NAV_SVG : PLUS_NAV_SVG;
-  // (TPT9389) Create is a modal, so an objective turn can run — and finish — with it closed.
-  // The item then says so: `running` adds a pulsing dot to the spinner ring, and the accessible
-  // name names the state instead of the bare "Create". (TPT9390) The name is always set: in the
-  // collapsed rail the visible label is hidden, and the item carries no tooltip to fall back on.
+  // (TPT9435) One activity mark on the Create item at a time, and its + icon never changes: the
+  // spinner arc (`loading`) while any objective turn streams, modal open or closed; the dot
+  // (`ready`) only once no turn streams and proposals wait unseen with the Create modal closed.
+  // A running turn therefore clears the dot, and styles.css never paints it on a `loading` or
+  // `running` item either. (TPT9389) Create is a modal, so a turn can run — and finish — with it
+  // closed: `running` then keeps the label at full text strength, and the accessible name names
+  // the state instead of the bare "Create". (TPT9390) The name is always set: in the collapsed
+  // rail the visible label is hidden, and the item carries no tooltip to fall back on.
   if (newBtn) {
     const inBackground = !isNewSection;
+    newBtn.classList.toggle('loading', isStreaming);
     newBtn.classList.toggle('running', isStreaming && inBackground);
+    newBtn.classList.toggle('ready', !isStreaming && isReady && inBackground);
+    newBtn.setAttribute('aria-busy', isStreaming ? 'true' : 'false');
     const stateLabel = !inBackground ? '' : isStreaming ? t('nav.createRunning') : isReady ? t('nav.createReady') : '';
     newBtn.setAttribute('aria-label', stateLabel || t('nav.create'));
   }
@@ -2376,7 +2390,11 @@ function renderObjectiveNavTabsHtml({ mobile = false } = {}) {
 // handler below is delegated once on #app.
 function repaintObjectiveNavTabs() {
   const desktop = document.getElementById('nav-objective-tabs');
-  if (desktop) desktop.innerHTML = renderObjectiveNavTabsHtml();
+  if (desktop) {
+    desktop.innerHTML = renderObjectiveNavTabsHtml();
+    // (TPT9424) A tab more or less changes how wide the top nav is.
+    fitTopNav(desktop.closest('.top-nav'));
+  }
   const mobile = document.getElementById('mobile-objective-tabs');
   if (mobile) mobile.innerHTML = renderObjectiveNavTabsHtml({ mobile: true });
 }
@@ -2386,84 +2404,11 @@ function repaintObjectiveNavTabs() {
 // carries them — so scoping to `root` is safe on every caller: root === app on the full render,
 // root === the freshly-swapped .chat-container on a partial repaint.
 function wireObjectivePaneExtras(root) {
-  // Import... sub-menu trigger. (C1241) Trigger renders in the composer's .chat-input-actions
-  // (chat-ui.js), not the Tasks-section .nav-tabs.
-  const importTrigger = root.querySelector('.import-menu-trigger');
-  if (importTrigger) {
-    importTrigger.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const wrap = importTrigger.closest('.import-menu-wrap');
-      const existing = wrap.querySelector('.import-submenu');
-      if (existing) { existing.remove(); return; }
-
-      const submenu = document.createElement('div');
-      submenu.className = 'import-submenu import-submenu--up';
-
-      // From Jira (stub — no integration yet)
-      const jiraItem = document.createElement('div');
-      jiraItem.className = 'import-submenu-item';
-      jiraItem.textContent = 'From Jira';
-      jiraItem.addEventListener('click', () => {
-        submenu.remove();
-        showToast('Jira integration coming soon');
-      });
-      submenu.appendChild(jiraItem);
-
-      // From Trello — static label, connection check deferred to click-time (no flicker)
-      const trelloItem = document.createElement('div');
-      trelloItem.className = 'import-submenu-item';
-      trelloItem.textContent = 'From Trello';
-      trelloItem.addEventListener('click', async () => {
-        submenu.remove();
-        try {
-          // C1551 — must read the body + detect trello_not_configured before deciding
-          // "not connected": the pre-existing code only ever branched on `data.connected`,
-          // so a 503 (config fault) fell into the same "connect" path as a genuine
-          // logged-out user, then repeated the same misdiagnosis one fetch later.
-          const statusRes = await fetch('/api/trello/status');
-          const data = await statusRes.json().catch(() => ({}));
-          const nc = window.TipTask?.taskBoard?.integrationNotConfigured?.(data);
-          if (nc) { showToast(t('integration.notConfiguredTitle', { service: 'Trello' }) + ' ' + nc.missing.join(', ')); return; }
-          if (data.connected && window.TipTask?.taskBoard?.openTrelloWizard) {
-            window.TipTask.taskBoard.openTrelloWizard(loadAndRender);
-          } else {
-            const initRes = await fetch('/api/trello/auth/initiate');
-            const d = await initRes.json().catch(() => ({}));
-            const nc2 = window.TipTask?.taskBoard?.integrationNotConfigured?.(d);
-            if (nc2) { showToast(t('integration.notConfiguredTitle', { service: 'Trello' }) + ' ' + nc2.missing.join(', ')); return; }
-            if (initRes.ok && d.url) window.open(d.url, '_blank');
-            else showToast(t('trello.errInitiate'));
-          }
-        } catch {
-          showToast(t('trello.errInitiate'));
-        }
-      });
-      submenu.appendChild(trelloItem);
-
-      // From Gmail — static label; wizard handles connect step internally
-      const gmailItem = document.createElement('div');
-      gmailItem.className = 'import-submenu-item';
-      gmailItem.textContent = 'From Gmail';
-      gmailItem.addEventListener('click', () => {
-        submenu.remove();
-        if (window.TipTask?.taskBoard?.openGmailWizard) {
-          window.TipTask.taskBoard.openGmailWizard(loadAndRender);
-        } else {
-          showToast('Gmail import wizard coming soon');
-        }
-      });
-      submenu.appendChild(gmailItem);
-      wrap.appendChild(submenu);
-
-      const closeSubmenu = (ev) => {
-        if (!wrap.contains(ev.target)) {
-          submenu.remove();
-          document.removeEventListener('click', closeSubmenu);
-        }
-      };
-      setTimeout(() => document.addEventListener('click', closeSubmenu), 0);
-    });
-  }
+  // (TPT9484) The Import… button and its menu — From Jira, From Trello, From Gmail — live in
+  // import-menu.js. (C1241) The button renders in the composer's .chat-input-actions (chat-ui.js
+  // importMenuHtml()), beside the File control, whose menu works the same from the keyboard.
+  const importWrap = root.querySelector('.import-menu-wrap');
+  if (importWrap) window.TipTask.importMenu.attachImportMenu(importWrap, { loadAndRender, taskBoard });
 
   const btnArchive = root.querySelector('#btn-archive');
   if (btnArchive) btnArchive.addEventListener('click', showRecipesModal);
@@ -2867,7 +2812,7 @@ async function _loadAndRenderImpl(options = {}, renderGeneration = _loadAndRende
   if (isNewSection) {
     // (TPT9389) The modal holds the Create view alone: no top nav, breadcrumbs or parent pane —
     // those belong to the board behind it.
-    app.innerHTML = tabContent;
+    objectiveModal.renderObjectiveModalBody(app, tabContent);
   } else {
   app.innerHTML = `
     <nav class="top-nav">
@@ -2882,7 +2827,8 @@ async function _loadAndRenderImpl(options = {}, renderGeneration = _loadAndRende
           const isBoardTab = v.tab === 'board';
           const objActive = isBoardTab && objectiveTabs.activeObjectiveTabKey({ activeTab: state.activeTab, subtaskStack: state.subtaskStack, objectiveTabs: state.objectiveTabs });
           const isActive = isBoardTab ? (state.activeTab === 'board' && !objActive) : (state.activeTab === v.tab);
-          const btn = `<button class="${isActive ? 'active' : ''}" data-tab="${v.tab}">${t(v.key)}</button>`;
+          // (TPT9424) The label span is what the "tabs" top-nav fit step shortens with an ellipsis.
+          const btn = `<button class="${isActive ? 'active' : ''}" data-tab="${v.tab}"><span class="nav-tab-label">${t(v.key)}</span></button>`;
           return isBoardTab ? [btn, `<span class="nav-objective-tabs" id="nav-objective-tabs">${renderObjectiveNavTabsHtml()}</span>`] : [btn];
         }).join('')}
       </div>` : ''}
@@ -4159,7 +4105,7 @@ async function _loadAndRenderImpl(options = {}, renderGeneration = _loadAndRende
   setupCardInteractions(app);
 
   // (TPT9407) Board header's Oldest first / Newest first switch (Board and List with sprints
-  // on): saves the project's sprint_sort_order and repaints from the cached snapshot.
+  // on): saves the user's sprint_sort_order for this project and repaints from the cached snapshot.
   bindSprintOrderSwitch(app, () => loadAndRender());
 
   // Update button labels for active sessions
@@ -4281,6 +4227,9 @@ function openTodoDrawer(task) {
   // (TPT9417) A task this user may not change (the API's can_edit false): the status select is
   // locked with the reason, like the board card's.
   const statusLock = isTaskReadOnly(task) ? ` disabled title="${escapeAttr(taskEditLockReason(task))}"` : '';
+  // (TPT9480) The description box carries .task-desc-md: the rendered Markdown reads as it does on
+  // the board card and in Task Edit. A task without a description gets no empty box.
+  const descHtml = renderMarkdown(task.description || '');
   drawer.innerHTML = `
     <button class="todo-drawer-close" aria-label="Close">&times;</button>
     <div class="drawer-id">${escapeAttr(task.id)}</div>
@@ -4291,7 +4240,7 @@ function openTodoDrawer(task) {
       <span class="drawer-sprint">${escapeAttr(groupTitle(task.priority ?? '?'))}</span>
     </div>
     ${tagsHtml ? `<div class="drawer-tags">${tagsHtml}</div>` : ''}
-    <div class="drawer-desc">${renderMarkdown(task.description || '')}</div>
+    ${descHtml ? `<div class="drawer-desc task-desc-md">${descHtml}</div>` : ''}
     ${depsHtml}`;
   drawer.classList.add('open');
   drawer.setAttribute('aria-hidden', 'false');

@@ -328,6 +328,45 @@ test('renderMarkdown skips existing link text and inline or fenced code', async 
   });
 });
 
+// (TPT9490) A reference that ends a sentence keeps its chip: the period closes the sentence, not
+// the path, so it stays text after the chip.
+test('renderMarkdown chips a file reference that ends a sentence and keeps the period as text', async () => {
+  await withRealMarked(() => {
+    const chip = (path) => `<span class="file-ref">@${path}</span>`;
+    assert.equal(renderMarkdown('see @src/client/utils.js.').trim(), `<p>see ${chip('src/client/utils.js')}.</p>`);
+    assert.equal(renderMarkdown('(see @src/notes/paren.js.)').trim(), `<p>(see ${chip('src/notes/paren.js')}.)</p>`);
+    assert.equal(renderMarkdown('He said "see @src/notes/quote.js."').trim(), `<p>He said "see ${chip('src/notes/quote.js')}."</p>`);
+    assert.equal(
+      renderMarkdown('Ends with @src/notes/line.js.\nEnds bare @src/notes/bare.js\nLast line').trim(),
+      `<p>Ends with ${chip('src/notes/line.js')}.<br>Ends bare ${chip('src/notes/bare.js')}<br>Last line</p>`,
+    );
+    assert.equal(
+      renderMarkdown('1. Edit **@src/notes/bold.js.**\n2. Then @ai/architecture/tt-notes.md.').trim(),
+      `<ol>\n<li>Edit <strong>${chip('src/notes/bold.js')}.</strong></li>\n<li>Then ${chip('ai/architecture/tt-notes.md')}.</li>\n</ol>`,
+    );
+  });
+});
+
+test('renderMarkdown keeps a path with several dots whole, also before a sentence period', async () => {
+  await withRealMarked(() => {
+    const html = renderMarkdown('Map @dist/notes.js.map here, then @dist/notes.tar.gz.');
+    assert.equal(html.trim(), '<p>Map <span class="file-ref">@dist/notes.js.map</span> here, then <span class="file-ref">@dist/notes.tar.gz</span>.</p>');
+    // A period followed by more of the name is no sentence end: the chip never stops there.
+    assert.doesNotMatch(renderMarkdown('Old copy @src/notes.js.bak-1 kept.'), /@src\/notes\.js<\/span>/);
+  });
+});
+
+test('renderMarkdown never chips an email, link text or code that ends a sentence', async () => {
+  await withRealMarked(() => {
+    const html = renderMarkdown('Mail alice@example.com. Read [@src/notes/link.js.](/task) and `@src/notes/code.js.`\n\n```\n@src/notes/fenced.js.\n```');
+    assert.doesNotMatch(html, /file-ref/);
+    assert.match(html, /<a href="mailto:alice@example\.com">alice@example\.com<\/a>\./);
+    assert.match(html, /<a href="\/task">@src\/notes\/link\.js\.<\/a>/);
+    assert.match(html, /<code>@src\/notes\/code\.js\.<\/code>/);
+    assert.match(html, /<pre><code>@src\/notes\/fenced\.js\.\n<\/code><\/pre>/);
+  });
+});
+
 test('truncateMarkdownAtParagraph keeps full raw blocks before the limit', () => {
   const text = `First paragraph.\n\n${'Second paragraph content. '.repeat(8)}\n\nThird paragraph.`;
   const preview = truncateMarkdownAtParagraph(text, 100);

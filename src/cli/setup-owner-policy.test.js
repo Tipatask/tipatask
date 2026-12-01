@@ -34,12 +34,12 @@ function startServer(answer) {
 }
 
 test('PUTs the rules to the project policy endpoint with the user token', async (t) => {
-  const policy = { owner_rules: { sprint_sort_order: 'desc' }, rules: { sprint_sort_order: { value: 'desc', source: 'owner' } } };
+  const policy = { owner_rules: { task_group_label: 'Jars' }, rules: { task_group_label: { value: 'Jars', source: 'owner' } } };
   const { server, seen, base } = await startServer(() => ({ status: 200, data: policy }));
   t.after(() => server.close());
-  const result = await saveProjectOwnerPolicy({ apiBaseUrl: base, token: 'user-token', projectId: '52', rules: { sprint_sort_order: 'desc' } });
+  const result = await saveProjectOwnerPolicy({ apiBaseUrl: base, token: 'user-token', projectId: '52', rules: { task_group_label: 'Jars' } });
   assert.deepEqual(result, policy);
-  assert.deepEqual(seen, [{ method: 'PUT', url: '/api/projects/52/policy', auth: 'Bearer user-token', body: { rules: { sprint_sort_order: 'desc' } } }]);
+  assert.deepEqual(seen, [{ method: 'PUT', url: '/api/projects/52/policy', auth: 'Bearer user-token', body: { rules: { task_group_label: 'Jars' } } }]);
 });
 
 test('a refused save names the API error and the field', async (t) => {

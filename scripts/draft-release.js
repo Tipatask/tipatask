@@ -31,6 +31,7 @@
  * is degraded.
  *
  * Usage:
+ *   node scripts/draft-release.js --rename-for-github installers
  *   node scripts/draft-release.js --tag v1.2.3 --notes notes.md --dir installers [--dry-run]
  * Environment: GITHUB_TOKEN (or GH_TOKEN) with contents:write, GITHUB_REPOSITORY (owner/name),
  * optional GITHUB_API_URL; --repo and --api-url override the last two. --dry-run only reads
@@ -274,7 +275,7 @@ function sha256File(filePath) {
 }
 
 // Every regular, non-hidden file of `dir` (what the glob `dir/*` gives), sorted by name.
-async function collectFiles(dir) {
+function releaseFileNames(dir) {
   let entries;
   try {
     entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -283,8 +284,28 @@ async function collectFiles(dir) {
   }
   const names = entries.filter((entry) => entry.isFile() && !entry.name.startsWith('.')).map((entry) => entry.name).sort();
   if (!names.length) throw new Error(`no files to publish in ${dir}`);
+  const seen = new Map();
+  return names.map((name) => {
+    const assetName = githubAssetName(name);
+    if (seen.has(assetName)) throw new Error(`${seen.get(assetName)} and ${name} would both be stored as ${assetName}`);
+    seen.set(assetName, name);
+    return { name, assetName };
+  });
+}
+
+function renameForGithub(dir) {
+  const renames = releaseFileNames(dir).filter(({ name, assetName }) => name !== assetName);
+  for (const { assetName } of renames) {
+    if (fs.lstatSync(path.join(dir, assetName), { throwIfNoEntry: false })) {
+      throw new Error(`cannot rename installer: ${assetName} already exists in ${dir}`);
+    }
+  }
+  for (const { name, assetName } of renames) fs.renameSync(path.join(dir, name), path.join(dir, assetName));
+}
+
+async function collectFiles(dir) {
   const files = [];
-  for (const name of names) {
+  for (const { name, assetName } of releaseFileNames(dir)) {
     const filePath = path.join(dir, name);
     const size = fs.statSync(filePath).size;
     if (size === 0) throw new Error(`${name} is empty: GitHub does not accept an empty release asset`);
@@ -292,25 +313,17 @@ async function collectFiles(dir) {
       name,
       path: filePath,
       size,
-      assetName: githubAssetName(name),
+      assetName,
       contentType: contentTypeFor(name),
       digest: `sha256:${await sha256File(filePath)}`,
     });
   }
-  const seen = new Map();
-  for (const file of files) {
-    if (seen.has(file.assetName)) {
-      throw new Error(`${seen.get(file.assetName)} and ${file.name} would both be stored as ${file.assetName}`);
-    }
-    seen.set(file.assetName, file.name);
-  }
   return files;
 }
 
-// An asset is the file's when it carries the file's name, GitHub's rewritten form of it, or the
-// file's name as its label (set at upload whenever GitHub rewrites the name).
+// Checksums refer to the download name. Older drafts can also carry a display label.
 function assetMatches(asset, file) {
-  return Boolean(asset) && (asset.name === file.name || asset.name === file.assetName || asset.label === file.name);
+  return Boolean(asset) && asset.name === file.assetName;
 }
 
 // Why a stored asset is not the file, or null when it is. GitHub reports the SHA-256 it computed
@@ -344,9 +357,7 @@ function assetUploadUrl(release, file) {
   } catch {
     throw new Error(`release ${release && release.id} has no usable upload_url`);
   }
-  url.searchParams.set('name', file.name);
-  // Keep the real file name visible on the release page when GitHub stores another one.
-  if (file.assetName !== file.name) url.searchParams.set('label', file.name);
+  url.searchParams.set('name', file.assetName);
   return url.toString();
 }
 
@@ -617,6 +628,10 @@ async function draftRelease({ github, tag, body, files, dryRun = false, sleep = 
 }
 
 function parseArgs(argv) {
+  if (argv[0] === '--rename-for-github') {
+    if (argv.length !== 2 || !argv[1] || argv[1].startsWith('--')) throw new UsageError('--rename-for-github takes one directory');
+    return { renameDir: argv[1] };
+  }
   const options = { dryRun: false, help: false };
   const valued = { '--tag': 'tag', '--notes': 'notes', '--dir': 'dir', '--repo': 'repo', '--api-url': 'apiUrl' };
   for (let i = 0; i < argv.length; i += 1) {
@@ -636,6 +651,7 @@ function parseArgs(argv) {
 }
 
 const USAGE = 'Usage: node scripts/draft-release.js --tag <tag> --notes <file> --dir <directory> [--repo owner/name] [--api-url URL] [--dry-run]\n'
+  + '       node scripts/draft-release.js --rename-for-github <directory>\n'
   + 'Environment: GITHUB_TOKEN (or GH_TOKEN), GITHUB_REPOSITORY, GITHUB_API_URL.';
 
 function summaryMarkdown(result, repo) {
@@ -673,6 +689,10 @@ async function main(argv, env, write = (line) => console.log(line)) {
       write(USAGE);
       return 0;
     }
+    if (options.renameDir) {
+      renameForGithub(options.renameDir);
+      return 0;
+    }
     for (const [flag, key] of [['--tag', 'tag'], ['--notes', 'notes'], ['--dir', 'dir']]) {
       if (!options[key]) throw new UsageError(`${flag} is required`);
     }
@@ -680,14 +700,6 @@ async function main(argv, env, write = (line) => console.log(line)) {
     if (!/^[^/\s]+\/[^/\s]+$/.test(options.repo || '')) throw new UsageError('set GITHUB_REPOSITORY or pass --repo owner/name');
     options.token = env.GITHUB_TOKEN || env.GH_TOKEN;
     if (!options.token) throw new UsageError('set GITHUB_TOKEN (or GH_TOKEN) to a token with contents:write on the repository');
-  } catch (error) {
-    if (!(error instanceof UsageError)) throw error;
-    write(`draft-release: ${error.message}`);
-    write(USAGE);
-    return 2;
-  }
-
-  try {
     if (Number(process.versions.node.split('.')[0]) < 18) throw new Error(`Node 18 or newer is required, this is ${process.version}`);
     let body;
     try {
@@ -714,6 +726,11 @@ async function main(argv, env, write = (line) => console.log(line)) {
     if (env.GITHUB_STEP_SUMMARY) fs.appendFileSync(env.GITHUB_STEP_SUMMARY, summaryMarkdown(result, options.repo));
     return 0;
   } catch (error) {
+    if (error instanceof UsageError) {
+      write(`draft-release: ${error.message}`);
+      write(USAGE);
+      return 2;
+    }
     const transient = Boolean(error && error.transient) || isRetryable(error);
     report.error('Draft release failed', `${describe(error)}${transient ? ' — Re-run this job: it continues with the same draft release and uploads only what is missing.' : ''}`);
     return 1;

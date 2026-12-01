@@ -58,6 +58,11 @@ async function fixture(t) {
       if (hold) { state.hold = null; hold.started(); await hold.wait; }
       return json(200, data);
     }
+    if (req.method === 'PATCH') {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      state.global[projectId].projectPresets = JSON.parse(body).projectPresets;
+    }
     json(200, { project: { id: Number(projectId), name: 'Project', task_prefix: 'TST', ...state.global[projectId] } });
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -265,6 +270,53 @@ test('browser and Electron editors use the same preferences and preserve window 
   await handlers.get('api:project.update')(event(2), { fields: { language: 'de', color_scheme: 'slate' } });
   assert.equal((await handlers.get('api:project.settings')(event(2))).language, 'de');
   assert.equal((await web('GET', '/api/project/settings')).language, 'fr');
+  const agentBackend = createApiBackend(null, f.root);
+  t.after(() => agentBackend.dispose());
+  const harness = () => require('./project-seeder').readProjectHarness(agentBackend, f.root);
+  assert.equal((await harness()).harness.softwareOnly, true);
+  await web('PATCH', '/api/project', { projectPresets: ['science', 'software'] });
+  assert.deepEqual((await harness()).harness.entries.map(entry => entry.id), ['software', 'science']);
+  assert.deepEqual(readProjectConfig(f.root).projectPresets, ['software', 'science']);
+  assert.ok(fs.existsSync(path.join(f.root, '.tipatask/guides/science.md')));
+  assert.deepEqual((await web('GET', '/api/project/profile')).projectPresets, ['software', 'science']);
+  await handlers.get('api:project.update')(event(2), { fields: { projectPresets: ['home'] } });
+  assert.deepEqual(readProjectConfig(otherRoot).projectPresets, ['home']);
+  assert.deepEqual(readProjectConfig(f.root).projectPresets, ['software', 'science']);
+  f.state.global['10'].projectPresets = ['sales'];
+  const reopened = createApiBackend(null, f.root);
+  t.after(() => reopened.dispose());
+  await initializeProjectSettings({ projectRoot: f.root, backend: reopened });
+  assert.deepEqual((await reopened.getDesktopProjectProfile()).projectPresets, ['sales']);
+  assert.ok(fs.existsSync(path.join(f.root, '.tipatask/guides/sales.md')));
+  assert.ok(!fs.existsSync(path.join(f.root, '.tipatask/guides/science.md')));
+  // Two members share project 10. Restart the desktop backend after the first pick
+  // and switch accounts on that same checkout; only /settings may receive the writes.
+  const settings = () => handlers.get('api:project.settings')(event(1));
+  const pick = (order, context) => handlers.get('api:project.update')(event(1), {
+    fields: { sprint_sort_order: order }, expectedContext: context,
+  });
+  const member = await settings();
+  assert.ok(member.settingsContext);
+  const start = f.state.calls.length;
+  await pick('desc', member.settingsContext);
+  const restarted = createApiBackend(null, f.root);
+  t.after(() => restarted.dispose());
+  states.get(1).backend = restarted;
+  assert.equal((await settings()).sprintSortOrder, 'desc');
+  f.signIn(3);
+  const otherMember = await settings();
+  assert.notEqual(otherMember.settingsContext, member.settingsContext);
+  assert.equal(otherMember.sprintSortOrder, 'asc');
+  await assert.rejects(pick('desc', member.settingsContext), /context changed/);
+  await web('PATCH', '/api/project', { sprint_sort_order: 'asc' });
+  f.signIn(2);
+  assert.equal((await web('GET', '/api/project/settings')).sprintSortOrder, 'desc');
+  assert.equal(f.state.global['10'].sprint_sort_order, 'asc');
+  assert.deepEqual(f.state.calls.slice(start).filter(call => call.method === 'PATCH'), [
+    { method: 'PATCH', path: '/api/projects/10/settings', userId: 2 },
+    { method: 'PATCH', path: '/api/projects/10/settings', userId: 3 },
+  ]);
+  states.get(1).backend = f.backend;
   const profile = await web('GET', '/api/project/profile');
   assert.deepEqual(profile, JSON.parse(JSON.stringify(await handlers.get('api:project.profile')(event(1)))));
   const wrongWindow = handlers.get('api:project.update')(event(2), {

@@ -170,7 +170,7 @@ test('a fresh start goes last at once and keeps its place through its server sta
 
     modal.openTerminal('TPT1', 'Started now', 'desc', 'in_progress');
     await until(() => sockets.length === 1);
-    assert.ok(new URL(sockets[0].url).searchParams.get('prompt'), 'a fresh start');
+    assert.ok(new URL(sockets[0].url).searchParams.get('startTerminal'), 'a fresh start');
     sockets[0].open();
     assert.deepEqual(rail(), ['TPT50', 'TPT60', 'TPT1'], 'the new row is last before any server frame');
     const local = state.sessionMeta.get('TPT1').localStartedAt;
@@ -198,7 +198,7 @@ test('a fresh start goes last at once and keeps its place through its server sta
     row('TPT1').click();
     await until(() => sockets.length === 2);
     const reattach = new URL(sockets[1].url).searchParams;
-    assert.equal(reattach.get('prompt'), null);
+    assert.equal(reattach.get('startTerminal'), null);
     assert.equal(reattach.get('startedAt'), String(startedAt));
     sockets[1].open();
     assert.deepEqual(rail(), ['TPT50', 'TPT60', 'TPT1']);
@@ -250,7 +250,7 @@ test('the local stand-in is never sent as the run identity on a reattach', async
     row('TPT1').click();
     await until(() => sockets.length === 2);
     const reattach = new URL(sockets[1].url).searchParams;
-    assert.equal(reattach.get('prompt'), null, 'a reattach');
+    assert.equal(reattach.get('startTerminal'), null, 'a reattach');
     assert.equal(reattach.get('startedAt'), null, 'only a server stamp identifies the run');
     sockets[1].open();
     assert.deepEqual(rail(), ['TPT50', 'TPT1']);

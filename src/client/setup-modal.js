@@ -613,22 +613,20 @@ function _renderSignIn(body, footer) {
         signinBtn.disabled = false;
       }
     } else {
-      // Browser mode (Task App opened in a plain browser, no Electron): Google
-      // OAuth popup, unchanged — mints a project-scoped token directly.
+      // Browser mode receives the Google sign-in result at this loopback origin.
       hint.textContent = t('setup.openingGoogleSignIn');
       try {
-        // (TPT161) Only scope the popup's token to _selectedProject when this session
-        // will actually skip the picker — otherwise a project chosen in an EARLIER
-        // sign-in attempt (before "Use different account") would silently scope a
-        // fresh browser-mode token to the wrong project.
-        const projectId = skipProject ? _selectedProject.id : null;
-        const qs = `popup=1${projectId ? `&project_id=${projectId}` : ''}`;
+        const apiOrigin = new URL(_apiBaseUrl).origin;
+        const qs = new URLSearchParams({ popup: '1', opener_origin: window.location.origin });
+        if (skipProject) qs.set('project_id', _selectedProject.id);
         const popupUrl = `${_apiBaseUrl}/api/auth/google/login?${qs}`;
         const popup = window.open(popupUrl, 'tipatask-reauth', 'width=520,height=640,left=100,top=100');
+        if (!popup) throw new Error(t('setup.signInFailed'));
 
         const token = await new Promise((resolve, reject) => {
           let interval;
           const msgHandler = (event) => {
+            if (event.origin !== apiOrigin || event.source !== popup) return;
             if (event.data?.type !== 'tipatask-reauth-done') return;
             clearInterval(interval);
             window.removeEventListener('message', msgHandler);
@@ -637,7 +635,7 @@ function _renderSignIn(body, footer) {
           };
           window.addEventListener('message', msgHandler);
           interval = setInterval(() => {
-            if (popup && popup.closed) {
+            if (popup.closed) {
               clearInterval(interval);
               window.removeEventListener('message', msgHandler);
               reject(new Error(t('setup.signInWindowClosed')));
@@ -646,7 +644,6 @@ function _renderSignIn(body, footer) {
         });
         if (gen !== _openId) return;
 
-        // In browser mode, _userToken holds the project-scoped token directly
         _userToken = token;
         _userInfo = {};
         spinner.style.display = 'none';

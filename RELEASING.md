@@ -47,8 +47,10 @@ workflow fails on purpose when `vX.Y.Z` and `package.json` disagree.
    draft on GitHub: a re-run of the `Draft release` job rewrites the draft body from the file.
 
 The installers in a release are `TipATask-<version>-arm64.dmg`, `TipATask-<version>-x64.dmg`,
-`TipATask Setup <version>.exe`, `TipATask-<version>.AppImage`, a `.deb` and a pacman
-package (`tipatask-app-<version>.pacman`).
+`TipATask.Setup.<version>.exe`, `TipATask-<version>.AppImage`, a `.deb` and a pacman
+package (`tipatask-app-<version>.pacman`). To verify a single download, put the installer
+and the same release's `SHA256SUMS` in one directory and run
+`sha256sum -c --ignore-missing SHA256SUMS` there. Look for the downloaded filename followed by `OK`.
 
 ## Release notes
 
@@ -172,6 +174,7 @@ may write releases:
 ```bash
 gh run download <run-id> -R Tipatask/tipatask -D artifacts
 mkdir installers && mv artifacts/*/* installers/
+node scripts/draft-release.js --rename-for-github installers
 (cd installers && sha256sum -- * > SHA256SUMS)        # macOS: shasum -a 256 -- * > SHA256SUMS
 grep -v '^<!-- tipatask-release-notes ' docs/releases/vX.Y.Z.md > notes.md
 GITHUB_TOKEN="$(gh auth token)" GITHUB_REPOSITORY=Tipatask/tipatask \

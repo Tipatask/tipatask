@@ -138,7 +138,7 @@ test('renderCard sends the paragraph-truncated description to markdown while ret
   const html = cardEnv({ truncateMarkdownAtParagraph: () => 'First paragraph.\n\n… (truncated)' })
     .renderCard({ ...task, description: fullDescription });
 
-  assert.match(html, /class="card-desc"[^>]*data-raw="First paragraph\.\n\nSecond paragraph that crosses the preview limit\."/);
+  assert.match(html, /class="card-desc task-desc-md"[^>]*data-raw="First paragraph\.\n\nSecond paragraph that crosses the preview limit\."/);
   assert.match(html, />First paragraph\.\n\n… \(truncated\)<\/div>/);
   assert.doesNotMatch(html, />First paragraph\.\n\nSecond paragraph that crosses the preview limit\.<\/div>/);
 });
@@ -181,7 +181,7 @@ test('renderCard(proposal) is the board card plus caller slots and the legacy .p
   assert.match(html, /class="card card--preview preview-card new-task rejected"/);
   assert.match(html, /data-msg-idx="2" data-card-idx="0" data-task-id="new" data-accepted="false"/);
   assert.match(html, /class="card-title preview-title" data-field="title"/);
-  assert.match(html, /class="card-desc preview-desc" data-field="description"/);
+  assert.match(html, /class="card-desc task-desc-md preview-desc" data-field="description"/);
   // descTransform shapes only the rendered markdown; data-raw keeps the untouched description.
   assert.match(html, /data-raw="a ~b~ c">a \\~b\\~ c<\/div>/);
   assert.match(html, /<div class="card-preview-meta"><select class="step-selector"><\/select><\/div>/);
@@ -314,12 +314,14 @@ test('task edit modal: every read-only lock goes through _isModalReadOnly(); Sta
   assert.match(code, /modal\.readOnlyDiscuss/);
 });
 
-test('chat-ui.js wiring: preview sits outside .chat-body, hint/placeholder are discuss-aware, card opens the modal read-only', () => {
+test('chat-ui.js wiring: preview sits outside the transcript, hint/placeholder are discuss-aware, card opens the modal read-only', () => {
   const src = read('chat-ui.js');
   const shell = src.slice(src.indexOf('<div class="chat-container ${layoutClass}">'));
   const previewAt = shell.indexOf('${discussPreviewHtml}');
   assert.ok(previewAt !== -1, 'preview slot missing from the chat shell');
-  assert.ok(previewAt < shell.indexOf('<div class="chat-body">'), 'preview must be a sibling ABOVE .chat-body (outside the .chat-messages scroller)');
+  const transcriptAt = shell.indexOf('<div class="chat-messages" id="chat-messages"');
+  assert.ok(transcriptAt !== -1, 'transcript missing from the chat shell');
+  assert.ok(previewAt < transcriptAt, 'preview must be a sibling ABOVE .chat-messages, the scroller, never inside it');
   assert.match(src, /!state\.chatState && !discussKey \? [`']<div class="chat-brief-hint"/);
   assert.match(src, /t\('chat\.discussPlaceholder', \{ key: discussKey \}\)/);
   assert.match(src, /openTaskEditModal\(card\.dataset\.discussTask, \{ readOnly: true \}\)/);

@@ -809,6 +809,11 @@ test('fileRefFromHref recognizes project files, attachments and pinned revisions
   assert.deepEqual(m.fileRefFromHref(PDF + '#L8'), { href: '/api/files/2/7', line: 8 });
   assert.deepEqual(m.fileRefFromHref('/api/images/2/41'), { href: '/api/images/2/41', line: null });
   const artifact = '/api/projects/2/files/artifacts/12/revisions/3/content';
+  assert.deepEqual(m.fileRefFromHref('reports/brief.pdf'), { path: 'reports/brief.pdf', line: null });
+  assert.deepEqual(m.fileRefFromHref('/api/projects/2/files/7'), { href: '/api/files/2/7', line: null });
+  assert.deepEqual(m.fileRefFromHref('/api/files/2/7'), { href: '/api/files/2/7', line: null });
+  assert.deepEqual(m.fileRefFromHref('https://web.tipatask.com/api/projects/2/images/41'), { href: '/api/images/2/41', line: null });
+  assert.deepEqual(m.fileRefFromHref('https://web.tipatask.com' + artifact), { href: artifact, line: null });
   assert.deepEqual(m.fileRefFromHref(artifact), { href: artifact, line: null });
   for (const ordinary of ['https://example.com/docs.md#L2', '//example.com/file.pdf', 'mailto:a@b.com',
     '#task-1', '?page=2', '/tasks', '../outside', 'x/%2E%2E/y', 'C:/data.txt', 'a%00', '%zz', 'file:///a']) {

@@ -6,10 +6,10 @@
 //   priority          raw sprint-combo value: a sprint number string, 'null' (Backlog), '__new__'
 //   status            status name
 //   agent             'human' | 'claude' | 'codex' | 'pi'
-//   model             (TPT9212) the Model select's explicit pick for the staged agent: a Claude or
-//                     Codex model id, or a Pi row id. Absent = the agent's resolved default
-//                     (resolveBulkAgentModel()). Never beside Human; dropped when another agent
-//                     is staged
+//   model             (TPT9212) the explicit model pick for the staged agent — (TPT9456) a model
+//                     row in the agent menu's flyout: a Claude or Codex model id, or a Pi row id.
+//                     Absent = the agent's resolved default (resolveBulkAgentModel()). Never
+//                     beside Human; dropped when another agent is staged
 //   effort            (TPT9323) the agent picker's Effort flyout pick for the staged agent: an
 //                     EFFORT_LEVELS entry ('low' | 'medium' | 'high' | 'max'), or null for Agent
 //                     default, which clears each task's saved level (tasks.effort, the field the
@@ -54,10 +54,11 @@ function isEffortValue(effort) {
 }
 
 // (TPT9212) The model Apply saves with a staged agent, or null when the agent has none to offer
-// (Human, or Pi before its rows are known). `models` is the agent's available list —
+// (Human, or Pi before its rows are known). (TPT9456) It is also the model the agent menu checks
+// in the staged agent's flyout and names in its trigger. `models` is the agent's available list —
 // `{ value, isLatest? }` entries or plain ids — and only one of its ids is ever returned, in
 // this order:
-//   1. `picked`, the Model select's explicit choice;
+//   1. `picked`, the explicit model pick (a flyout model row);
 //   2. `configuredDefault`, the project's own default for the agent (CLAUDE_MODEL, CODEX_MODEL,
 //      or for Pi the row a start without a model runs), skipped when the agent no longer
 //      offers it, so a stale setting is never written;
@@ -152,17 +153,32 @@ export function stageBulkEffort(changes, effort) {
   return next;
 }
 
-// (TPT9212) The Model select's explicit pick for the staged agent. An empty value removes the
-// pick, which puts the agent back on its resolved default. Nothing to pick without a staged
-// agent that has models.
+// (TPT9212) The explicit model pick for the staged agent — (TPT9456) a model row in the agent
+// menu's flyout; stage the agent first (stageBulkAgent(), or stageBulkMenuPick() for both at
+// once). The id is trimmed; an empty value removes the pick, which puts the agent back on its
+// resolved default. Nothing to pick without a staged agent that has models. A staged effort is
+// left alone: model and effort are separate choices of the same agent.
 export function stageBulkModel(changes, model) {
   const next = { ...changes };
   if (!agentHasModels(next.agent)) {
     delete next.model;
     return next;
   }
-  if (model === undefined || model === null || model === '') delete next.model;
-  else next.model = model;
+  const id = typeof model === 'string' ? model.trim() : '';
+  if (id) next.model = id;
+  else delete next.model;
+  return next;
+}
+
+// (TPT9456) One pick in the bulk agent menu: a row picks `agent` alone; a flyout model row adds
+// `model`, a flyout effort level adds `effort` (a level, or null for Agent default). The agent is
+// staged first (stageBulkAgent()), so a pick in the staged agent's own flyout keeps its other
+// choice — a model pick keeps the staged effort, an effort pick keeps the model pick — while a
+// pick in another agent's flyout starts that agent afresh, dropping both.
+export function stageBulkMenuPick(changes, agent, { model, effort } = {}) {
+  let next = stageBulkAgent(changes, agent);
+  if (model !== undefined) next = stageBulkModel(next, model);
+  if (effort !== undefined) next = stageBulkEffort(next, effort);
   return next;
 }
 

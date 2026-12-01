@@ -177,7 +177,11 @@ export function shortModelName(model) {
 // Configure each parser object once so a late-loaded parser (or a test parser) gets the
 // same renderers as the first one.
 const _configuredMarkdownParsers = new WeakSet();
-const FILE_REF_RE = /(^|[^\w.@/-])@([\w./-]+\.\w+)(?![\w./@-])/g;
+// An `@path.ext` file reference in ordinary text. It starts after a boundary, so an email address
+// is not one, and ends where the path ends. (TPT9490) A period that closes the sentence is not part
+// of the path: `see @a.js.` and `(see @a.js.)` chip `a.js` and keep the period as text. A period
+// followed by another path character continues the path, so `@a.js.map` is one reference.
+const FILE_REF_RE = /(^|[^\w.@/-])@([\w./-]+\.\w+)(?!\.?[\w/@-])/g;
 // marked's own URL cleaning, for the images its replaced image renderer still draws itself.
 function cleanMarkdownUrl(href) {
   try {

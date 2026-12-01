@@ -11,7 +11,9 @@ import { Window } from 'happy-dom';
 //   2. template.html's closeCreateModal() / boardUnderlayCurrent(), run from source in a vm:
 //      closing never renders the board unless it changed while the modal was open;
 //   3. the wiring that cannot run under node (template.html's render root, chat-ui.js's repaint
-//      path, task-card.js's backdrop host, styles.css's fixed size), as source scans.
+//      path, task-card.js's backdrop host, styles.css's fixed size), as source scans;
+//   4. (TPT9454) a save in one objective tab, through the real save paths, chat teardown and
+//      reload routing into the shell: it closes only its own tab, and the modal only with the last.
 
 const window = new Window({ url: 'http://127.0.0.1:4455/todo.html' });
 for (const [key, value] of Object.entries({
@@ -97,6 +99,26 @@ test('opening builds one body-level dialog and returns where to render; closing 
   assert.equal(modal.objectiveModalBody().children.length, 0, 'no Create DOM is left behind while closed');
   assert.equal(document.documentElement.classList.contains('objective-modal-open'), false);
   assert.equal(modal.closeObjectiveModal(), false, 'already closed');
+});
+
+// (TPT9452) The shell is the overlay, one panel, the close button and the body, and a Create view
+// goes straight into that body: nothing is built between them, and nothing the stylesheet has no
+// rule for. The panel's edge is the dialog's one frame; the views draw their own inside it.
+test('the shell is one panel holding the close button and the body, in both modes, every class styled', () => {
+  reset();
+  for (const mode of ['objective', 'new_task']) {
+    const { body } = modal.openObjectiveModal({ mode });
+    assert.deepEqual([...overlay().children].map(el => el.className), ['objective-modal-panel'], mode);
+    assert.deepEqual([...panel().children].map(el => el.className), ['objective-modal-close', 'objective-modal-body'], mode);
+    assert.equal(is(body.parentElement, panel()), true, `${mode}: the view renders into the panel's own body`);
+    assert.equal(body.children.length, 0, `${mode}: nothing stands between the body and the caller's view`);
+    const classes = new Set([overlay(), ...overlay().querySelectorAll('*')].flatMap(el => [...el.classList]));
+    assert.deepEqual([...classes].sort(), ['objective-modal', 'objective-modal-body', 'objective-modal-close', 'objective-modal-panel'], mode);
+    for (const cls of classes) {
+      assert.equal(new RegExp(`^ *\\.${cls} \\{`, 'm').test(css), true, `${mode}: .${cls} has a rule in styles.css`);
+    }
+    modal.closeObjectiveModal({ restoreFocus: false });
+  }
 });
 
 test('the dialog is labelled for its mode, in the project language', () => {
@@ -486,12 +508,12 @@ test('template.html: a Create render commits to the modal and leaves #app alone'
   const impl = extractFunctionBody(templateSrc, '_loadAndRenderImpl');
   const root = impl.indexOf('const createModal = isNewSection ? objectiveModal.openObjectiveModal({ mode: state.activeTab }) : null;');
   const app = impl.indexOf("const app = createModal ? createModal.body : document.getElementById('app');");
-  const createCommit = impl.indexOf('app.innerHTML = tabContent;');
+  const createCommit = impl.indexOf('objectiveModal.renderObjectiveModalBody(app, tabContent);');
   const boardCommit = impl.indexOf('app.innerHTML = `\n    <nav class="top-nav');
   assert.ok(root !== -1 && app > root, 'the render root is chosen once, after the last await');
   assert.ok(impl.lastIndexOf('_deferRenderForDrag(options)', root) !== -1, 'after the commit-time drag check');
   assert.ok(createCommit > app && boardCommit > createCommit, 'Create branch first, the board commit in its else');
-  assert.match(impl.slice(createCommit - 200, boardCommit + 20), /if \(isNewSection\) \{[\s\S]*app\.innerHTML = tabContent;\s*\} else \{\s*app\.innerHTML = `/);
+  assert.match(impl.slice(createCommit - 200, boardCommit + 20), /if \(isNewSection\) \{[\s\S]*objectiveModal\.renderObjectiveModalBody\(app, tabContent\);\s*\} else \{\s*app\.innerHTML = `/);
   // the board commit records what #app holds; nothing before the root choice names `app`
   assert.match(impl.slice(boardCommit), /_paintedBoard = \{ tab: state\.activeTab, key: cacheKey \};\s*state\.boardTab = state\.activeTab;/);
   assert.equal(/(?<![\w.#'"`-])app(?![\w-])\s*[.(]/.test(impl.slice(0, root).replace(/\/\/.*$/gm, '')), false, 'no use of app above its declaration');
@@ -571,7 +593,7 @@ function rule(selector) {
   return match[1];
 }
 
-test('styles.css: one fixed-size panel beside the left menu, in theme tokens only', () => {
+test('styles.css: Objective keeps its chat height and New Task fits its content beside the left menu', () => {
   const overlayRule = rule('.objective-modal');
   const panelRule = rule('.objective-modal-panel');
   assert.match(overlayRule, /position: fixed;/);
@@ -579,7 +601,7 @@ test('styles.css: one fixed-size panel beside the left menu, in theme tokens onl
   assert.match(css, /body\.left-nav-collapsed \.objective-modal \{ left: 56px; \}/);
   assert.match(overlayRule, /z-index: 1500;/, 'above the board, below the terminal overlay and the dialogs');
   assert.match(panelRule, /width: min\(1040px, 100%\);/);
-  assert.match(panelRule, /height: min\(880px, 100%\);/, 'sized by the window, never by its content');
+  assert.match(panelRule, /height: min\(880px, 100%\);/, 'Objective keeps its height across chat turns');
   assert.equal(/max-height|min-height|fit-content|auto;/.test(panelRule.replace(/\/\*[\s\S]*?\*\//g, '')), false);
   // an expanded proposal card is position:fixed inside: nothing here may become its containing block
   for (const [name, body] of [['overlay', overlayRule], ['panel', panelRule]]) {
@@ -595,6 +617,11 @@ test('styles.css: one fixed-size panel beside the left menu, in theme tokens onl
   assert.match(css, /html\.objective-modal-open \{\s*overflow-y: hidden;\s*\}/);
   assert.match(css, /html\.objective-modal-open--gutter \{\s*scrollbar-gutter: stable;\s*\}/);
   assert.match(rule('.objective-modal-body'), /overscroll-behavior: contain;/);
+  const taskPanel = rule('.objective-modal-panel[data-mode="new_task"]');
+  assert.match(taskPanel, /height: auto;/);
+  assert.match(taskPanel, /max-height: 100%;/);
+  assert.match(rule('.objective-modal-body'), /overflow-y: auto;/, 'oversized content remains reachable');
+  assert.match(rule('.objective-modal-panel[data-mode="new_task"] > .objective-modal-body'), /scrollbar-gutter: auto;/);
 });
 
 test('styles.css: narrow windows get the whole width; the Create views take their size from the modal', () => {
@@ -602,16 +629,335 @@ test('styles.css: narrow windows get the whole width; the Create views take thei
   assert.match(shell, /@media \(max-width: 768px\) \{\s*\.objective-modal \{\s*left: 56px;\s*padding: 8px;/);
   assert.match(shell, /@media \(max-width: 480px\) \{\s*\.objective-modal \{ padding: 0; \}\s*\.objective-modal-panel \{\s*border-radius: 0;/);
   assert.match(shell, /@media \(prefers-reduced-motion: reduce\) \{[\s\S]*animation: none;/);
-  // no viewport math left in the views: the chat fills the modal's body, the form scrolls in it
+  // The chat fills the modal body. The form and preview contribute their intrinsic height.
   assert.match(css, /\.objective-chat--empty,\s*\.objective-chat--active \{\s*height: 100%;\s*min-height: 0;\s*\}/);
   const form = rule('.objective-form');
-  assert.match(form, /min-height: 100%;/);
+  assert.doesNotMatch(form, /(?:min-)?height:\s*100%/);
   for (const [name, body] of [['.objective-form', form], ['.chat-container', rule('.chat-container')]]) {
     assert.equal(/100d?vh|max-width|--chat-tab-count/.test(body.replace(/\/\*[\s\S]*?\*\//g, '')), false, name);
   }
   assert.equal(css.includes('--chat-chrome-above'), false);
   assert.equal(css.includes('.top-nav--bare'), false, 'the page-era bare top nav is gone with the Create page');
   assert.equal(templateSrc.includes('top-nav--bare'), false);
-  // the left menu's running mark
-  assert.match(css, /\.left-nav-btn--primary\.running \.left-nav-icon::before \{[^}]*background: var\(--c-primary-border\);/);
+  // the left menu's Create item: the arc while a turn runs, the dot once proposals wait unseen
+  // (create-flyout.test.js pins that the two are never painted together)
+  assert.match(css, /\.left-nav-btn--primary\.loading \.left-nav-icon::after \{[^}]*border-top-color: var\(--c-primary-border\);/);
+  assert.match(css, /\.left-nav-btn--primary\.ready:not\(\.loading\):not\(\.running\) \.left-nav-icon::before \{[^}]*background: var\(--c-success\);/);
+});
+
+// (TPT9452) Two frames. Inside the dialog's edge the Objective view draws one outline of its own,
+// the composer's textarea. The transcript and the composer sit on the dialog's ground with no
+// panel, card or rule around or between them, and no control shows an outline at rest: each has
+// a transparent border (forced colours still draw it), a ground on hover and a 3:1 focus ring.
+// New Task keeps its card. Real Chrome proves the rendering; this pins the rules that make it.
+const plainCss = css.replace(/\/\*[\s\S]*?\*\//g, '');
+// Every innermost rule of the sheet as [selectors, body]; an @media wrapper is not a rule.
+const cssRules = [...plainCss.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+  .map(m => [m[1].split(',').map(part => part.trim().replace(/\s+/g, ' ')), m[2]]);
+const rulesFor = selector => cssRules.filter(([selectors]) => selectors.includes(selector));
+// A selector's own rule: the first that lists it (narrow-window overrides come later in the sheet).
+function baseRule(selector) {
+  const found = rulesFor(selector);
+  assert.ok(found.length > 0, `${selector} { … } not found in styles.css`);
+  return found[0][1];
+}
+// The rule that lists `selector` and declares `property`.
+function ruleWith(selector, property) {
+  const found = rulesFor(selector).filter(([, body]) => new RegExp(`(?:^|[\\s;])${property}\\s*:`).test(body));
+  assert.equal(found.length, 1, `${selector} { ${property} }: expected one rule, found ${found.length}`);
+  return { selectors: found[0][0], body: found[0][1] };
+}
+const FRAME_PAINT = /(?:^|[\s;])(?:border(?:-(?:top|right|bottom|left))?(?:-(?:color|style|width))?|border-radius|background(?:-color)?|box-shadow|outline)\s*:/;
+
+test('styles.css: the Objective view has two frames, the dialog\'s edge and the composer\'s textarea', () => {
+  // The two frames.
+  assert.match(baseRule('.objective-modal-panel'), /border: 1px solid var\(--objective-modal-edge\);/);
+  assert.match(baseRule('.chat-input-area textarea'), /border: 1px solid var\(--c-border-input\);/);
+  assert.match(baseRule('.chat-input-area textarea:focus'), /border-color: var\(--c-primary-border\);/);
+
+  // No panel around the transcript and the composer: the wrapper and its rules are gone, and the
+  // two are direct children of the view.
+  assert.equal(/\.chat-body\b/.test(plainCss), false, 'no .chat-body rule is left');
+  const render = chatUiSrc.slice(chatUiSrc.indexOf('export function renderObjectiveContent('), chatUiSrc.indexOf('export function refreshObjectiveContent('));
+  assert.equal(render.includes('chat-body'), false, 'renderObjectiveContent() builds no panel wrapper');
+  assert.match(render, /<div class="objective-stage-slot" id="objective-stage-slot">[^\n]*<\/div>\s*<div class="chat-messages" id="chat-messages"/);
+  assert.match(render, /\$\{messagesHtml\}\s*<\/div>\s*<div class="chat-input-area">/, 'the composer follows the transcript directly');
+
+  // The composer: no card, no rule above it, no ground of its own, in either layout.
+  const composerRules = cssRules.filter(([selectors]) => selectors.some(sel => /(?:^| )\.chat-input-area$/.test(sel)));
+  assert.ok(composerRules.length >= 2, 'the composer\'s own rule and the empty layout\'s');
+  for (const [selectors, body] of composerRules) {
+    assert.equal(FRAME_PAINT.test(body), false, `${selectors.join(', ')} paints no frame or ground`);
+  }
+  assert.equal(rulesFor('.objective-chat--active .chat-input-area').length, 0, 'the active layout adds nothing to the composer');
+
+  // The transcript: on the dialog's ground, its scrollbar track always reserved, so a message's
+  // edge stays level with the textarea's.
+  const transcript = baseRule('.objective-chat--active .chat-messages');
+  assert.match(transcript, /background: transparent;/);
+  assert.match(transcript, /overflow-y: auto;/);
+  assert.match(transcript, /scrollbar-gutter: stable;/);
+  assert.match(transcript, /margin-inline: calc\(-1 \* var\(--transcript-room\)\) calc\(-1 \* \(var\(--transcript-room\) \+ 10px\)\);/);
+  assert.equal(/(?:^|[\s;])(?:border(?:-[a-z]+)*|box-shadow|outline)\s*:/.test(transcript), false, 'no edge around the transcript');
+  const body = baseRule('.objective-modal-body:has(> .objective-chat--active)');
+  assert.match(body, /scrollbar-gutter: auto;/);
+  assert.match(body, /padding-inline: var\(--objective-modal-inset\);/);
+
+  // A reply has no bubble, so a reply on its way is bare typing dots; it spans the column.
+  const reply = baseRule('.objective-chat--active .chat-bubble--assistant');
+  for (const decl of ['padding: 0;', 'border: 0;', 'border-radius: 0;', 'background: transparent;', 'box-shadow: none;']) {
+    assert.equal(reply.includes(decl), true, `reply: ${decl}`);
+  }
+  assert.match(baseRule('.objective-chat--active .chat-msg--assistant'), /max-width: 100%;/);
+  assert.match(baseRule('.objective-chat--active .chat-progress-stage'), /color: var\(--c-text-secondary\);\s*opacity: 1;/);
+
+  // New Task keeps its card.
+  const card = rulesFor('.new-task-composer-card').map(([, ruleBody]) => ruleBody).join('\n');
+  for (const decl of ['border: 1px solid var(--c-border);', 'border-radius: 16px;', 'background: var(--c-bg-card);', 'box-shadow: 0 10px 28px var(--c-shadow);']) {
+    assert.equal(card.includes(decl), true, `New Task card: ${decl}`);
+  }
+});
+
+test('styles.css: the Objective view\'s controls show no outline at rest, a ground on hover and a 3:1 focus ring', () => {
+  // No outline at rest: the border is there, transparent.
+  for (const selector of ['.chat-tab', '.chat-tab-add', '.btn-archive', '.chat-console-toggle', '.objective-help-btn', '.objective-example', '.chat-discuss-note', '.chat-retry-banner']) {
+    const body = baseRule(selector);
+    assert.match(body, /border: 1px solid transparent;/, `${selector}: transparent border`);
+    assert.equal(/dashed|(?:^|[\s;])border-color\s*:/.test(body), false, `${selector}: no dashed or coloured edge`);
+  }
+  assert.match(ruleWith('.new-obj-upload-error', 'border').body, /border: 1px solid transparent;/);
+  assert.equal(FRAME_PAINT.test(baseRule('.chat-history-banner')), false, 'the load-earlier row is bare');
+  const resting = ruleWith('.chat-input-area .chat-model-selector select', 'border-color');
+  assert.match(resting.body, /^\s*border-color: transparent;\s*$/);
+  assert.deepEqual(resting.selectors, [
+    '.chat-input-area .chat-model-selector select', '.chat-input-area .embed-menu-trigger', '.chat-input-area .import-menu-trigger',
+    '.chat-input-area .btn-clear-draft', '.chat-input-area .audio-rec-btn.voice-btn-emphasis',
+  ]);
+  const ground = ruleWith('.chat-input-area .chat-model-selector select', 'background-color');
+  assert.match(ground.body, /background-color: transparent;/);
+  assert.deepEqual(ground.selectors, ['.chat-input-area .chat-model-selector select', '.chat-input-area .embed-menu-trigger', '.chat-input-area .import-menu-trigger']);
+
+  // Hover, and an open menu, show the accent tint; no hover rule brings an edge back.
+  const hover = ruleWith('.chat-input-area .embed-menu-trigger:hover:not(:disabled)', 'background-color');
+  assert.match(hover.body, /background-color: var\(--c-primary-light\);/);
+  for (const selector of ['.chat-input-area .chat-model-selector select:hover:not(:disabled)', '.chat-input-area .import-menu-trigger:hover',
+    '.chat-input-area .embed-menu-trigger[aria-expanded="true"]', '.chat-input-area .import-menu-wrap:has(> .import-submenu) > .import-menu-trigger']) {
+    assert.equal(hover.selectors.includes(selector), true, `${selector} takes the tint`);
+  }
+  for (const selector of ['.chat-tab:hover', '.chat-tab-add:hover:not(:disabled)', '.btn-archive:hover', '.chat-console-toggle:hover', '.objective-example:hover']) {
+    const hoverBody = baseRule(selector);
+    assert.match(hoverBody, /background: var\(--c-primary-light(?:er)?\);/, `${selector}: a ground`);
+    assert.equal(/(?:^|[\s;])(?:border|outline)[\w-]*\s*:/.test(hoverBody), false, `${selector}: no edge`);
+  }
+  assert.match(ruleWith('.chat-tab--active', 'background').body, /background: var\(--c-primary-light\);/);
+
+  // Focus rings: --c-primary-border, the 3:1 non-text accent. The tab bar scrolls sideways and
+  // clips its children, so a chip's ring is drawn inside it.
+  const tabRing = ruleWith('.chat-tab:focus-visible', 'box-shadow');
+  assert.match(tabRing.body, /box-shadow: inset 0 0 0 2px var\(--c-primary-border\);/);
+  assert.deepEqual(tabRing.selectors, ['.chat-tab:focus-visible', '.chat-tab-add:focus-visible']);
+  const headRing = ruleWith('.btn-archive:focus-visible', 'box-shadow');
+  assert.match(headRing.body, /box-shadow: 0 0 0 2px var\(--c-primary-border\);/);
+  assert.deepEqual(headRing.selectors, ['.btn-archive:focus-visible', '.chat-console-toggle:focus-visible']);
+  assert.match(baseRule('.objective-help-btn:focus-visible'), /box-shadow: 0 0 0 2px var\(--c-primary-border\);/);
+  assert.match(baseRule('.objective-modal-close:focus-visible'), /box-shadow: 0 0 0 2px var\(--c-primary-border\);/);
+  const ring = ruleWith('.chat-input-area .chat-model-selector select:focus-visible', 'outline');
+  assert.match(ring.body, /outline: 2px solid var\(--c-primary-border\);\s*outline-offset: 2px;/);
+  assert.deepEqual(ring.selectors, [
+    '.chat-input-area .chat-model-selector select:focus-visible', '.chat-input-area .embed-menu-trigger:focus-visible',
+    '.chat-input-area .import-menu-trigger:focus-visible', '.chat-input-area .btn-clear-draft:focus-visible',
+    '.chat-input-area .btn-chat-send:focus-visible', '.chat-input-area .btn-chat-stop:focus-visible',
+    '.chat-input-area .btn-chat-retry:focus-visible', '.chat-input-area .audio-rec-btn:focus-visible', '.chat-save-bar button:focus-visible',
+  ]);
+});
+
+// ── 4. A save closes only its own chat tab (TPT9454) ───────────────────────────────────────
+// Real code end to end: the two save paths from chat-task-preview.js (Save Tasks' click handler,
+// and checkAllCardsHandled(), which per-card Accept, Reject and Discard call once a reply is
+// finished), the chat teardown cleanupChat() (console-modal.js), repaintAfterSavedChatClosed() and
+// reload() (chat-ui.js), template.html's repaintCreateModal(), 'tiptask:reload' listener,
+// loadAndRender() and dropCreateModalForBoardRender(), and the Create modal shell above. Stubbed:
+// the network, and the render itself — it records what it paints and, for a Create tab, opens the
+// modal as _loadAndRenderImpl()'s render root does.
+
+const { attachOriginalSpecPayload, getOriginalSpec } = await import('./objective-spec-payload.js');
+const { missingSourceRefsBlock } = await import('../server/spec-comment.js');
+const { attachNewTagsPayload } = await import('./objective-new-tags.js');
+const originTask = await import('./objective-origin-task.js');
+const { shouldCreateObjectiveParent } = await import('./objective-parent-task.js');
+const { buildUsedIds, upsertTaskEntry } = await import('./utils.js');
+const { normalizeSingleItemList } = await import('./description-list.js');
+const { reconcileModifiedCards } = await import('./modified-task-merge.js');
+
+const moduleBody = src => src.replace(/^import[\s\S]*?;\n/gm, '').replace(/^export \{[^}]+\};/gm, '').replace(/^export /gm, '');
+function statementFrom(source, head, end) {
+  const at = source.indexOf(head);
+  assert.notEqual(at, -1, head);
+  return source.slice(at, source.indexOf(end, at) + end.length);
+}
+
+// An objective chat whose reply proposes two new tasks, none saved yet.
+function objectiveChat(label) {
+  const cards = [1, 2].map(n => ({ type: 'new', task: {
+    id: `${label}${n}`, title: `${label} task ${n}`, description: `Do part ${n} of ${label}.`,
+    status: 'pending', priority: 3, category: 'CODING', tags: [], dependencies: [],
+  } }));
+  return { taskId: `obj-${label}`, messages: [
+    { role: 'user', content: `${label} objective` },
+    { role: 'assistant', content: 'Plan', cards, acceptedMask: [true, true], confirmedMask: [false, false], _existingTasksSnapshot: new Map() },
+  ] };
+}
+
+// The page with the Create modal open on its Objective view: one tab per entry of `tabs` (a label
+// for a chat, null for an empty tab from +), the last one on screen, the board painted behind.
+function createModalPage(tabs, { onWrite = () => {} } = {}) {
+  reset();
+  modal.openObjectiveModal({ mode: 'objective' });
+  const tabsState = tabs.map((label, i) => {
+    const chatState = label ? objectiveChat(label) : null;
+    return { tabId: chatState ? chatState.taskId : `obj-new-${i}`, title: label || '', status: 'done', chatState };
+  });
+  const state = {
+    activeTab: 'objective', boardTab: 'board', expandedCardMode: null, pendingScrollTop: false,
+    tabsState, chatState: tabsState.at(-1).chatState, activeTabId: tabsState.at(-1).tabId,
+    currentUser: { id: 1 }, collapsedTiers: new Set(), expandedTiers: new Set(),
+    chatPersistEpoch: 0, cleanupInProgress: false, sessionAgent: 'claude',
+  };
+  const log = { renders: [], tabBar: 0, writes: 0, toasts: [] };
+  const listeners = {};
+  const clicks = {};
+  const shared = { state, console, Map, Set, Date, window: { TipTask: {} } };
+
+  const page = vm.createContext({
+    ...shared, objectiveModal: modal, log, _paintedBoard: { tab: 'board', key: 'K1' }, _underlay: { fingerprint: 'F1', dirty: false },
+    _boardTaskCache: new Map([['K1', { fingerprint: 'F1', storedAt: Date.now(), context: null }]]), _boardTaskFilterHash: () => 'K1',
+    document: { querySelector: selector => document.querySelector(selector), addEventListener: (type, fn) => { listeners[type] = fn; } },
+    captureCardEdits() {}, collapseCard() {}, syncLeftNavFromState() {}, updateBulkActionBar() {}, showToast() {}, t: key => key,
+    staleBoardTaskCache() {}, refreshBoardSnapshotInBackground() {}, isHiddenViewTab: () => false, _deferRenderForDrag: () => false,
+    invalidateLoadAndRender: () => 1, perfStart() {}, perfEnd() {}, _canUseBoardTaskCache: () => false,
+  });
+  vm.runInContext([
+    ...['isTasksSectionTab', 'isNewSectionTab', 'markBoardUnderlayDirty', 'boardUnderlayCurrent', 'closeCreateModal',
+      'dropCreateModalForBoardRender', 'loadAndRender'].map(templateFunction),
+    `async function _loadAndRenderImpl(options) {
+      log.renders.push({ tab: state.activeTab, forceFresh: !!options.forceFresh, top: !!(options.scrollToTop || state.pendingScrollTop) });
+      if (isNewSectionTab()) objectiveModal.openObjectiveModal({ mode: state.activeTab });
+    }`,
+    statementFrom(templateSrc, 'window.TipTask.repaintCreateModal = ', '\n};'),
+    statementFrom(templateSrc, "document.addEventListener('tiptask:reload', ", '\n});'),
+  ].join('\n'), page);
+
+  const ui = vm.createContext({
+    ...shared, Event: class { constructor(type) { this.type = type; } }, renderTabBarOnly: () => { log.tabBar++; },
+    document: { dispatchEvent: event => listeners[event.type]?.(event) },
+  });
+  vm.runInContext(moduleBody(extractFunctionBody(chatUiSrc, 'reload') + extractFunctionBody(chatUiSrc, 'repaintAfterSavedChatClosed')), ui);
+
+  const teardown = vm.createContext({
+    ...shared, WebSocket: { CONNECTING: 0, OPEN: 1 }, CHAT_CLEANUP_GUARD_MS: 500, setTimeout: () => 0, CustomEvent: class {},
+    document: { getElementById: () => null, dispatchEvent() {} }, sessionStorage: { removeItem() {} },
+    objectiveTag: id => `objective-${id}`, clearDebounce() {}, dismissNotification() {}, clearDraft() {},
+    CHAT_STATE_KEY: 'chat-state', DRAFT_KEY_OBJECTIVE: 'draft', LAST_PROMPT_KEY: 'prompt',
+    fetchWithRetry: async () => ({ ok: true }), projectHeader: () => ({}),
+  });
+  vm.runInContext(moduleBody(extractFunctionBody(read('console-modal.js'), 'cleanupChat')), teardown);
+
+  const preview = vm.createContext({
+    ...shared, ...originTask, attachOriginalSpecPayload, getOriginalSpec, missingSourceRefsBlock, attachNewTagsPayload,
+    shouldCreateObjectiveParent, buildUsedIds, upsertTaskEntry, normalizeSingleItemList, reconcileModifiedCards,
+    getObjectiveGroupingEnabled: () => false, getLocale: () => 'en', translate: key => key, projectHeader: () => ({}),
+    isStartName: status => status === 'pending', startName: () => 'pending', loadStatuses: async () => [],
+    captureCardEdits() {}, syncObjectiveStage() {}, noteObjectiveSaved() {}, showSavingIndicator() {}, hideSavingIndicator() {},
+    showSaveToast() {}, saveChatState() {}, discardUnsavedProposals() {}, showToast: (text, type) => log.toasts.push(text),
+    cleanupChat: teardown.cleanupChat, repaintAfterSavedChatClosed: ui.repaintAfterSavedChatClosed,
+    document: { getElementById: id => (id === 'chat-messages' ? { addEventListener: (type, fn) => { clicks[type] = fn; } } : null) },
+    async fetchWithRetry(url, options) {
+      if (url.startsWith('./TODO.md')) return { ok: true, text: async () => '```json\n{"tasks":[]}\n```' };
+      if (url === '/api/resolve-sprints') {
+        return { ok: true, status: 200, json: async () => ({ changes: JSON.parse(options.body).changes, autoBumped: [] }) };
+      }
+      log.writes++;
+      onWrite(page);
+      return { ok: true, json: async () => ({ idRemap: {} }) };
+    },
+  });
+  vm.runInContext(`${moduleBody(read('chat-task-preview.js'))}\nattachCardHandlers();`, preview);
+
+  // How the chat on screen gets saved: its Save Tasks button, or each card's Accept landing.
+  async function save(how) {
+    const cs = state.chatState;
+    if (how === 'Save Tasks') {
+      await clicks.click({ target: { closest: selector => (selector === '.chat-save-btn' ? { dataset: { msgIdx: '1' }, disabled: false } : null) } });
+    } else {
+      cs.messages[1].confirmedMask = [true, true];
+      assert.equal(preview.checkAllCardsHandled(cs), true, 'the reply is finished');
+    }
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  return { state, log, preview, save, tab: label => tabsState.find(t => t.title === label) };
+}
+
+const SAVE_PATHS = ['Save Tasks', 'Accept'];
+// The renders as plain data: they are built inside the vm, whose objects have their own prototype.
+const rendersOf = p => JSON.parse(JSON.stringify(p.log.renders));
+
+test('(TPT9454) a save with another objective tab open closes only its own tab; the modal stays on that tab', async () => {
+  for (const how of SAVE_PATHS) {
+    const p = createModalPage(['Alpha', 'Bravo']);
+    const alpha = p.tab('Alpha');
+    await p.save(how);
+    assert.equal(modal.isObjectiveModalOpen(), true, `${how}: the Create modal stays open`);
+    assert.equal(p.state.activeTab, 'objective', how);
+    assert.deepEqual(p.state.tabsState.map(t => t.title), ['Alpha'], `${how}: only the saved chat's tab closed`);
+    assert.equal(p.state.activeTabId, 'obj-Alpha', how);
+    assert.equal(p.state.chatState === alpha.chatState, true, `${how}: the remaining tab is on screen`);
+    assert.deepEqual(alpha.chatState.messages[1].confirmedMask, [false, false], `${how}: its proposals are untouched`);
+    assert.deepEqual(alpha.chatState.messages[1].acceptedMask, [true, true], how);
+    assert.deepEqual(rendersOf(p), [{ tab: 'objective', forceFresh: true, top: false }], `${how}: one modal repaint, no board render`);
+    assert.equal(p.log.writes, how === 'Save Tasks' ? 1 : 0, how);
+  }
+
+  // An empty tab from + counts as an open tab: the modal shows its composer.
+  for (const how of SAVE_PATHS) {
+    const p = createModalPage([null, 'Alpha']);
+    await p.save(how);
+    assert.equal(modal.isObjectiveModalOpen(), true, how);
+    assert.equal(p.state.activeTab, 'objective', how);
+    assert.equal(p.state.activeTabId, 'obj-new-0', how);
+    assert.equal(p.state.chatState, null, how);
+  }
+
+  // A chat that finishes in a background tab leaves the modal and the tab on screen alone (TPT525).
+  const p = createModalPage(['Alpha', 'Bravo']);
+  p.tab('Alpha').chatState.messages[1].confirmedMask = [true, true];
+  assert.equal(p.preview.checkAllCardsHandled(p.tab('Alpha').chatState), true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(modal.isObjectiveModalOpen(), true);
+  assert.equal(p.state.activeTabId, 'obj-Bravo');
+  assert.deepEqual(rendersOf(p), [], 'no render: the strip alone is patched');
+  assert.equal(p.log.tabBar, 1);
+});
+
+test('(TPT9454) a save in the last objective tab closes the modal and renders the board at its top', async () => {
+  for (const how of SAVE_PATHS) {
+    const p = createModalPage(['Alpha']);
+    p.state.sessionAgent = 'claude';
+    await p.save(how);
+    assert.equal(modal.isObjectiveModalOpen(), false, `${how}: the Create modal closed`);
+    assert.equal(p.state.activeTab, 'board', how);
+    assert.deepEqual(p.state.tabsState, [], how);
+    assert.equal(p.state.chatState, null, how);
+    assert.equal(p.state.sessionAgent, null, `${how}: a finished objective forgets the session's agent pick`);
+    assert.deepEqual(rendersOf(p), [{ tab: 'board', forceFresh: true, top: true }], `${how}: one fresh board render, at its top`);
+  }
+});
+
+test('(TPT9454) Save Tasks that finishes after the user closed the modal moves nothing and says so', async () => {
+  const p = createModalPage(['Alpha'], { onWrite: page => { page.state.boardTab = 'backlog'; page.closeCreateModal('button'); } });
+  await p.save('Save Tasks');
+  assert.equal(modal.isObjectiveModalOpen(), false);
+  assert.equal(p.state.activeTab, 'backlog', 'still on the Tasks view the user went back to');
+  assert.deepEqual(p.state.tabsState, []);
+  assert.deepEqual(p.log.toasts, ['chat.objectiveSaved']);
+  assert.equal(rendersOf(p).every(r => r.tab === 'backlog' && !r.top), true, JSON.stringify(rendersOf(p)));
 });

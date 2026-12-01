@@ -796,6 +796,9 @@ async function fetchParentTaskBlock(backend, task) {
 function emitTerminalState(session) {
   remoteApprovalRequest(session);
   terminalEvents.emit('approval', session);
+  // (TPT9448) Pause, resume and permission-mode changes all pass here; the relay resends the
+  // run's session frame only when its attention or mode actually changed.
+  terminalEvents.emit('details', session);
   if (session.ws && session.ws.readyState === session.ws.OPEN) {
     session.ws.send(JSON.stringify({
       type: 'terminal-state',

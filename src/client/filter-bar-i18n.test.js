@@ -94,6 +94,8 @@ function labels() {
     tagName: tag?.getAttribute('aria-label'),
     placeholder: app.querySelector('.search-input')?.getAttribute('placeholder'),
     clear: app.querySelector('#search-reset-btn')?.textContent,
+    clearTitle: app.querySelector('#search-reset-btn')?.getAttribute('title'),
+    clearName: app.querySelector('#search-reset-btn')?.getAttribute('aria-label'),
     refreshTitle: refresh?.getAttribute('title'),
     refreshName: refresh?.getAttribute('aria-label'),
   };
@@ -106,6 +108,9 @@ function expected(lang) {
     tagName: table['filter.byTag'],
     placeholder: table['filter.searchPlaceholder'],
     clear: table['filter.clearAll'],
+    // (TPT9424) Clear keeps its name as an icon (the "clear" top-nav fit step hides the label).
+    clearTitle: table['filter.clearAll'],
+    clearName: table['filter.clearAll'],
     refreshTitle: table['nav.refreshBoard'],
     refreshName: table['nav.refreshBoard'],
   };
@@ -177,6 +182,13 @@ test('the search field fits its localized placeholder beside the localized Clear
     // never narrower than the bar's 180px layout width.
     assert.ok(rest - clear - gap >= textPx(placeholder) + 40, `${lang}: ${rest}px wrap clips "${placeholder}"`);
     assert.ok(rest >= 180, `${lang}: ${rest}px is under the 180px minimum`);
+    // (TPT9424) The field's floor shows the placeholder's first word ("搜索" in Chinese, which
+    // writes no spaces) and its paddings; the top-nav fit steps size the field from its own want.
+    const wrapVar = name => parseFloat(app.querySelector('.search-input-wrap').style.getPropertyValue(name));
+    const word = { en: 'Search', uk: 'Пошук', zh: '搜索', es: 'Buscar' }[lang];
+    assert.equal(placeholder.startsWith(word), true, `${lang}: the placeholder starts with "${word}"`);
+    assert.equal(wrapVar('--search-floor'), textPx(word) + 44, `${lang}: floor`);
+    assert.equal(wrapVar('--search-want'), textPx(placeholder) + 44, `${lang}: want`);
     // Typing a short phrase keeps the width; a longer one grows it, up to the 320px cap.
     input.value = 'ab';
     mod.board.updateSearchInputWidth();
@@ -233,7 +245,7 @@ test('the bar keeps the structure, classes and ids its bindings and styles selec
     'the inline X starts hidden with no phrase');
   assert.equal(group.querySelector('.search-input-wrap > button#search-reset-btn.search-reset-btn') !== null, true);
   assert.equal(group.querySelector('button#btn-board-refresh.btn-board-refresh') !== null, true);
-  for (const selector of ['.btn-tag-filter', '.search-clear-btn', '#btn-board-refresh']) {
+  for (const selector of ['.btn-tag-filter', '.search-clear-btn', '#search-reset-btn', '#btn-board-refresh']) {
     assert.equal(group.querySelector(`${selector} > svg[aria-hidden="true"]`) !== null, true, `${selector}: decorative icon`);
   }
 
@@ -255,6 +267,51 @@ test('tag chips and the search phrase are escaped', () => {
   assert.equal(app.querySelector('.search-input').value, 'say "hi" <b>now</b>');
   assert.equal(app.querySelector('.search-group i, .search-group b') === null, true, 'no injected markup');
   assert.equal(app.querySelector('.search-clear-btn').hidden, false, 'the inline X shows with a phrase');
+});
+
+// (TPT9424) The status trigger's label sits in a span the "status" top-nav fit step can shorten
+// with an ellipsis; the DOM-only chrome refresh writes that span and keeps it.
+test('the Status trigger keeps its label in a span through the chrome refresh', () => {
+  renderBar();
+  const label = () => app.querySelector('.btn-filter-status > .status-filter-label');
+  assert.equal(label() !== null, true);
+  const before = label().textContent;
+  mod.state.statusFilter.add('pending');
+  mod.board.refreshFilterBarChrome(app);
+  assert.equal(label() !== null, true, 'the span survives the refresh');
+  assert.notEqual(label().textContent, before, 'and carries the new label');
+});
+
+// (TPT9424) updateSearchInputWidth() (every render, every search change) and
+// refreshFilterBarChrome() re-run the top-nav fit: happy-dom lays nothing out, so the bar's
+// width is stubbed — it fits only once Clear is an icon.
+test('the width pass and the chrome refresh fit the top nav, measuring Clear on the plain bar', (t) => {
+  const proto = window.HTMLElement.prototype;
+  const original = Object.getOwnPropertyDescriptor(proto, 'offsetWidth');
+  // Clear measures as its label on the plain bar, as a 30px square under the "clear" step.
+  Object.defineProperty(proto, 'offsetWidth', { configurable: true, get() {
+    if (this.id === 'search-reset-btn') {
+      return /\bclear\b/.test(this.closest('.top-nav')?.getAttribute('data-fit') || '') ? 30 : this.textContent.length * 7 + 25;
+    }
+    return (this.textContent || '').length * 7;
+  } });
+  t.after(() => Object.defineProperty(proto, 'offsetWidth', original));
+  app.innerHTML = `<nav class="top-nav">${mod.board.renderFilterBar(mod.board.computeAssigneeCounts([]), mod.board.computeStatusCounts([]))}</nav>`;
+  const nav = app.querySelector('.top-nav');
+  let room = 600;
+  Object.defineProperty(nav, 'clientWidth', { configurable: true, get: () => room });
+  Object.defineProperty(nav, 'scrollWidth', { configurable: true, get: () => (nav.getAttribute('data-fit') ? 600 : 640) });
+
+  nav.setAttribute('data-fit', 'clear tight');
+  mod.board.updateSearchInputWidth();
+  assert.equal(nav.getAttribute('data-fit'), 'clear', 'refit: one step is enough');
+  // The wrap was sized from Clear's label (5 chars), not from the 30px icon.
+  const wrap = app.querySelector('.search-input-wrap');
+  assert.equal(parseFloat(wrap.style.width), Math.max(180, Math.min(320, 13 * 7 + 44 + 5 * 7 + 25 + 6)));
+
+  room = 700;
+  mod.board.refreshFilterBarChrome(app);
+  assert.equal(nav.hasAttribute('data-fit'), false, 'with room again the plain bar comes back');
 });
 
 test('template.html renders the top nav filter bar through renderFilterBar(), with no English literals left', () => {

@@ -116,6 +116,7 @@ function nvmWindowsHits(name) {
 
 function printEnvironment() {
   header('environment');
+  line('project root', config.PROJECT_ROOT);
   line('platform', `${process.platform} ${os.release()} (${process.arch})`);
   line('node', `${process.version} @ ${process.execPath}`);
   line('home', os.homedir());
@@ -217,7 +218,8 @@ async function printDetect(name) {
   if (name !== 'pi') su.clearBinCache(name);
   const result = await getTaskAgent(name).detect(config);
   line('available', result.available);
-  line('reason', result.reason);
+  const passed = name === 'pi' ? 'CLI version check passed' : 'CLI found and signed in';
+  line('reason', result.available ? passed : result.reason);
   line('detail', result.detail);
 }
 

@@ -632,10 +632,12 @@ test('labels follow a language switch under an open drawer', () => {
 
 test('styles.css lays the drawer out beside the chat, and over it at phone width', () => {
   const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  // Match the selector itself; a host-specific override can end with the same class.
+  const rules = [...css.matchAll(/^\s*(\.[^{}\n]+?)\s*\{([^{}]*)\}/gm)];
   const block = (selector) => {
-    const at = css.indexOf(`${selector} {`);
-    assert.ok(at >= 0, `${selector} is styled`);
-    return css.slice(at, css.indexOf('}', at));
+    const rule = rules.find(([, name]) => name === selector);
+    assert.ok(rule, `${selector} is styled`);
+    return rule[2];
   };
   assert.match(block('.preview-drawer'), /width:\s*var\(--preview-drawer-width/);
   assert.match(block('.preview-drawer-panel'), /overflow:\s*auto/, 'each tab body scrolls');

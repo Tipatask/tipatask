@@ -10,7 +10,7 @@ const fieldLabels = {
   use_objective_grouping: 'settings.workflow.objectiveGrouping', sprints_enabled: 'settings.workflow.sprintsEnabled',
   vcs_type: 'settings.vcs.tab', vcs_worktree_enabled: 'settings.vcs.worktreeLabel', vcs_commit_enabled: 'settings.vcs.commitLabel',
   vcs_pr_enabled: 'settings.vcs.prLabel', vcs_merge_enabled: 'settings.vcs.mergeLabel',
-  sprint_duration_days: 'profile.duration', sprint_sort_order: 'profile.order',
+  sprint_duration_days: 'profile.duration',
 };
 
 // Every field a policy rule can lock, in the order the policy editor lists them.
@@ -38,7 +38,6 @@ export function policyValueText(field, value) {
   if (value === null || value === undefined) return t('permissionMode.notSet');
   if (typeof value === 'boolean') return t(value ? 'profile.on' : 'profile.off');
   if (field === 'agent_permission_mode') return t('permissionMode.' + value);
-  if (field === 'sprint_sort_order') return t(value === 'desc' ? 'board.sprintOrderDesc' : 'board.sprintOrderAsc');
   if (field === 'language' && /^[a-z]{2,3}$/i.test(value)) {
     return new Intl.DisplayNames([getLocale()], { type: 'language' }).of(value);
   }

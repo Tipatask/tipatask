@@ -537,3 +537,52 @@ test('late attachment and command completions cannot restore an old credential g
   assert.equal(ws.sent.length, before);
   assert.equal(session.alive, true);
 });
+
+test('session frames carry attention and the live permission mode, resent within one tick when either changes', t => {
+  const h = harness(t);
+  const session = h.session({ permissionPolicy: { mode: 'bypass', inherited: true } });
+  const ws = h.ready();
+  const hello = ws.sent.find(f => f.type === 'hello');
+  assert.equal(hello.sessions[0].needs_attention, false);
+  assert.deepEqual(hello.sessions[0].permission_mode, { mode: 'bypass', inherited: true });
+  const frames = () => ws.sent.filter(f => f.type === 'session');
+
+  // Nothing changed: no frame.
+  h.events.emit('details', session); h.tick(20);
+  assert.equal(frames().length, 0);
+
+  // Raised: one frame inside the relay's 10 ms flush, not the 30 s poll.
+  session._attentionBroadcasted = true;
+  h.events.emit('details', session); h.tick(20);
+  assert.equal(frames().length, 1);
+  assert.equal(frames()[0].needs_attention, true);
+  assert.equal(frames()[0].state, 'running');
+  h.events.emit('details', session); h.tick(20);
+  assert.equal(frames().length, 1, 'a repeated edge sends nothing');
+
+  // A paused run waits for the watchdog, not a person (the Task App rail agrees).
+  session._pause = { at: 1 };
+  h.events.emit('details', session); h.tick(20);
+  assert.equal(frames().at(-1).needs_attention, false);
+  session._pause = null;
+
+  // A confirmed live switch: the run's own mode, no longer the project default.
+  session.permissionPolicy = { mode: 'auto', inherited: false };
+  h.events.emit('details', session); h.tick(20);
+  assert.deepEqual(frames().at(-1).permission_mode, { mode: 'auto', inherited: false });
+  assert.equal(frames().at(-1).needs_attention, true);
+
+  // Cleared, then an unknown policy mode claims none.
+  session._attentionBroadcasted = false; session.permissionPolicy = { mode: null, inherited: true };
+  h.events.emit('details', session); h.tick(20);
+  assert.equal(frames().at(-1).needs_attention, false);
+  assert.equal(frames().at(-1).permission_mode, null);
+
+  // An exit frame carries no details.
+  session.alive = false; session.exitCode = 0;
+  h.events.emit('state', session, 'exited'); h.tick(20);
+  assert.equal('needs_attention' in frames().at(-1), false);
+  const count = frames().length;
+  h.events.emit('details', session); h.tick(20);
+  assert.equal(frames().length, count, 'an ended run is never resent');
+});

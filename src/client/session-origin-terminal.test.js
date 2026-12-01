@@ -106,7 +106,7 @@ test('web-started runs: row globe, reattach without a start, header globe across
     // Clicking it reattaches to the run: no prompt, the run's own start time, the globe at once.
     row('W1').click();
     await until(() => sockets.length === 1, 'reattach socket');
-    assert.doesNotMatch(sockets[0].url, /[?&]prompt=/, 'opening the button never starts an agent');
+    assert.doesNotMatch(sockets[0].url, /[?&]startTerminal=1/, 'opening the button never starts an agent');
     assert.match(sockets[0].url, new RegExp(`[?&]startedAt=${RUN}`));
     assert.equal(headerBadge()?.getAttribute('aria-label'), WEB);
     assert.equal(headerBadge().previousElementSibling.classList.contains('terminal-agent-dot'), true);
@@ -123,7 +123,7 @@ test('web-started runs: row globe, reattach without a start, header globe across
     assert.ok(row('W1')?.querySelector('.session-origin-badge'), 'the row keeps its globe while the run continues');
     row('W1').click();
     await until(() => sockets.length === 2, 'reopen socket');
-    assert.doesNotMatch(sockets[1].url, /[?&]prompt=/);
+    assert.doesNotMatch(sockets[1].url, /[?&]startTerminal=1/);
     assert.ok(headerBadge(), 'the reopened header shows the globe from the first paint');
     sockets[1].open();
     sockets[1].frame(configFrame({ origin: 'web' }));
@@ -134,7 +134,7 @@ test('web-started runs: row globe, reattach without a start, header globe across
     // A run started in Task App: a fresh launch with a prompt, frames without origin, no globe.
     modal.openTerminal('L1', 'Task L1', '', 'in_progress');
     await until(() => sockets.length === 3, 'local start socket');
-    assert.match(sockets[2].url, /[?&]prompt=/);
+    assert.match(sockets[2].url, /[?&]startTerminal=1/);
     assert.equal(headerBadge(), null);
     sockets[2].open();
     sockets[2].frame(configFrame());

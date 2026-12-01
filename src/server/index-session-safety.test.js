@@ -28,6 +28,10 @@ async function harness(killEnv, failStartup = false, validationEnabled = false, 
   const flagLoads = [];
   const quotaLoads = [];
   const deviceRelay = { starts: 0, closes: 0, syncs: 0, options: null };
+  // (TPT9448) The relay's event bus: attention edges announce 'details' on it.
+  const relayDetails = [];
+  const relayEvents = new EventEmitter();
+  relayEvents.on('details', session => relayDetails.push(session));
   const deviceIdentity = { options: null, calls: [], id: null, instance: null, handedTo: [], claimsHandedTo: [] };
   const deviceClaims = { created: 0, closes: 0, instance: null };
   const modelReport = { options: null, schedules: 0, starts: 0, stops: 0, listeners: [] };
@@ -107,6 +111,7 @@ async function harness(killEnv, failStartup = false, validationEnabled = false, 
       return { schedule() { modelReport.schedules++; }, start() { modelReport.starts++; }, stop() { modelReport.stops++; } };
     } },
     './task-agent/model-registry': { onModelsResolved(listener) { modelReport.listeners.push(listener); return () => {}; } },
+    './device-relay': { terminalEvents: relayEvents },
   };
   const module = { exports: {} };
   const filename = path.join(__dirname, 'index.js');
@@ -127,7 +132,7 @@ async function harness(killEnv, failStartup = false, validationEnabled = false, 
   if (!failStartup && taskPollMs === '20000') assert.ok(timers.has(20000));
   return { sessions: module.exports.sessions, timers, proc, exits, lines, sweeps, memory, validation, execCalls,
     server, shutdownOptions, flagLoads, quotaLoads, backend, frames, nudges, clients, onTaskUpdated, deviceRelay, deviceIdentity,
-    deviceClaims, modelReport, projectRegistry: module.exports.projectRegistry,
+    deviceClaims, modelReport, relayDetails, projectRegistry: module.exports.projectRegistry,
     ready: () => listenCallback(), getMemoryTelemetry: module.exports.getMemoryTelemetry };
 }
 
@@ -140,11 +145,14 @@ test('closed task updates clear idle attention and prevent later idle frames; re
     const other = { ...s, projectPath: '/project-b' };
     h.sessions.set('a', s);
     h.sessions.set('b', other);
+    h.relayDetails.length = 0;
     h.timers.get(1000)();
     assert.equal(s._attentionLastBroadcast.kind, 'idle');
+    assert.equal(h.relayDetails.filter(x => x === s).length, 1, 'the raise reaches the device relay at once');
     h.frames.length = 0;
     h.clients.clear();
     await h.onTaskUpdated({ id: 'TPT1', status }, '/project-a');
+    assert.equal(h.relayDetails.filter(x => x === s).length, 2, 'and so does the clear');
     assert.equal(s._taskClosed, true);
     assert.equal(other._taskClosed, undefined, 'same key in another project is untouched');
     assert.deepEqual(h.frames, [{ projectPath: '/project-a', type: 'attention-cleared', taskId: 'TPT1' }]);

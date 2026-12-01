@@ -44,13 +44,13 @@ let _sprintsEnabled = true;
 // utils.js's buildObjectivePrompt() — both must stay pure/sync, so this cached value (not an
 // async re-fetch) is what they consult. Default true matches migration 059's column default.
 let _objectiveGroupingEnabled = true;
-// (C1577) Board tier display order — project.sprint_sort_order. Same settings
-// bundle/load-trigger reasoning as the two flags above. Read SYNCHRONOUSLY by
-// task-board.js's renderBoardContent()/renderListContent(). Default 'asc' matches
-// migration 064's column default (ascending, lowest sprint first).
+// Board and List read the signed-in user's sprint order for this project synchronously.
+// The settings response identifies the account and project to bind a queued pick to.
 let _sprintSortOrder = 'asc';
+let _sprintSortContext = '';
+let _groupLabelRead = 0;
 // (TPT9407) The board header's Oldest first / Newest first switch (saveSprintSortOrder()):
-// _savedSprintSortOrder is the order the API last confirmed for this project — the one a failed
+// _savedSprintSortOrder is the order the API last confirmed for this user and project — the one a failed
 // save goes back to. Saves run one after another on _sprintSortOrderSaves, so the last pick is
 // the one stored; _sprintSortOrderSeq numbers the picks so only the latest one may roll back;
 // _sprintSortOrderPending counts saves not yet settled (loadGroupLabel() keeps the shown order
@@ -90,6 +90,7 @@ export function getGroupLabel() {
 
 // Project switch -> back to default until the new project's loadGroupLabel() resolves.
 export function resetGroupLabel() {
+  _groupLabelRead++;
   _label = DEFAULT_TASK_GROUP_LABEL;
   resetSprintsEnabled();
   resetObjectiveGroupingEnabled();
@@ -145,7 +146,7 @@ export function resetObjectiveGroupingEnabled() {
 // (C1577) Sets sprint_sort_order. Only the literal 'desc' opts into the legacy
 // highest-first board order; anything else (unknown/null/undefined/'asc') -> 'asc' —
 // mirrors setSprintsEnabled()'s "never adopt invalid" discipline. (TPT9407) The value
-// adopted here is the project's stored order (loadGroupLabel()), so it is also what a failed
+// adopted here is the user's stored order (loadGroupLabel()), so it is also what a failed
 // saveSprintSortOrder() rolls back to.
 export function setSprintSortOrder(value) {
   _sprintSortOrder = _normalizeSprintSortOrder(value);
@@ -165,6 +166,7 @@ export function getSprintSortOrder() {
 // project's order, one still queued never sends its request, and this project's first save
 // does not wait behind them.
 export function resetSprintSortOrder() {
+  _sprintSortContext = '';
   _sprintSortOrder = 'asc';
   _savedSprintSortOrder = 'asc';
   _sprintSortOrderEpoch++;
@@ -174,7 +176,7 @@ export function resetSprintSortOrder() {
 
 // (TPT9407) The board header's Oldest first / Newest first switch. Shows `value` at once —
 // getSprintSortOrder() returns it before this resolves, so the caller re-renders straight
-// away — and saves it as this project's sprint_sort_order through the project settings PATCH
+// away — and saves it as this user's sprint_sort_order through the effective settings PATCH
 // (api.project.update() -> PATCH /api/project or the api:project.update IPC ->
 // backend.updateProject() -> the API's PATCH /settings). Saves run one after another, so the
 // last pick is the one stored. When the latest pick's save fails, the order goes back to the
@@ -189,13 +191,14 @@ export function saveSprintSortOrder(value) {
   const order = _normalizeSprintSortOrder(value);
   if (order === _sprintSortOrder) return Promise.resolve({ ok: true, changed: false, order });
   const epoch = _sprintSortOrderEpoch;
+  const context = _sprintSortContext;
   const seq = ++_sprintSortOrderSeq;
   _sprintSortOrder = order;
   _sprintSortOrderPending++;
   const run = _sprintSortOrderSaves.then(async () => {
     if (epoch !== _sprintSortOrderEpoch) return { ok: false, stale: true, order: _sprintSortOrder };
     try {
-      await api.project.update({ sprint_sort_order: order });
+      await api.project.update({ sprint_sort_order: order }, context);
       if (epoch !== _sprintSortOrderEpoch) return { ok: true, stale: true, order: _sprintSortOrder };
       _savedSprintSortOrder = order;
       return { ok: true, changed: true, order };
@@ -262,19 +265,31 @@ export async function fetchNextTaskKey(category) {
 // order stays: a read racing that save can return the order it replaces, and the save's own
 // outcome (kept or rolled back) is the one that counts.
 export async function loadGroupLabel() {
+  const read = ++_groupLabelRead;
+  const pick = _sprintSortOrderSeq;
+  const mayRefreshOrder = _sprintSortOrderPending === 0;
   try {
     const result = await api.project.settings();
+    if (read !== _groupLabelRead) return _label;
+    const context = result?.settingsContext || '';
+    if (context !== _sprintSortContext) {
+      resetSprintSortOrder();
+      _sprintSortContext = context;
+      setSprintSortOrder(result?.sprintSortOrder);
+    } else if (mayRefreshOrder && pick === _sprintSortOrderSeq) {
+      setSprintSortOrder(result?.sprintSortOrder);
+    }
     setGroupLabel(result?.taskGroupLabel);
     setSprintsEnabled(result?.sprintsEnabled);
     setObjectiveGroupingEnabled(result?.useObjectiveGrouping);
-    if (_sprintSortOrderPending === 0) setSprintSortOrder(result?.sprintSortOrder);
     setTaskPrefix(result?.taskPrefix);
     setProjectPermissionMode(result?.agentPermissionMode);
   } catch {
+    if (read !== _groupLabelRead) return _label;
     setGroupLabel(null); // -> DEFAULT
     setSprintsEnabled(null); // -> true
     setObjectiveGroupingEnabled(null); // -> true
-    if (_sprintSortOrderPending === 0) setSprintSortOrder(null); // -> 'asc'
+    if (mayRefreshOrder && pick === _sprintSortOrderSeq) setSprintSortOrder(null); // -> 'asc'
     setTaskPrefix(null); // -> 'C'
     setProjectPermissionMode(null); // -> Not set
   }

@@ -1739,6 +1739,7 @@ function createHttpHandler(sessions, getActiveBackend, registryOps = null) {
     }
 
     if (req.method === 'GET' && urlPath === '/api/project/settings') {
+      const settingsContext = encodeURIComponent(projectContextIdentity(backend?.getProjectRoot?.()));
       const project = typeof backend.getProjectSettings === 'function' ? await backend.getProjectSettings() : null;
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache, no-store' });
       return res.end(JSON.stringify({
@@ -1760,10 +1761,8 @@ function createHttpHandler(sessions, getActiveBackend, registryOps = null) {
         // default (today's behavior — >1-task objectives get an is_objective parent).
         useObjectiveGrouping: project?.use_objective_grouping === undefined || project?.use_objective_grouping === null
           ? true : !!project.use_objective_grouping,
-        // C1577 — sprint_sort_order (PATCH-only, no toggle). Only the literal 'desc' opts
-        // into the legacy highest-first board order; anything else (missing column, file
-        // backend, unreachable API) falls open to 'asc', matching migration 064's column
-        // default.
+        // Bind a board pick to the account and project that supplied its effective order.
+        settingsContext,
         sprintSortOrder: project?.sprint_sort_order === 'desc' ? 'desc' : 'asc',
         // TPT632 — task_prefix (C1480), this project's own CODING key prefix (e.g. 'MNY').
         // resolveCodingPrefix() reports a real derived prefix or the legacy 'C' (missing
@@ -2177,6 +2176,7 @@ function createHttpHandler(sessions, getActiveBackend, registryOps = null) {
         }
         patch.language = language;
       }
+      if (parsed.projectPresets !== undefined) patch.projectPresets = parsed.projectPresets;
       if (parsed.task_group_label !== undefined) {
         // Hand-mirrors api/src/lib/task-group-labels.js's TASK_GROUP_LABELS — this
         // server can't require() the API package's lib, same convention group-label.js
@@ -4793,6 +4793,37 @@ async function startChainedTaskSession(launch, { sessions, backend, projectPath 
   return true;
 }
 
+// Listen before any async setup so a client can send its kickoff as soon as the socket
+// opens. An abandoned handshake never enters the session registry or reserves a slot.
+function receiveTerminalPrompt(ws) {
+  return new Promise(resolve => {
+    const timer = setTimeout(refuse, 15000);
+    function finish(prompt) {
+      clearTimeout(timer);
+      ws.off('message', onMessage);
+      ws.off('close', onClose);
+      resolve(prompt);
+    }
+    function onClose() { finish(null); }
+    function refuse() {
+      finish(null);
+      _sendIfOpen(ws, { type: 'error', code: 'EKICKOFF', message: 'Could not read the task start message. Start the task again.' });
+      ws.close();
+    }
+    function onMessage(raw, isBinary) {
+      let frame;
+      try { if (!isBinary) frame = JSON.parse(raw); } catch { /* invalid kickoff */ }
+      if (frame?.type === 'terminal-start' && typeof frame.prompt === 'string' && frame.prompt.length > 0) {
+        finish(frame.prompt);
+      } else {
+        refuse();
+      }
+    }
+    ws.once('message', onMessage);
+    ws.once('close', onClose);
+  });
+}
+
 async function handleConnection(ws, req, sessions, getActiveBackend, onAttentionNeeded, onAttentionCleared, getBackendForPath = null) {
   sleepWatchdogSessions = sessions;
   const url = new URL(req.url, `http://${req.headers.host}`);
@@ -4804,7 +4835,11 @@ async function handleConnection(ws, req, sessions, getActiveBackend, onAttention
   const sessionId = isProjectChatId(taskId) ? taskId : (tabId || taskId);
   const chatIdentity = isAgentChatId(taskId) || isAgentChatId(sessionId) ? projectContextIdentity(projectPath) : undefined;
   const sessionKey = sessKey(sessionId, projectPath, chatIdentity);
-  const prompt = url.searchParams.get('prompt') || '';
+  let prompt = url.searchParams.get('prompt') || ''; // Older clients put the kickoff in the URL.
+  if (url.searchParams.get('startTerminal') === '1') {
+    prompt = await receiveTerminalPrompt(ws);
+    if (prompt === null) return;
+  }
   const terminateOnConnect = url.searchParams.get('terminate') === '1';
   const resumePausedOnConnect = url.searchParams.get('resumePaused') === '1';
   const reconnectOnly = url.searchParams.get('reconnect') === '1'; // objective chat reattach — never starts a session

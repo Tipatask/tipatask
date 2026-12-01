@@ -91,6 +91,64 @@ const addRule = (dialog, field) => {
   add.dispatchEvent(new Event('change', { bubbles: true }));
 };
 
+test('work presets show all eight domains and save the project-bound selection in every locale', async () => {
+  const project = profileStub({ projectPresets: ['science'] });
+  let refuse = true;
+  project.update = async (fields, context) => {
+    assert.equal(context, 'ctx');
+    if (refuse) throw new Error('offline');
+    project.set(fields);
+    return { project: fields };
+  };
+  await withSettings(project, async ({ profile, setLocale, t }) => {
+    for (const locale of ['en', 'uk', 'zh', 'es']) {
+      setLocale(locale);
+      project.set({ projectPresets: ['science'] });
+      await profile.refreshDesktopProfile(true);
+      const group = $('#settings-presets-options');
+      const inputs = [...group.querySelectorAll('input')];
+      const selected = () => inputs.filter(input => input.checked).map(input => input.value);
+      assert.deepEqual(inputs.map(input => input.value), ['software', 'science', 'marketing', 'sales', 'finance', 'health', 'home', 'personal-growth']);
+      assert.doesNotMatch($('#settings-presets-row').textContent, /settings\.presets|wizard\.work|btn\.save/);
+      assert.deepEqual(selected(), ['science']);
+      const save = $('#settings-presets-save');
+      inputs[1].click();
+      assert.equal(save.disabled, true);
+      inputs[0].click();
+      assert.equal(save.disabled, false);
+      refuse = true;
+      await save.onclick();
+      assert.equal($('#settings-presets-message').textContent, t('settings.presetsSaveFailed', { msg: 'offline' }));
+      assert.match($('#settings-presets-message').textContent, /offline/);
+      assert.equal(save.disabled, false);
+      refuse = false;
+      await save.onclick();
+      assert.equal($('#settings-presets-message').textContent, t('profile.saved'));
+      assert.equal(save.disabled, true);
+      await profile.refreshDesktopProfile(true);
+      assert.deepEqual([...group.querySelectorAll('input:checked')].map(input => input.value), ['software']);
+    }
+    project.set({ editable: false });
+    await profile.refreshDesktopProfile(true);
+    assert.ok([...$('#settings-presets-options').querySelectorAll('input')].every(input => input.disabled));
+    assert.equal($('#settings-presets-save').hidden, true);
+  });
+});
+
+test('a saved selection can retry a failed checkout refresh without editing the selection', async () => {
+  const project = profileStub({ projectPresets: ['science'], presetRefreshError: 'disk full' });
+  project.update = async (fields) => ({ project: { ...fields, presetRefreshError: null } });
+  await withSettings(project, async ({ profile }) => {
+    await profile.refreshDesktopProfile(true);
+    const save = $('#settings-presets-save');
+    assert.equal(save.disabled, false);
+    assert.match($('#settings-presets-message').textContent, /disk full/);
+    await save.onclick();
+    assert.equal(save.disabled, true);
+    assert.equal($('#settings-presets-message').textContent, 'Changes saved.');
+  });
+});
+
 test('one preview: the logo when there is one, otherwise the initials on the brand color, never both', async () => {
   const project = profileStub({ logo: LOGO, identity: { display_initials: 'DM', initials: 'DM', brand_color: '#1F2F5C', logo_url: '/api/projects/2/logo?v=1' } });
   await withSettings(project, async ({ profile, identity, flush }) => {
@@ -148,6 +206,34 @@ test('identity rows: Initials, Brand color and Project logo on the Settings grid
     assert.equal($('[data-file-name]').hidden, true);
     assert.equal($('#settings-project-profile .project-rules'), null, 'the policy is not part of the identity section');
   });
+});
+
+// (TPT9495) The logo row's Choose logo / Remove and the identity Save share one sizing rule. A
+// block inserted between the two selectors of that list once put the logo row's buttons into the
+// Presets grid rule (display: grid; width: 100%), stretching both across the whole row. Parsed
+// like the styles.css case in board-overlay-dialogs.test.js.
+test('styles.css: both identity button selectors share the control-height rule; the Presets options are rules of their own', () => {
+  const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, sel, body]) => ({
+    selectors: sel.split(/,(?![^(]*\))/).map(s => s.trim()).filter(Boolean),
+    body,
+  }));
+  const IDENTITY_BUTTONS = ['.project-identity-row .settings-row-btn', '#settings-identity-save-row .settings-row-btn'];
+  const sizing = rules.filter(r => r.selectors.some(s => IDENTITY_BUTTONS.includes(s)) && /(?:^|[;\s])height\s*:/.test(r.body));
+  assert.equal(sizing.length, 1, `one rule sets the identity buttons' height, found: ${sizing.map(r => r.selectors.join(', ')).join(' | ')}`);
+  assert.deepEqual(sizing[0].selectors, IDENTITY_BUTTONS, 'the logo row buttons and the identity Save share that rule, and nothing else does');
+  assert.match(sizing[0].body, /(?:^|[;\s])box-sizing\s*:\s*border-box/);
+  assert.match(sizing[0].body, /(?:^|[;\s])height\s*:\s*var\(--settings-control-h\)/);
+
+  const presets = rules.filter(r => r.selectors.some(s => s.startsWith('#settings-presets-options')));
+  assert.ok(presets.length > 0, 'styles.css styles the Presets options');
+  for (const rule of presets) {
+    assert.deepEqual(rule.selectors.filter(s => !s.startsWith('#settings-presets-options')), [],
+      `the Presets rule "${rule.selectors.join(', ')}" selects only the Presets options`);
+  }
+  const grid = presets.find(r => r.selectors.length === 1 && r.selectors[0] === '#settings-presets-options');
+  assert.ok(grid, '#settings-presets-options is a rule of its own');
+  assert.match(grid.body, /(?:^|[;\s])display\s*:\s*grid/);
 });
 
 test('Save sends only the fields that differ from the saved identity', async () => {
@@ -382,8 +468,8 @@ test('the setup wizards list no empty policy block', async () => {
   await withSettings(profileStub(), async ({ identity, t }) => {
     assert.equal(identity.policyMarkup({ rules: {} }), '');
     assert.equal(identity.policyMarkup(null), '');
-    assert.match(identity.policyMarkup({ company: { name: 'Atlas' }, rules: { sprint_sort_order: { value: 'desc', source: 'company' } } }),
-      new RegExp(`${t('board.sprintOrderDesc')}.*Atlas`));
+    assert.match(identity.policyMarkup({ company: { name: 'Atlas' }, rules: { sprints_enabled: { value: true, source: 'company' } } }),
+      new RegExp(`${t('profile.on')}.*Atlas`));
   });
 });
 

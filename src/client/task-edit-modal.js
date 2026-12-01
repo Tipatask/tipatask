@@ -27,6 +27,7 @@ import { showActionConfirm } from './action-confirm.js';
 import { buildTaskModeOptions, normalizePermissionMode, effectivePermissionMode, normalizeCowboyScope, cowboyModeOptions } from './permission-mode.js';
 import { renderPermissionModeSelect, bindPermissionModeSelect } from './permission-mode-select.js';
 import { activateDialogFocus } from './dialog-focus.js';
+import { openImageLightbox, isImageLightboxOpen } from './image-lightbox.js';
 import { embedMenuHtml, attachEmbedMenu, attachFileDrop, closeOpenEmbedMenu, renderAttachmentStrip } from './embed-menu.js';
 import { stripPendingImageRefsAt } from './task-chat-model.js';
 import { tidyImageBlocks } from './attachment-markup.js';
@@ -561,7 +562,8 @@ function _renderCommentBody(comment) {
   const expanded = !!_modalState?.expandedCitations?.has(id);
   const quoteId = `comment-citation-${id}`;
   const quoteHtml = renderMarkdown(_cleanCommentMarkdown(reply.quote)); // sanitized by renderMarkdown()
-  // One line of markup on purpose: .comment-body keeps whitespace (pre-wrap).
+  // (TPT9481) The quote is rendered Markdown inside the body's .task-desc-md box, so the shared
+  // description rules style its chips, lists and code as they do the reply's own text.
   return `<div class="comment-citation${expanded ? ' is-expanded' : ''}" data-cited-comment-id="${reply.commentId}">`
     + (reply.author ? `<span class="comment-citation-author">${escapeAttr(reply.author)}</span>` : '')
     + `<blockquote class="comment-citation-text" id="${quoteId}">${quoteHtml}</blockquote>`
@@ -619,6 +621,9 @@ function _renderCommentItem(comment) {
   const actions = editBtn || replyBtn ? `<div class="comment-actions">${editBtn}${replyBtn}</div>` : '';
   // (TPT9340) Every body with a real id carries a Show more / Show less toggle, hidden until
   // _syncCommentClamps() measures the body as long; the clamp itself is applied there too.
+  // (TPT9481) The body is rendered Markdown in a .task-desc-md box, like the description above
+  // it: inline code and @file references are chips, fenced code a tinted block, lists keep their
+  // markers inside the text column (styles.css, task-desc-md.test.js).
   const id = _commentId(comment);
   const bodyId = id > 0 ? `comment-body-${id}` : '';
   const expanded = !!_modalState?.expandedComments?.has(id);
@@ -632,7 +637,7 @@ function _renderCommentItem(comment) {
          <button type="button" class="comment-edit-cancel" data-act="cancel">${t('btn.cancel')}</button>
          <button type="button" class="comment-edit-save" data-act="save">${t('btn.save')}</button>
        </div>`
-    : `<div class="comment-body"${bodyId ? ` id="${bodyId}"` : ''}${_canEditComment(comment) ? ' data-act="edit"' : ''}>${_renderCommentBody(comment)}</div>${clampToggle}`;
+    : `<div class="comment-body task-desc-md"${bodyId ? ` id="${bodyId}"` : ''}${_canEditComment(comment) ? ' data-act="edit"' : ''}>${_renderCommentBody(comment)}</div>${clampToggle}`;
   return `
     <div class="comment-item" data-comment-id="${escapeAttr(comment?.id || '')}" data-comment-type="${escapeAttr(comment?.comment_type || 'comment')}">
       <div class="comment-avatar">${escapeAttr(_commentInitial(name))}</div>
@@ -1068,11 +1073,10 @@ async function _openTaskEditModalImpl(taskId, callbacks = {}) {
     void deferred.configP.then((cfg) => {
       if (!cfg || _modalState?.taskId !== taskId) return;
       _modalState.projectConfig = cfg; // commitAgentChoice() reads this live (5590-ish)
-      commands.setCachedProjectConfig(cfg); // warms the module-lifetime cache for New Task + next open
-      const modalEl = document.getElementById('task-edit-modal');
-      const modelSel = modalEl?.querySelector('.modal-agent-model-select');
-      if (!modalEl || document.activeElement === modelSel) return; // same guard as C1505 below
-      _applyModalAgentModelVisibility(modalEl, _modalState.draft.agentAssignee || '', _modalState.draft, cfg, { hideBrowserTools: !!_modalState.callbacks.preloadedTask });
+      // Warms the module-lifetime cache for New Task + next open; (TPT9457) the Agent menu's
+      // "Project default" rows read it (taskAgentMenu()).
+      commands.setCachedProjectConfig(cfg);
+      _refreshModalAgentFields(document.getElementById('task-edit-modal'));
     });
     void deferred.listP.then(() => {
       if (_modalState?.taskId !== taskId) return;
@@ -1081,17 +1085,14 @@ async function _openTaskEditModalImpl(taskId, callbacks = {}) {
       _syncModalStartDependencyState(modalEl, _modalState.draft);
     });
   }
-  // (C1505) Warm the live model registry and repaint the Model select in place — not part of
+  // (C1505) Warm the live model registry and repaint the Agent menu in place — not part of
   // the pre-paint Promise.all above, since a cold probe can take up to ~1.5s (model-registry.js
   // TTL/timeout notes) and this open path is already round-trip-bound (see perf comment above).
-  // Renders from _modalState.draft, so an already-picked model survives the repaint; skipped
-  // outright while the select itself is focused so an open dropdown is never yanked away.
+  // Renders from _modalState.draft, so an already-picked model survives the repaint; (TPT9457)
+  // skipped while the menu is open, so it is never yanked away.
   void ensureAgentModels().then(() => {
     if (_modalState?.taskId !== taskId) return;
-    const modalEl = document.getElementById('task-edit-modal');
-    const modelSel = modalEl?.querySelector('.modal-agent-model-select');
-    if (!modalEl || document.activeElement === modelSel) return;
-    _applyModalAgentModelVisibility(modalEl, _modalState.draft.agentAssignee || '', _modalState.draft, _modalState.projectConfig || {}, { hideBrowserTools: !!_modalState.callbacks.preloadedTask });
+    _refreshModalAgentFields(document.getElementById('task-edit-modal'));
   });
   // (C1520) Re-check membership on every modal open — fire-and-forget, never
   // awaited (this open path is already round-trip-bound, see the C1505 perf
@@ -1138,44 +1139,6 @@ function _clearTaskActivityOnOpen(taskId) {
       unmarkActivityRead(taskId, ids); // request never completed — assume nothing was marked
       syncActivityChips();
     });
-}
-
-// ── C981: full-size image lightbox for thumbnail-capped description/comment
-// images. Escape/backdrop-click close only the lightbox — the Escape listener
-// runs in the CAPTURE phase and stops propagation so template.html's
-// bubble-phase document Escape handler (closeTaskEditModal) never fires while
-// the lightbox is open. ──
-let _imgLightboxOverlay = null;
-function _openImageLightbox(src, alt) {
-  if (_imgLightboxOverlay) return; // already open
-  const overlay = document.createElement('div');
-  overlay.className = 'img-lightbox-overlay';
-  overlay.setAttribute('role', 'dialog');
-  overlay.setAttribute('aria-modal', 'true');
-  overlay.setAttribute('aria-label', t('modal.imagePreview'));
-  overlay.tabIndex = -1;
-  const img = document.createElement('img');
-  img.className = 'img-lightbox-img';
-  img.src = src;
-  img.alt = alt || 'Image preview';
-  overlay.appendChild(img);
-  document.body.appendChild(overlay);
-  const focusHandle = activateDialogFocus({ root: overlay, initialFocus: () => overlay });
-  _imgLightboxOverlay = overlay;
-  const close = () => {
-    overlay.remove();
-    focusHandle.close();
-    _imgLightboxOverlay = null;
-    document.removeEventListener('keydown', onKey, true);
-  };
-  const onKey = (e) => {
-    if (e.key !== 'Escape') return;
-    close();
-    e.preventDefault();
-    e.stopPropagation();
-  };
-  overlay.addEventListener('click', close);
-  document.addEventListener('keydown', onKey, true);
 }
 
 // (C1392) force-close stays fully SYNCHRONOUS on purpose: the diff-mode "Open live task"
@@ -1351,11 +1314,14 @@ function _browserToolCheckboxHtml(id, labelText, disabled) {
 // objective-chat proposal-edit modal, where model + design-mode are now editable (they live
 // on the draft and ride onSavePreview back to proposal.task) but browser tools are a
 // project-level MCP_BROWSER_TOOLS setting written immediately, with no draft/Save gating.
-export function _agentModelControlHtml(assignee, draft, projectConfig, { hidden = false, hideBrowserTools = false, disabled = false } = {}) {
+// (TPT9457) `modelEffortRows: false` leaves the Model and Effort rows out: the Task Edit modal
+// picks both in its Agent menu's flyouts (_agentPickerHtml()); the New Task form keeps the rows.
+export function _agentModelControlHtml(assignee, draft, projectConfig, { hidden = false, hideBrowserTools = false, disabled = false, modelEffortRows = true } = {}) {
   const supportsModel = assignee === 'claude' || assignee === 'codex';
-  return `
+  const modelEffortHtml = modelEffortRows ? `
             <div class="modal-field-row modal-agent-model-row"${hidden || !supportsModel ? ' hidden' : ''}><label>${t('field.model')}</label><select class="modal-agent-model-select" data-agent="${escapeAttr(supportsModel ? assignee : '')}"${disabled ? ' disabled' : ''}>${_modelOptionsForAgent(assignee, draft, projectConfig)}</select></div>
-            <div class="modal-field-row modal-effort-row"${hidden || !supportsModel ? ' hidden' : ''}><label>${t('field.effort')}</label><select class="modal-effort-select" title="${escapeAttr(t('tooltip.effort'))}"${disabled ? ' disabled' : ''}>${_effortOptionsHtml(draft)}</select></div>
+            <div class="modal-field-row modal-effort-row"${hidden || !supportsModel ? ' hidden' : ''}><label>${t('field.effort')}</label><select class="modal-effort-select" title="${escapeAttr(t('tooltip.effort'))}"${disabled ? ' disabled' : ''}>${_effortOptionsHtml(draft)}</select></div>` : '';
+  return `${modelEffortHtml}
             <div class="modal-field-row modal-claude-design-row"${hidden || assignee !== 'claude' ? ' hidden' : ''}><label>${t('field.designMode')}</label><input type="checkbox" class="modal-claude-design-mode"${draft.claudeDesignMode ? ' checked' : ''}${disabled ? ' disabled' : ''} title="${escapeAttr(t('tooltip.designMode'))}"></div>
             <div class="modal-field-row modal-codex-browser-row"${hidden || hideBrowserTools || assignee !== 'codex' ? ' hidden' : ''}><label>${t('field.browserTools')}</label><span class="modal-browser-tools" title="${escapeAttr(t('tooltip.browserTools'))}">${_browserToolCheckboxHtml('playwright', t('label.playwright'), disabled)}${_browserToolCheckboxHtml('chrome-devtools', t('label.chromeDevtools'), disabled)}</span></div>`;
 }
@@ -1411,7 +1377,7 @@ function _renderTaskEditModal() {
   const canEditText = !readOnly && !isInProgressName(draft.status);
   const agentLocked = commands.isAgentLocked(draft.status) || readOnly;
 
-  const agentPickerHtml = commands.renderAgentPicker('agentAssignee', draft.agentAssignee || '', agentLocked, commands._taskAgentPickerOptions(), draft.piModel);
+  const agentPickerHtml = _agentPickerHtml(draft);
 
   // Derive assignee once for conditional model visibility
   const assignee = draft.agentAssignee || '';
@@ -1480,20 +1446,20 @@ function _renderTaskEditModal() {
       <div class="diff-col" data-diff-side="old">
         <div class="diff-col-label">${escapeAttr(t('diff.current'))}</div>
         <div class="diff-title-display" data-diff-side="old"></div>
-        <div class="modal-desc-display" data-diff-side="old"></div>
+        <div class="modal-desc-display task-desc-md" data-diff-side="old"></div>
       </div>
       <div class="diff-col" data-diff-side="new">
         <div class="diff-col-label">${escapeAttr(t('diff.proposed'))}<span class="diff-change-badge" hidden></span></div>
         <div class="diff-title-display" data-diff-side="new"${canEditText ? ` role="button" tabindex="0" aria-label="${escapeAttr(t('modal.editTitle'))}"` : ''}></div>
         <input class="modal-title-input" type="text" aria-label="${escapeAttr(t('field.title'))}" value="${escapeAttr(draft.title)}" hidden>
-        <div class="modal-desc-display" data-diff-side="new"${canEditText ? ` role="button" tabindex="0" aria-label="${escapeAttr(t('modal.editDescription'))}"` : ''}></div>
+        <div class="modal-desc-display task-desc-md" data-diff-side="new"${canEditText ? ` role="button" tabindex="0" aria-label="${escapeAttr(t('modal.editDescription'))}"` : ''}></div>
       </div>
     </div>
     ${descEmbedHtml}
     <div class="diff-meta-row" hidden></div>
   ` : `
     <input class="modal-title-input" type="text" aria-label="${escapeAttr(t('field.title'))}" value="${escapeAttr(draft.title)}">
-    <div class="modal-desc-display" id="modal-desc-display"${canEditText ? ` role="button" tabindex="0" aria-label="${escapeAttr(t('modal.editDescription'))}"` : ''}>${_renderDescriptionHtml(draft.description)}</div>
+    <div class="modal-desc-display task-desc-md" id="modal-desc-display"${canEditText ? ` role="button" tabindex="0" aria-label="${escapeAttr(t('modal.editDescription'))}"` : ''}>${_renderDescriptionHtml(draft.description)}</div>
     <button type="button" class="modal-desc-toggle" aria-controls="modal-desc-display" aria-expanded="false" hidden><span class="modal-desc-toggle-label">${t('modal.showDescription')}</span>${_CITATION_CHEVRON_SVG}</button>
     ${descEmbedHtml}
   `;
@@ -1539,8 +1505,8 @@ function _renderTaskEditModal() {
             </section>
             <section class="modal-field-group" data-group="agent">
               <div class="modal-field-group-title">${t('modal.groupAgent')}</div>
-            <div class="modal-field-row"><label>${t('field.agent')}</label>${agentPickerHtml}</div>
-            ${_agentModelControlHtml(assignee, draft, projectConfig, { hideBrowserTools: isPreviewTask, disabled: agentLocked })}
+            <div class="modal-field-row modal-agent-row"><label id="modal-agent-label">${t('field.agent')}</label>${agentPickerHtml}<span id="modal-agent-hint" hidden>${escapeAttr(t('modal.agentHint'))}</span></div>
+            ${_agentModelControlHtml(assignee, draft, projectConfig, { hideBrowserTools: isPreviewTask, disabled: agentLocked, modelEffortRows: false })}
             ${!isPreviewTask ? `<div class="modal-field-row"><label for="modal-permission-mode">${t('field.permissionMode')}</label>${renderPermissionModeSelect({ name: 'modal-permission-mode', options: buildTaskModeOptions(draft.agentPermissionMode !== undefined ? draft.agentPermissionMode : draft.agent_permission_mode, projectPermissionMode(), t), t })}</div>
             ${_cowboyModeRowHtml(draft, readOnly)}` : ''}
             </section>
@@ -1783,6 +1749,62 @@ export function _applyModalAgentModelVisibility(modal, assignee, draft, projectC
   if (browserRow) browserRow.hidden = hideBrowserTools || a !== 'codex';
 }
 
+// (TPT9457) The General tab's Agent field: the shared agent picker with the bulk bar's flyout
+// menu (renderAgentPicker() `menu`, built by the board's taskAgentMenu()). One row per agent; each
+// agent with models opens a flyout of "Project default" and its models by name, and Claude Code
+// and Codex list their effort levels below. The trigger names the agent, its model and the
+// effort. Locked — the same trigger, no menu — while the agent is locked (in progress, canceled)
+// or the task is read-only. One builder for the render and every re-render
+// (_syncModalAgentPicker()).
+function _agentPickerHtml(draft) {
+  const locked = commands.isAgentLocked(draft.status) || _isModalReadOnly(draft);
+  return commands.renderAgentPicker('agentAssignee', draft.agentAssignee || '', locked, commands._taskAgentMenuIds(), null, { menu: commands.taskAgentMenu(draft, _modalState?.projectConfig) });
+}
+
+// (TPT9457) The trigger's accessible name is the row label plus what it shows (agent, model,
+// effort), and an unlocked trigger is described by the flyout hint (also its title, after a Pi pin
+// hint). A pick goes to the handler _attachModalHandlers() keeps on _modalState.
+function _wireModalAgentPicker(picker) {
+  if (!picker) return;
+  const trigger = picker.querySelector('.agent-picker-trigger');
+  if (trigger) {
+    trigger.id = 'modal-agent-trigger';
+    trigger.setAttribute('aria-labelledby', 'modal-agent-label modal-agent-trigger');
+    if (!picker.classList.contains('agent-picker--disabled')) {
+      trigger.setAttribute('aria-describedby', 'modal-agent-hint');
+      trigger.title = [trigger.title, t('modal.agentHint')].filter(Boolean).join('\n');
+    }
+  }
+  picker.querySelector('.agent-picker-dropdown')?.setAttribute('aria-labelledby', 'modal-agent-label');
+  commands.initAgentPicker(picker, { onChange: (value, pick) => _modalState?._onAgentPick?.(value, pick) });
+}
+
+// (TPT9457) Re-renders the Agent field from the draft: after a pick (initAgentPicker() repaints
+// the trigger with the agent only), after a status change (the lock), and — `refresh` — once fresh
+// project defaults or models arrive, which leaves an open menu alone like the bulk bar's refresh.
+// Keyboard focus on the old trigger moves to the new one.
+function _syncModalAgentPicker(modal, { refresh = false } = {}) {
+  const old = modal?.querySelector('.agent-picker[data-name="agentAssignee"]');
+  if (!old || !_modalState) return;
+  if (refresh && old._portaledDropdown) return;
+  const hadFocus = old.contains(document.activeElement);
+  const tmp = document.createElement('div');
+  tmp.innerHTML = _agentPickerHtml(_modalState.draft);
+  const next = tmp.firstElementChild;
+  old.replaceWith(next);
+  _wireModalAgentPicker(next);
+  if (hadFocus) next.querySelector('.agent-picker-trigger')?.focus();
+}
+
+// (C1505/TPT9457) Fresh project defaults or the live model registry: the Agent menu re-renders
+// (its "Project default" rows and model lists) and the Design mode / Browser tools rows follow the
+// agent.
+function _refreshModalAgentFields(modalEl) {
+  if (!modalEl || !_modalState) return;
+  _syncModalAgentPicker(modalEl, { refresh: true });
+  _applyModalAgentModelVisibility(modalEl, _modalState.draft.agentAssignee || '', _modalState.draft, _modalState.projectConfig || {}, { hideBrowserTools: !!_modalState.callbacks.preloadedTask });
+}
+
 // ── (C1470) Map a click inside the rendered .modal-desc-display onto an offset in
 //    rawMarkdown, so entering edit mode lands the caret near the clicked word instead
 //    of always at 0. document.caretRangeFromPoint is the standard/Chromium API;
@@ -1904,23 +1926,18 @@ function _applyModalLockState(modal, draft) {
     });
   }
 
-  // (TPT55) Agent-model select + Claude design-mode checkbox carry a `disabled` attribute
-  // baked in at render time from the `agentLocked` local (_renderTaskEditModal — same
-  // predicate as below). Unlike the agent picker (rebuilt in place) and the member combo
-  // (setDisabled()), these two had no live re-sync, so switching status back to a pending
-  // role inside an already-open modal left them stuck disabled from the prior in_progress/
-  // canceled/read-only render. Re-derive and reapply here so status changes take effect
-  // immediately; the call from _renderTaskEditModal() itself is a no-op since it recomputes
-  // the identical value the markup already used.
+  // (TPT55) The Claude design-mode checkbox carries a `disabled` attribute baked in at render
+  // time from the `agentLocked` local (_renderTaskEditModal — same predicate as below). Unlike
+  // the agent picker (re-rendered by _syncModalAgentPicker(), which carries the model and effort
+  // since TPT9457) and the member combo (setDisabled()), it had no live re-sync, so switching
+  // status back to a pending role inside an already-open modal left it stuck disabled from the
+  // prior in_progress/canceled/read-only render. Re-derive and reapply here so status changes
+  // take effect immediately; the call from _renderTaskEditModal() itself is a no-op since it
+  // recomputes the identical value the markup already used.
   const agentLocked = commands.isAgentLocked(draft.status) || _isModalReadOnly(draft);
-  const modelSelect = modal.querySelector('.modal-agent-model-select');
   const designModeCb = modal.querySelector('.modal-claude-design-mode');
-  if (modelSelect) modelSelect.disabled = agentLocked;
   if (designModeCb) designModeCb.disabled = agentLocked;
-  // (TPT285) Effort select — same live re-sync.
-  const effortSelect = modal.querySelector('.modal-effort-select');
-  if (effortSelect) effortSelect.disabled = agentLocked;
-  // (TPT95) Same live re-sync as the two above.
+  // (TPT95) Same live re-sync as the checkbox above.
   modal.querySelectorAll('.modal-browser-tool').forEach(cb => { cb.disabled = agentLocked; });
   _syncDescEmbed(modal); // (TPT9346) the description's Embed row follows the description lock
 }
@@ -2015,17 +2032,16 @@ function _attachModalHandlers(modal) {
     // Permission changes configure the next run, including while a session is active.
     _modalState._permissionModeSelect.disabled = _isModalReadOnly(_modalState.draft);
   }
-  const commitAgentChoice = (value, { piModel } = {}) => {
-    commands._applyAgentPickerSelection(_modalState.draft, value, { piModel });
-    _applyModalAgentModelVisibility(
-      modal,
-      _modalState.draft.agentAssignee || '',
-      _modalState.draft,
-      _modalState.projectConfig || {},
-      { hideBrowserTools: !!_modalState.callbacks.preloadedTask },
-    );
+  // (TPT9457) One pick in the Agent menu: the agent, plus its model or the effort when the pick
+  // came from a flyout (_applyAgentMenuPick()). The picker then re-renders from the draft, so its
+  // trigger names all three, and the Design mode / Browser tools rows follow the agent.
+  const commitAgentChoice = (value, pick = {}) => {
+    commands._applyAgentMenuPick(_modalState.draft, value, pick);
+    _syncModalAgentPicker(modal);
+    _applyModalAgentModelVisibility(modal, _modalState.draft.agentAssignee || '', _modalState.draft, _modalState.projectConfig || {}, { hideBrowserTools: !!_modalState.callbacks.preloadedTask });
     upd();
   };
+  _modalState._onAgentPick = commitAgentChoice;
   const switchTab = (tab) => {
     modal.querySelectorAll('.modal-tab-btn').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.tab === tab);
@@ -2083,7 +2099,8 @@ function _attachModalHandlers(modal) {
     if (!img.closest('.modal-desc-display') && !img.closest('.comment-item')) return;
     e.preventDefault();
     e.stopPropagation();
-    _openImageLightbox(img.currentSrc || img.src, img.alt);
+    // The shared lightbox (image-lightbox.js): Escape or a click closes only it, never the modal.
+    openImageLightbox(img.currentSrc || img.src, { alt: img.alt });
   }, true);
 
   // Title
@@ -2258,9 +2275,11 @@ function _attachModalHandlers(modal) {
       // toggling mid-dictation still blurs via other paths) — keep editor open while
       // recording live, else field ripped out from under createLiveInserter. (TPT9346) Same for
       // the native file dialog the Embed control opens: some engines blur the field while it is
-      // up, and the picked file goes in at this editor's caret.
-      if (micHandle?.isActive || st._descPickerOpen) { upd(); return; }
-      // (TPT9410) Tab onto a tile's × in the attachment strip keeps the editor open.
+      // up, and the picked file goes in at this editor's caret. (TPT9433) And under the image
+      // preview a strip tile opens (image-lightbox.js), which takes the focus while it is up and
+      // gives it back to that tile.
+      if (micHandle?.isActive || st._descPickerOpen || isImageLightboxOpen()) { upd(); return; }
+      // (TPT9410) Tab onto a tile in the attachment strip keeps the editor open.
       if (e.relatedTarget && strip?.contains(e.relatedTarget)) { upd(); return; }
       editor.close();
     });
@@ -2269,7 +2288,7 @@ function _attachModalHandlers(modal) {
     strip?.addEventListener('focusout', (e) => {
       if (closed || _modalState !== st || !ta.isConnected) return;
       if (e.relatedTarget && (e.relatedTarget === ta || strip.contains(e.relatedTarget))) return;
-      if (micHandle?.isActive || st._descPickerOpen) return;
+      if (micHandle?.isActive || st._descPickerOpen || isImageLightboxOpen()) return;
       editor.close();
     });
     strip?.addEventListener('keydown', (e) => {
@@ -2300,7 +2319,9 @@ function _attachModalHandlers(modal) {
   // (TPT9346) The Embed control under the description (embed-menu.js) and files dropped on the
   // rendered description. The menu moves to <body> — the scroll body would clip it; pressing the
   // trigger or a row leaves an open editor focused, and the editor stays open while the file
-  // dialog is up. No row for a read-only task; a locked description (.field-locked) takes no drop.
+  // dialog is up. No row for a read-only task. (TPT9469) A locked description takes no drop: it
+  // stays readable and scrollable (styles.css .modal-desc-display.field-locked), so the lock is
+  // asked here on every drag rather than left to pointer-events.
   const embedWrap = modal.querySelector('.modal-desc-embed .embed-menu-wrap');
   if (embedWrap) {
     attachEmbedMenu(embedWrap, descTarget, {
@@ -2310,7 +2331,11 @@ function _attachModalHandlers(modal) {
       onPickerOpen: () => { formState._descPickerOpen = true; },
       onPickerClose: () => { formState._descPickerOpen = false; },
     });
-    attachFileDrop(descDisplay, descTarget, descUploads);
+    attachFileDrop(descDisplay, descTarget, {
+      ...descUploads,
+      accepts: () => _modalState === formState
+        && !isInProgressName(formState.draft.status) && !_isModalReadOnly(formState.draft),
+    });
   }
 
   // (TPT9340) Show description / Hide description under the description clamped on the Comments
@@ -2340,23 +2365,8 @@ function _attachModalHandlers(modal) {
     // (TPT307) Header status pill is tinted from --status-color — recolor live, like a card's pill.
     statusSelect.style.setProperty('--status-color', statusColor(statusSelect.value));
     _applyModalLockState(modal, _modalState.draft);
-    const slot = modal.querySelector('.modal-field-row .agent-picker[data-name="agentAssignee"]')?.parentElement;
-    if (slot) {
-      const oldPicker = slot.querySelector('.agent-picker[data-name="agentAssignee"]');
-      if (oldPicker) {
-        const tmp = document.createElement('div');
-        tmp.innerHTML = commands.renderAgentPicker(
-          'agentAssignee',
-          _modalState.draft.agentAssignee || '',
-          commands.isAgentLocked(_modalState.draft.status),
-          commands._taskAgentPickerOptions(),
-          _modalState.draft.piModel,
-        );
-        const newPicker = tmp.firstElementChild;
-        oldPicker.replaceWith(newPicker);
-        commands.initAgentPicker(newPicker, { onChange: commitAgentChoice });
-      }
-    }
+    // The Agent field locks and unlocks with the status (_agentPickerHtml()).
+    _syncModalAgentPicker(modal);
     // Sync disabled state of member combo-box with agent-lock rule
     _modalState._memberCombo?.setDisabled(commands.isAgentLocked(_modalState.draft.status));
     upd();
@@ -2374,8 +2384,8 @@ function _attachModalHandlers(modal) {
     }});
   }
 
-  // Agent assignee
-  if (agentPickerEl) commands.initAgentPicker(agentPickerEl, { onChange: commitAgentChoice });
+  // Agent assignee, with its model and effort (TPT9457)
+  _wireModalAgentPicker(agentPickerEl);
 
   // Member assignee — host-agnostic combo-box factory (C1251). Destroy any
   // prior handle first: Reset re-renders the modal and re-runs this whole
@@ -2394,14 +2404,6 @@ function _attachModalHandlers(modal) {
     onUpdate: upd,
   });
 
-  // Agent model — one per-task select, repopulated for Claude or Codex.
-  const agentModelSel = modal.querySelector('.modal-agent-model-select');
-  if (agentModelSel) agentModelSel.addEventListener('change', () => {
-    if (agentModelSel.dataset.agent === 'claude') _modalState.draft.claudeModel = agentModelSel.value || null;
-    if (agentModelSel.dataset.agent === 'codex') _modalState.draft.codexModel = agentModelSel.value || null;
-    upd();
-  });
-
   // C1207 — per-task Claude /design mode checkbox
   const designModeCb = modal.querySelector('.modal-claude-design-mode');
   if (designModeCb) designModeCb.addEventListener('change', () => { _modalState.draft.claudeDesignMode = designModeCb.checked; upd(); });
@@ -2410,10 +2412,6 @@ function _attachModalHandlers(modal) {
   _syncCowboyModeRow(modal, _modalState.draft);
   const cowboyModeSelect = modal.querySelector('.modal-cowboy-mode');
   if (cowboyModeSelect) cowboyModeSelect.addEventListener('change', () => { _modalState.draft.cowboyMode = cowboyModeSelect.value; upd(); });
-
-  // (TPT285) Per-task effort — blank option = null (inherit the agent default).
-  const effortSel = modal.querySelector('.modal-effort-select');
-  if (effortSel) effortSel.addEventListener('change', () => { _modalState.draft.effort = effortSel.value || null; upd(); });
 
   // (TPT95) Codex-only browser-tools checkboxes — project-level MCP_BROWSER_TOOLS, NOT
   // a task field: writes straight to state/config via commands.writeProjectBrowserTools(), never
@@ -3201,6 +3199,13 @@ function _lineHeightPx(el) {
   return parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.5 || 20;
 }
 
+// (TPT9481) The height of a body's text: its scroll height less the card's vertical padding,
+// which lies outside the clamp's twelve lines (.comment-body--clamped is content-box).
+function _textHeightPx(el) {
+  const style = getComputedStyle(el);
+  return el.scrollHeight - (parseFloat(style.paddingTop) || 0) - (parseFloat(style.paddingBottom) || 0);
+}
+
 // (TPT9340) Measures every comment body against the clamp and applies it: a long body is clamped
 // unless its id is in _modalState.expandedComments, and its toggle shows; a short one shows whole
 // with no toggle. Needs layout, so a hidden Comments tab (the list has no width) keeps the state
@@ -3217,7 +3222,7 @@ function _syncCommentClamps(list) {
   }
   if (!rows.length) return;
   const limit = _lineHeightPx(rows[0].body) * (_COMMENT_CLAMP_LINES + _COMMENT_CLAMP_SLACK_LINES);
-  const long = rows.map(({ body }) => body.scrollHeight > limit);
+  const long = rows.map(({ body }) => _textHeightPx(body) > limit);
   const expandedIds = _modalState.expandedComments;
   rows.forEach(({ item, body, toggle }, i) => {
     _applyCommentClamp(body, toggle, !!expandedIds?.has(Number(item.dataset.commentId)), long[i]);

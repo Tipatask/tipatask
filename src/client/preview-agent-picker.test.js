@@ -27,7 +27,9 @@ function sliceFunctionBody(src, needle) {
   return stop === undefined ? src.slice(start) : src.slice(start, stop);
 }
 
-test('_renderTaskEditModal() no longer hides the Agent row or Model/design-mode rows for a preview task', () => {
+// (TPT9457) The model and effort are picked in the Agent row's menu, so the call leaves the
+// Model and Effort rows out for every task, preview or not.
+test('_renderTaskEditModal() no longer hides the Agent row (with its model and effort) or the design-mode row for a preview task', () => {
   const body = sliceFunctionBody(editModalSrc, 'function _renderTaskEditModal(');
   const agentRow = body.split('\n').find((l) => l.includes("t('field.agent')"));
   assert.ok(agentRow, 'expected the Agent field row');
@@ -36,6 +38,7 @@ test('_renderTaskEditModal() no longer hides the Agent row or Model/design-mode 
   assert.ok(modelCall, 'expected the _agentModelControlHtml() call');
   assert.doesNotMatch(modelCall, /hidden:\s*isPreviewTask/, 'model/design-mode rows must not be hidden for a preview task');
   assert.match(modelCall, /hideBrowserTools:\s*isPreviewTask/, 'only the Codex browser-tools row stays hidden');
+  assert.match(modelCall, /modelEffortRows:\s*false/, 'the Agent menu holds the model and effort');
 });
 
 test('_renderTaskEditModal() still hides Comments, Notifications, Start and the context-action bar for a preview task', () => {

@@ -856,12 +856,10 @@ async function initializeProjectSettings({ projectRoot = PROJECT_ROOT, backend }
   const target = backend || require('../server/api-backend').createApiBackend(null, projectRoot);
   try {
     const effective = await target.getEffectiveProjectSettings({ refresh: true, strict: true });
-    // Work presets belong to the project detail row. Recover them once for checkouts
-    // linked by an older app; ordinary project metadata reads stay read-only.
-    const storedPresets = readProjectConfig(projectRoot)?.projectPresets;
-    if ((!Array.isArray(storedPresets) || !storedPresets.length) && target.getProjectSettings) {
+    // Another checkout may have changed the shared work presets since the last connection.
+    if (target.getProjectSettings) {
       try {
-        const project = await target.getProjectSettings();
+        const project = await target.getProjectSettings({ refresh: true, strict: true });
         if (project) require('../server/project-seeder').syncProjectPresets(projectRoot, project, target.getCredentials().baseUrl);
       } catch (err) { console.warn(`[harness] Could not recover project work presets: ${err.message}`); }
     }

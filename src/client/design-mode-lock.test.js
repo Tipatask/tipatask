@@ -4,9 +4,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// Guard live re-enabling of design-mode and model controls after a task
+// Guard live re-enabling of design-mode and agent controls after a task
 // returns to pending. Initial disabled state is set at render time; status
-// changes must resync it without rebuilding the editor.
+// changes must resync it without rebuilding the editor. (TPT9457) The model and
+// effort are picked in the Agent picker's menu, which re-renders with the lock.
 
 const CLIENT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const EDIT_MODAL_PATH = path.join(CLIENT_DIR, 'task-edit-modal.js');
@@ -21,16 +22,23 @@ function sliceFunctionBody(src, needle) {
   return stop === undefined ? src.slice(start) : src.slice(start, stop);
 }
 
-test('_applyModalLockState() re-syncs agent-model select + design-mode checkbox disabled state', () => {
+test('_applyModalLockState() re-syncs the design-mode checkbox disabled state', () => {
   const body = sliceFunctionBody(editModalSrc, 'function _applyModalLockState(');
-  assert.match(body, /\.modal-agent-model-select/, 'expected the model select to be re-synced here');
   assert.match(body, /\.modal-claude-design-mode/, 'expected the design-mode checkbox to be re-synced here');
   assert.match(body, /isAgentLocked\(/, 'expected the same lock predicate the render path uses');
   // (TPT179) The read-only predicate is _isModalReadOnly() = isTaskReadOnly() (teammate's task,
   // C1407) OR callbacks.readOnly; discuss-preview.test.js pins that it still wraps isTaskReadOnly().
   assert.match(body, /_isModalReadOnly\(/, 'expected the read-only predicate folded into the lock too');
-  assert.match(body, /modelSelect\.disabled\s*=/, 'expected the model select .disabled to be reassigned');
   assert.match(body, /designModeCb\.disabled\s*=/, 'expected the design-mode checkbox .disabled to be reassigned');
+  // (TPT9457) The Task Edit modal has no Model or Effort select left to re-sync.
+  assert.doesNotMatch(body, /\.modal-agent-model-select|\.modal-effort-select/);
+});
+
+test('(TPT9457) the Agent picker, with its model and effort, locks on the render predicate at every render', () => {
+  const builder = sliceFunctionBody(editModalSrc, 'function _agentPickerHtml(');
+  assert.match(builder, /const locked = commands\.isAgentLocked\(draft\.status\) \|\| _isModalReadOnly\(draft\);/);
+  assert.match(builder, /commands\.renderAgentPicker\('agentAssignee', draft\.agentAssignee \|\| '', locked,/);
+  assert.match(sliceFunctionBody(editModalSrc, 'function _syncModalAgentPicker('), /_agentPickerHtml\(_modalState\.draft\)/);
 });
 
 test('status change handler still delegates lock re-sync through _applyModalLockState()', () => {
@@ -39,4 +47,5 @@ test('status change handler still delegates lock re-sync through _applyModalLock
   const end = editModalSrc.indexOf('\n  });', start);
   const body = editModalSrc.slice(start, end === -1 ? undefined : end);
   assert.match(body, /_applyModalLockState\(modal, _modalState\.draft\)/, 'status handler must call the shared lock re-sync');
+  assert.match(body, /_syncModalAgentPicker\(modal\)/, 'status handler must re-render the Agent picker with the lock');
 });

@@ -131,7 +131,8 @@ try {
   assert.deepEqual(launchButtons().filter((b) => b.agent === 'pi').map((b) => b.model), [CAPABLE]);
   escape();
 
-  // ── Agent picker: New Task form (the Task Edit modal renders the same option builder) ──
+  // ── Agent picker: New Task form (the Task Edit modal's Agent menu lists the same Pi rows as
+  // Model rows of Pi's flyout: task-edit-agent-menu-dom-runner.mjs) ──
   const pickerOptions = () => [...document.querySelectorAll('#new-task-form .agent-picker[data-name="agentAssignee"] .agent-picker-option')]
     .map((o) => ({ value: o.dataset.value, piModel: o.dataset.piModel || null }));
   const renderForm = (draft) => {
@@ -191,7 +192,9 @@ try {
   }
   // Both the saved id and fallback id are endpoint-defined text, never HTML attributes.
   assertPinDisplays([pi(['provider/"<&model'], [])], 'removed/"<&pin', 'Can’t run tasks — starts on provider/"<&model');
-  assert.equal(document.querySelector('.agent-picker-trigger').attributes.length, 3);
+  // (TPT9493) Besides its title, the trigger announces the listbox it opens.
+  assert.deepEqual([...document.querySelector('.agent-picker-trigger').attributes].map((a) => a.name),
+    ['type', 'class', 'aria-haspopup', 'aria-expanded', 'title']);
 
   state.objectiveProviders = ROW0_TOOLLESS;
   renderForm({ agentAssignee: 'claude', piModel: TOOLLESS });

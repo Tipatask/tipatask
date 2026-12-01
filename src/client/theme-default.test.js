@@ -5,6 +5,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { WORKFLOW_COLOR_SWATCHES } from './status-registry.js';
+import { brandAccentTokens } from './brand-accents.js';
 
 const CLIENT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const read = (name) => fs.readFileSync(path.join(CLIENT_DIR, name), 'utf8');
@@ -718,7 +719,9 @@ test('no other rule outranks the completed-card text and chip rules', () => {
   // which carry no data-status-role at all.
   const elsewhere = (part) => /\[data-status-role=/.test(part) || /\.preview-card\b/.test(part);
   const names = (cls) => (part) => new RegExp(`\\.${cls}(?:--[\\w-]+)?(?![\\w-])`).test(lastCompound(part));
-  const inDesc = (last) => (part) => /\.card-desc\s/.test(part) && last.test(lastCompound(part));
+  // (TPT9469) The description's elements are styled through .task-desc-md, the class .card-desc
+  // carries (task-card.js renderCard()); its rules reach a completed card's description too.
+  const inDesc = (last) => (part) => /\.(?:card-desc|task-desc-md)\s/.test(part) && last.test(lastCompound(part));
   const COLOR = /(?:^|[;\s])color\s*:/;
   const BACKGROUND = /(?:^|[;\s])background(?:-color)?\s*:/;
   const offenders = [];
@@ -745,6 +748,185 @@ test('no other rule outranks the completed-card text and chip rules', () => {
     check(target, 'background', BACKGROUND, styles);
   }
   assert.deepEqual(offenders, [], `rules that would recolour completed-card text: ${offenders.join('; ')}`);
+});
+
+// (TPT9469) A task description reads the same wherever it is shown: the board card, the Task Edit
+// modal and (TPT9480) the subtask board's parent pane and the To-Do drawer all carry .task-desc-md,
+// whose rules draw inline code, fenced code and @file references as chips — the chip's own text
+// colour on its own fill, standing on the card surface every description box sits on
+// (--c-bg-card). In every palette the chip text must clear 4.5:1 on the fill, and the fill must
+// stand off the surface (at least 1.1:1; the palettes give 1.15–1.49), or code blends into prose.
+// The pane's and the drawer's own grounds (--c-bg-sub-nav, --c-bg) come within 1.04:1 of the fill
+// in some palettes, so those boxes paint the card surface as well. (TPT9481) So does a Task Edit
+// comment's body, which carries the class too: the panel's --c-bg comes within 1.03:1 of the fill
+// in seven dark palettes. A reply's quote tints that card (.comment-citation), and the fill stands
+// off the tint as well. (TPT9487) The import previews carry the class too: the Reiterate → Trello
+// modal's preview and the Trello and Gmail wizards' paint the card surface of the panel they sit on
+// (the wizards' own --c-bg came within 1.04:1 of the fill like the drawer's).
+test('rendered description chips clear AA on their fill and stand off the card in every palette', () => {
+  const boardSet = /_DARK_THEMES\s*=\s*new Set\(\[([^\]]*)\]\)/.exec(BOARD);
+  assert.ok(boardSet, 'task-board.js has no _DARK_THEMES set');
+  const darkIds = new Set([...boardSet[1].matchAll(/'([^']+)'/g)].map((m) => m[1]));
+
+  const CHIPS = ['.task-desc-md code', '.task-desc-md pre code', '.task-desc-md .file-ref'];
+  // No .theme-dark twin: the tokens are the palette's own, so one rule serves light and dark.
+  for (const chip of CHIPS) {
+    for (const prop of ['color', 'background']) {
+      assert.equal(ruleValue(`.theme-dark ${chip}`, prop), null, `.theme-dark ${chip} restyles the chip's ${prop}; keep one rule on palette tokens`);
+    }
+  }
+  // Every surface paints the description on the card colour (the board card through --card-bg).
+  assert.equal(ruleValue('.modal-desc-display', 'background'), 'var(--c-bg-card)', 'the modal description left the card surface');
+  assert.equal(ruleValue('.card', '--card-bg'), 'var(--c-bg-card)', 'the open card left the card surface');
+  assert.equal(ruleValue('.parent-task-pane-desc', 'background'), 'var(--c-bg-card)', 'the parent pane description left the card surface');
+  assert.equal(ruleValue('.drawer-desc', 'background'), 'var(--c-bg-card)', 'the To-Do drawer description left the card surface');
+  assert.equal(ruleValue('.comment-body', 'background'), 'var(--c-bg-card)', 'the Task Edit comment body left the card surface');
+  assert.equal(ruleValue('.comment-citation', 'background'), 'var(--c-primary-lighter)', 'the reply quote changed its tint; measure the chips on the new one');
+  for (const panel of ['.trello-import-modal', '.trello-wizard-modal', '.gmail-wizard-modal']) {
+    assert.equal(ruleValue(panel, 'background'), 'var(--c-bg-card)', `${panel} left the card surface its import preview sits on`);
+  }
+  for (const preview of ['.trello-import-preview', '.trello-wizard-preview', '.gmail-wizard-preview']) {
+    assert.equal(ruleValue(preview, 'background'), 'var(--c-bg-card)', `the ${preview} import preview left the card surface`);
+  }
+
+  for (const { id, values } of themePalettes()) {
+    const v = layeredPalette(id, values, darkIds);
+    const surface = resolveColor('var(--c-bg-card)', v);
+    const quote = overRgba(v['--c-primary-lighter'], surface);
+    for (const chip of CHIPS) {
+      // A fenced block's <code> takes the inline chip's text colour.
+      const fgExpr = ruleValue(chip, 'color') ?? ruleValue('.task-desc-md code', 'color');
+      const bgExpr = ruleValue(chip, 'background');
+      assert.ok(fgExpr && bgExpr, `${chip} has no colour or fill`);
+      const fill = resolveColor(bgExpr, v);
+      const text = contrastRatio(resolveColor(fgExpr, v), fill);
+      const standOff = contrastRatio(fill, surface);
+      assert.ok(text >= 4.5, `${id} ${chip} text is ${text.toFixed(2)}:1 on its fill; expected at least 4.5:1`);
+      assert.ok(standOff >= 1.1, `${id} ${chip} fill is ${standOff.toFixed(3)}:1 against the card surface; expected at least 1.1:1`);
+      const inQuote = contrastRatio(fill, quote);
+      assert.ok(inQuote >= 1.1, `${id} ${chip} fill is ${inQuote.toFixed(3)}:1 against a reply quote's tint; expected at least 1.1:1`);
+    }
+  }
+});
+
+// (TPT9479) A web link in a task description or (TPT9481, whose body carries the class) a Task
+// Edit comment is accent text (.task-desc-md a): --c-primary-text, underlined. A link with no rule
+// takes the browser's own colour (Chrome: #0000ee, #9e9eff in a dark color-scheme), which read
+// 4.21:1 on nord's card; that is the fallback measured here when a link rule is missing. The link
+// has to clear 4.5:1 on every ground it sits on in every palette: the open card and the Task Edit
+// description (--c-bg-card), the objective tint, a canceled card, a card needing attention or
+// newly assigned (translucent tints over the page or a sprint's tier), a modified proposal's tint;
+// on the new-proposal tint --c-primary-text misses (mocha, nord), so the link there is --c-text. A
+// comment's link sits on its body's card surface, under a reply quote's tint or in a table header.
+// A completed card paints its links in its own grey (completed-card tests above), and a file chip
+// keeps its own look: both rules must outrank the link rules. (TPT9486) A link in an import
+// preview (the Reiterate → Trello modal's, the Trello and Gmail wizards') takes the description's
+// rule too, since every preview carries .task-desc-md: no rule of its own, measured on the
+// preview's own ground over its panel.
+test('description and comment links clear AA on every ground they sit on in every palette', () => {
+  const boardSet = /_DARK_THEMES\s*=\s*new Set\(\[([^\]]*)\]\)/.exec(BOARD);
+  assert.ok(boardSet, 'task-board.js has no _DARK_THEMES set');
+  const darkIds = new Set([...boardSet[1].matchAll(/'([^']+)'/g)].map((m) => m[1]));
+
+  const DESC_LINK = '.task-desc-md a';
+  const NEW_PROPOSAL_LINK = '.preview-card.new-task .task-desc-md a:not(.file-attachment-link)';
+  const BROWSER_LINK = { light: '#0000ee', dark: '#9e9eff' };
+
+  // The colour a background paints over `backdrop`: a tint layered over a ground
+  // (linear-gradient(T, T), G), a translucent rgba() or color-mix() with transparent over the
+  // backdrop, or an opaque colour.
+  const paint = (expr, v, backdrop) => {
+    const e = expr.trim();
+    const layered = /^linear-gradient\((.+?), \1\),\s*(.+)$/.exec(e);
+    if (layered) return paint(layered[1], v, paint(layered[2], v, backdrop));
+    const name = /^var\((--[\w-]+)\)$/.exec(e);
+    if (name && v[name[1]] !== undefined) return paint(v[name[1]], v, backdrop);
+    if (/^rgba\(/.test(e)) return overRgba(e, backdrop);
+    const clear = /^color-mix\(in srgb,\s*(.+?)\s+(\d+(?:\.\d+)?)%,\s*transparent\)$/.exec(e);
+    if (clear) return mixHex(resolveColor(clear[1], v), backdrop, Number(clear[2]));
+    return resolveColor(e, v);
+  };
+
+  for (const { id, values } of themePalettes()) {
+    const dark = darkIds.has(id);
+    const v = { ...layeredPalette(id, values, darkIds), '--card-bg': ruleValue('.card', '--card-bg') };
+    const value = (sel, prop) => (dark && ruleValue(`.theme-dark ${sel}`, prop)) || ruleValue(sel, prop);
+    const background = (sel) => {
+      const expr = value(sel, 'background');
+      assert.ok(expr, `${sel} has no background rule`);
+      return expr;
+    };
+    const page = resolveColor('var(--c-bg)', v);
+    const tier = resolveColor('var(--c-bg-tier)', v);
+    const card = paint(background('.card'), v, page);
+    const panel = paint(background('.task-edit-panel'), v, page);
+    const comment = paint(background('.comment-body'), v, panel);
+    const grounds = [
+      [DESC_LINK, 'open card', card],
+      [DESC_LINK, 'Task Edit description', paint(background('.modal-desc-display'), v, page)],
+      [DESC_LINK, 'objective card', paint(background('.card.objective-highlight'), v, page)],
+      [DESC_LINK, 'canceled card', paint(background('.card[data-status-role="canceled"]'), v, page)],
+      ...[['page', page], ['tier', tier]].flatMap(([under, backdrop]) => [
+        [DESC_LINK, `card needing attention over the ${under}`, paint(background('.card.needs-attention'), v, backdrop)],
+        [DESC_LINK, `newly assigned card over the ${under}`, paint(background('.card.task-new-assigned'), v, backdrop)],
+      ]),
+      [DESC_LINK, 'modified proposal', paint(background('.preview-card.modified-task'), v, page)],
+      [NEW_PROPOSAL_LINK, 'new proposal', paint(background('.preview-card.new-task'), v, page)],
+      [DESC_LINK, 'Task Edit comment', comment],
+      [DESC_LINK, 'reply quote', paint(background('.comment-citation'), v, comment)],
+      [DESC_LINK, 'comment table header', paint(background('.comment-body th'), v, comment)],
+      [DESC_LINK, 'Reiterate → Trello preview', paint(background('.trello-import-preview'), v, paint(background('.trello-import-modal'), v, page))],
+      [DESC_LINK, 'Trello wizard preview', paint(background('.trello-wizard-preview'), v, paint(background('.trello-wizard-modal'), v, page))],
+      [DESC_LINK, 'Gmail wizard preview', paint(background('.gmail-wizard-preview'), v, paint(background('.gmail-wizard-modal'), v, page))],
+    ];
+    for (const [link, label, ground] of grounds) {
+      const fgExpr = value(link, 'color');
+      const fg = fgExpr ? resolveColor(fgExpr, v) : BROWSER_LINK[dark ? 'dark' : 'light'];
+      const ratio = contrastRatio(fg, ground);
+      assert.ok(ratio >= 4.5, `${id} ${link} on the ${label} is ${ratio.toFixed(2)}:1 (${fg} on ${ground}); expected at least 4.5:1`);
+    }
+  }
+
+  // One rule per link on palette tokens, underlined (the cue besides colour), no .theme-dark twin.
+  // (TPT9481) A comment's links take the description's rule: no rule of their own.
+  assert.equal(ruleValue('.comment-body a', 'color'), null, '.comment-body a restyles a comment link; .task-desc-md a draws it');
+  assert.equal(ruleValue('.trello-import-preview a', 'color'), null, '.trello-import-preview a restyles a preview link; .task-desc-md a draws it');
+  for (const link of [DESC_LINK]) {
+    assert.equal(ruleValue(link, 'color'), 'var(--c-primary-text)', `${link} must paint the accent text colour`);
+    assert.equal(ruleValue(link, 'text-decoration'), 'underline', `${link} must keep its underline`);
+    for (const prop of ['color', 'text-decoration']) {
+      assert.equal(ruleValue(`.theme-dark ${link}`, prop), null, `.theme-dark ${link} restyles the link's ${prop}; keep one rule on palette tokens`);
+    }
+  }
+  assert.equal(ruleValue(NEW_PROPOSAL_LINK, 'color'), 'var(--c-text)', 'the new-proposal tint lost its link colour');
+  // All three import previews carry the class the link rule names.
+  const previews = [...BOARD.matchAll(/class="(trello-import-preview\b[^"]*)"/g)].map((m) => m[1].split(/\s+/));
+  assert.equal(previews.length, 3, `task-board.js renders ${previews.length} import previews; expected the modal's and the two wizards'`);
+  for (const classes of previews) {
+    assert.ok(classes.includes('task-desc-md'), `the import preview "${classes.join(' ')}" lacks .task-desc-md; ${DESC_LINK} would miss its links`);
+  }
+
+  // The cascade: the file chip and the completed card win over the link rules, and the
+  // new-proposal colour over the description link rule.
+  const rank = (selector, prop) => {
+    let found = null;
+    for (const { index, parts, body } of CLEAN_RULES) {
+      if (parts.includes(selector) && new RegExp(`(?:^|[;\\s])${prop}\\s*:`).test(body)) found = { specificity: specificity(selector), index };
+    }
+    assert.ok(found, `no ${selector} rule declares ${prop}`);
+    return found;
+  };
+  const outranks = (a, b) => (compareSpecificity(a.specificity, b.specificity) || a.index - b.index) > 0;
+  for (const prop of ['color', 'text-decoration']) {
+    const chip = rank('a.file-attachment-link', prop);
+    for (const link of [DESC_LINK]) {
+      assert.ok(outranks(chip, rank(link, prop)), `${link} outranks a.file-attachment-link's ${prop}; a file chip must keep its own look`);
+    }
+  }
+  const completed = completedRule('.card-desc *', 'color');
+  assert.equal(completed?.value, 'var(--c-card-completed-text)', 'a completed card must paint its description links in --c-card-completed-text');
+  assert.ok(outranks(completed, rank(DESC_LINK, 'color')), `${DESC_LINK} outranks the completed card's grey`);
+  assert.ok(outranks(rank(NEW_PROPOSAL_LINK, 'color'), rank(DESC_LINK, 'color')), `${DESC_LINK} outranks the new-proposal link colour`);
 });
 
 // (TPT9341) A resolution comment's meta row opens with the Resolution pill, a span beside the
@@ -877,6 +1059,32 @@ test('card dependency line clears AA on the open card ground in every palette', 
   }
 });
 
+// (TPT9468) New Objective secondary text: the transcript's system notice sits on its own pill,
+// the DISCUSSING caption and the subtask summary on the dialog's --c-bg. All three painted
+// --c-text-muted (notice 4.06:1 in latte, caption 4.31:1 in parchment); each must clear 4.5:1
+// on its ground in every palette.
+test('objective chat system notice, discuss caption and subtask summary clear AA in every palette', () => {
+  const boardSet = /_DARK_THEMES\s*=\s*new Set\(\[([^\]]*)\]\)/.exec(BOARD);
+  assert.ok(boardSet, 'task-board.js has no _DARK_THEMES set');
+  const darkIds = new Set([...boardSet[1].matchAll(/'([^']+)'/g)].map((m) => m[1]));
+
+  const cases = [
+    { selector: '.chat-bubble--system', ground: ruleValue('.chat-bubble--system', 'background') },
+    { selector: '.chat-discuss-head', ground: 'var(--c-bg)' },
+    { selector: '.subtask-preview-summary', ground: 'var(--c-bg)' },
+  ];
+  for (const { id, values } of themePalettes()) {
+    const v = layeredPalette(id, values, darkIds);
+    for (const { selector, ground } of cases) {
+      const fgExpr = ruleValue(selector, 'color');
+      assert.ok(fgExpr, `${selector} has no color rule`);
+      assert.ok(ground, `${selector} has no ground`);
+      const ratio = contrastRatio(resolveColor(fgExpr, v), resolveColor(ground, v));
+      assert.ok(ratio >= 4.5, `${id} ${selector} is ${ratio.toFixed(2)}:1 on ${ground}; expected at least 4.5:1`);
+    }
+  }
+});
+
 // (TPT9117) Settings ▸ Workflow status chips: the tint and the colour dot are the row's swatch
 // (--wf-color, set inline by _workflowSwatch()), and the name is --wf-ink, a readable ink derived
 // from it. The swatches are Catppuccin Mocha pastels, so the raw swatch as text vanished on its own
@@ -948,6 +1156,428 @@ test('status pill names clear AA on their tint for every swatch in every palette
       for (const [name, v] of cases) {
         const ratio = contrastRatio(resolveColor(inkExpr, v), resolveColor(bgExpr, v));
         assert.ok(ratio >= 4.5, `${id} ${pill} ${name} status name is ${ratio.toFixed(2)}:1 on its tint; expected at least 4.5:1`);
+      }
+    }
+  }
+});
+
+// (TPT9458) The Trello import wizard's card rows (openTrelloWizard() in task-board.js) end in two
+// 11px chips: the card's list name and its Open/Done state. The Open/Done badge is a status pill:
+// each state names a palette colour in --status-color, and the badge takes the board status pill's
+// tint (mixed into the opaque --c-bg-card) and ink. The list name is a neutral chip on palette
+// tokens. The chips used to paint white on fixed fills (Done 2.20:1, Open 3.54:1) and fade the
+// list chip to 0.8 (4.3:1 in every light palette). This composites each chip over every row
+// ground it can sit on (the list's own ground at rest, the hover and the selected tints over it)
+// at whatever opacity the sheet gives it, and needs 4.5:1 in every palette.
+test('Trello wizard card badges clear AA on every row ground in every palette', () => {
+  const boardSet = /_DARK_THEMES\s*=\s*new Set\(\[([^\]]*)\]\)/.exec(BOARD);
+  assert.ok(boardSet, 'task-board.js has no _DARK_THEMES set');
+  const darkIds = new Set([...boardSet[1].matchAll(/'([^']+)'/g)].map((m) => m[1]));
+  const ROW = '.trello-wizard-card-item';
+  const STATUS = '.trello-card-status-badge';
+  const LIST = '.trello-card-list-badge';
+  const STATES = [['Done', 'done'], ['Open', 'open']];
+  const TOKEN = /^var\(--c-[\w-]+\)$/;
+
+  // The wizard marks each row's state with one of the two classes the colour rules key on.
+  assert.match(BOARD, /class="trello-card-status-badge \$\{c\.dueComplete \? 'done' : 'open'\}"/, 'the card row lost its done/open badge class');
+  assert.match(BOARD, /class="trello-card-list-badge"/, 'the card row lost its list badge');
+
+  for (const { id, values } of themePalettes()) {
+    const dark = darkIds.has(id);
+    const v = layeredPalette(id, values, darkIds);
+    const value = (sel, prop) => (dark && ruleValue(`.theme-dark ${sel}`, prop)) || ruleValue(sel, prop);
+    // A row tint is an rgba() token composited over the list ground under it.
+    const paint = (expr, ground) => {
+      const tint = resolveTintExpr(expr, v);
+      return /^rgba\(/.test(tint) ? compositeOver(tint.replace(/\s+/g, ''), ground) : resolveColor(expr, v);
+    };
+    const list = resolveColor(value('.trello-wizard-card-list', 'background'), v);
+    const rows = {
+      resting: list,
+      hovered: paint(value(`${ROW}:hover`, 'background'), list),
+      selected: paint(value(`${ROW}.selected`, 'background'), list),
+    };
+    const chips = [
+      ...STATES.map(([label, state]) => {
+        const sel = `${STATUS}.${state}`;
+        const swatch = ruleValue(sel, '--status-color');
+        return {
+          label: `${label} badge`,
+          fill: value(sel, 'background') ?? value(sel, 'background-color') ?? value(STATUS, 'background') ?? value(STATUS, 'background-color'),
+          ink: value(sel, 'color') ?? value(STATUS, 'color'),
+          opacity: value(sel, 'opacity') ?? value(STATUS, 'opacity'),
+          values: swatch ? { ...v, '--status-color': resolveColor(swatch, v) } : v,
+        };
+      }),
+      { label: 'list badge', fill: value(LIST, 'background'), ink: value(LIST, 'color'), opacity: value(LIST, 'opacity'), values: v },
+    ];
+    for (const chip of chips) {
+      assert.ok(chip.fill && chip.ink, `${id} Trello ${chip.label} has no fill or text colour`);
+      const o = resolveOpacity(chip.opacity, chip.values) * 100;
+      const fill = resolveColor(chip.fill, chip.values);
+      const ink = resolveColor(chip.ink, chip.values);
+      for (const [row, ground] of Object.entries(rows)) {
+        const ratio = contrastRatio(mixHex(ink, ground, o), mixHex(fill, ground, o));
+        assert.ok(ratio >= 4.5, `${id} Trello ${chip.label} on a ${row} row is ${ratio.toFixed(2)}:1; expected at least 4.5:1`);
+      }
+    }
+  }
+
+  // Palette colours only, so a new palette is covered without a rule of its own. Each state names
+  // a palette token and nothing else; the badge paints the board status pill's tint and ink.
+  for (const [label, state] of STATES) {
+    const sel = `${STATUS}.${state}`;
+    assert.match(ruleValue(sel, '--status-color') ?? '', TOKEN, `the ${label} badge must name a palette colour in --status-color`);
+    for (const prop of ['background', 'background-color', 'color', 'opacity']) {
+      assert.equal(ruleValue(sel, prop), null, `the ${label} badge rule names a colour only; it must not set ${prop}`);
+    }
+  }
+  for (const prefix of ['', '.theme-dark ']) {
+    assert.equal(ruleValue(`${prefix}${STATUS}`, 'background'), null, `${prefix}${STATUS} must not set a background over the status pill tint`);
+    assert.equal(ruleValue(`${prefix}${STATUS}`, 'opacity'), null, `${prefix}${STATUS} must not fade`);
+    for (const prop of ['background-color', 'color']) {
+      const pill = ruleValue(`${prefix}.card-status-select`, prop);
+      assert.ok(pill, `${prefix}.card-status-select has no ${prop}`);
+      assert.equal(ruleValue(`${prefix}${STATUS}`, prop), pill, `${prefix}${STATUS} ${prop} must be the board status pill's`);
+    }
+  }
+  for (const prop of ['background', 'color']) {
+    assert.match(ruleValue(LIST, prop) ?? '', TOKEN, `${LIST} ${prop} must be a palette token`);
+    assert.equal(ruleValue(`.theme-dark ${LIST}`, prop), null, `${LIST} needs no dark ${prop} of its own`);
+  }
+  assert.equal(ruleValue(LIST, 'opacity'), null, `${LIST} must not fade`);
+});
+
+// (TPT9478) The import wizards' card and thread rows are listbox options the keyboard moves
+// through. The focused row shows a solid ring of at least 2px drawn inside it, since the list
+// scrolls and clips anything outside a row. WCAG 1.4.11 asks 3:1 of that ring against what it sits
+// on: the list's own ground at rest, and the hover and picked-row tints over it. This resolves the
+// ring on each ground in every palette. Pointer focus paints no ring (:focus-visible only), so a
+// clicked row looks as it always did. Forced colours drop the row tints: there the ring takes the
+// system Highlight, and the picked row keeps a Highlight edge, as the tint marked it before.
+test('import wizard rows show a focus ring that clears 3:1 on every row ground in every palette', () => {
+  const boardSet = /_DARK_THEMES\s*=\s*new Set\(\[([^\]]*)\]\)/.exec(BOARD);
+  assert.ok(boardSet, 'task-board.js has no _DARK_THEMES set');
+  const darkIds = new Set([...boardSet[1].matchAll(/'([^']+)'/g)].map((m) => m[1]));
+  const ROWS = [
+    { row: '.trello-wizard-card-item', list: '.trello-wizard-card-list' },
+    { row: '.gmail-wizard-thread-item', list: '.gmail-wizard-thread-list' },
+  ];
+  const rules = sheetRules();
+  // The last `prop` the regular (or the forced-colours) rules naming `selector` exactly declare.
+  const declared = (selector, prop, forced = false) => rules
+    .filter((r) => r.forced === forced && r.parts.includes(selector))
+    .map((r) => declaredValue(r.body, prop))
+    .filter(Boolean)
+    .pop() ?? null;
+
+  for (const { row, list } of ROWS) {
+    const ring = `${row}:focus-visible`;
+    const outline = declared(ring, 'outline');
+    assert.ok(outline, `${ring} sets no outline`);
+    const [width, style, ...color] = outline.split(' ');
+    assert.ok(/^\d+(?:\.\d+)?px$/.test(width) && parseFloat(width) >= 2, `${ring} is ${width} wide; expected at least 2px`);
+    assert.equal(style, 'solid', `${ring} must be a solid ring`);
+    const offset = declared(ring, 'outline-offset');
+    assert.ok(offset !== null && parseFloat(offset) <= -parseFloat(width), `${ring} must sit inside the row (outline-offset ${offset}); the list clips anything outside it`);
+    for (const pointer of [`${row}:focus`, `${row}:hover`, `${row}.selected`, row]) {
+      for (const prop of ['outline', 'outline-color', 'box-shadow']) {
+        assert.equal(declared(pointer, prop), null, `${pointer} must not set ${prop}: a click leaves the row's look as it was`);
+      }
+    }
+
+    for (const { id, values } of themePalettes()) {
+      const dark = darkIds.has(id);
+      const v = layeredPalette(id, values, darkIds);
+      const value = (sel, prop) => (dark && ruleValue(`.theme-dark ${sel}`, prop)) || ruleValue(sel, prop);
+      // A row tint is an rgba() token composited over the list ground under it.
+      const paint = (expr, ground) => {
+        const tint = resolveTintExpr(expr, v);
+        return /^rgba\(/.test(tint) ? compositeOver(tint.replace(/\s+/g, ''), ground) : resolveColor(expr, v);
+      };
+      const ground = resolveColor(value(list, 'background'), v);
+      const grounds = {
+        resting: ground,
+        hovered: paint(value(`${row}:hover`, 'background'), ground),
+        picked: paint(value(`${row}.selected`, 'background'), ground),
+      };
+      const ink = resolveColor(color.join(' '), v);
+      for (const [state, bg] of Object.entries(grounds)) {
+        const ratio = contrastRatio(ink, bg);
+        assert.ok(ratio >= 3, `${id} ${ring} ring on a ${state} row is ${ratio.toFixed(2)}:1; expected at least 3:1`);
+      }
+    }
+
+    // Palette colours only, so a new palette is covered without a rule of its own.
+    assert.match(color.join(' '), /^var\(--c-[\w-]+\)$/, `${ring} must paint a palette token`);
+    assert.equal(ruleValue(`.theme-dark ${ring}`, 'outline'), null, `${ring} needs no dark ring of its own`);
+    assert.equal(declared(ring, 'outline-color', true), 'Highlight', `${ring} must take Highlight under forced colours`);
+    assert.match(declared(`${row}.selected`, 'border-inline-start', true) ?? '', /\bsolid Highlight$/, `${row}.selected must keep a Highlight edge under forced colours, where its tint is dropped`);
+  }
+});
+
+// (TPT9484) The rows of the File and Import… menus (embed-menu.js, import-menu.js) take the focus
+// from the keyboard. The focused row shows a solid ring of at least 2px drawn inside it (the
+// artifact list scrolls and would clip anything outside a row). WCAG 1.4.11 asks 3:1 of that ring
+// against what it sits on: the menu's ground just outside the row, and inside it the tint the
+// focused row paints, or the hover tint while the pointer rests on it. This resolves the ring on
+// each ground in every palette. Pointer focus paints no ring (:focus-visible only), and forced
+// colours, which drop the tints, repaint the ring in Highlight.
+test('menu rows show a focus ring that clears 3:1 on the menu ground and the row tints in every palette', () => {
+  const boardSet = /_DARK_THEMES\s*=\s*new Set\(\[([^\]]*)\]\)/.exec(BOARD);
+  assert.ok(boardSet, 'task-board.js has no _DARK_THEMES set');
+  const darkIds = new Set([...boardSet[1].matchAll(/'([^']+)'/g)].map((m) => m[1]));
+  const MENU = '.import-submenu';
+  const ROW = '.import-submenu-item';
+  const RING = `${ROW}:focus-visible`;
+  const rules = sheetRules();
+  // The last `prop` the regular (or the forced-colours) rules naming `selector` exactly declare.
+  const declared = (selector, prop, forced = false) => rules
+    .filter((r) => r.forced === forced && r.parts.includes(selector))
+    .map((r) => declaredValue(r.body, prop))
+    .filter(Boolean)
+    .pop() ?? null;
+
+  const outline = declared(RING, 'outline');
+  assert.ok(outline, `${RING} sets no outline`);
+  const [width, style, ...color] = outline.split(' ');
+  assert.ok(/^\d+(?:\.\d+)?px$/.test(width) && parseFloat(width) >= 2, `${RING} is ${width} wide; expected at least 2px`);
+  assert.equal(style, 'solid', `${RING} must be a solid ring`);
+  const offset = declared(RING, 'outline-offset');
+  assert.ok(offset !== null && parseFloat(offset) <= -parseFloat(width), `${RING} must sit inside the row (outline-offset ${offset})`);
+  assert.equal(declared(`${ROW}:focus`, 'outline'), 'none', `${ROW}:focus must paint no ring: a clicked row looks as it always did`);
+  for (const pointer of [`${ROW}:hover`, ROW]) {
+    for (const prop of ['outline', 'outline-color', 'box-shadow']) {
+      assert.equal(declared(pointer, prop), null, `${pointer} must not set ${prop}`);
+    }
+  }
+  // Palette colours only, so a new palette is covered without a rule of its own.
+  assert.match(color.join(' '), /^var\(--c-[\w-]+\)$/, `${RING} must paint a palette token`);
+  assert.equal(ruleValue(`.theme-dark ${RING}`, 'outline'), null, `${RING} needs no dark ring of its own`);
+  assert.equal(declared(RING, 'outline-color', true), 'Highlight', `${RING} must take Highlight under forced colours`);
+
+  for (const { id, values } of themePalettes()) {
+    const dark = darkIds.has(id);
+    const v = layeredPalette(id, values, darkIds);
+    const value = (sel, prop) => (dark && ruleValue(`.theme-dark ${sel}`, prop)) || ruleValue(sel, prop);
+    // A row tint is an rgba() token composited over the menu ground under it.
+    const paint = (expr, ground) => {
+      const tint = resolveTintExpr(expr, v);
+      return /^rgba\(/.test(tint) ? compositeOver(tint.replace(/\s+/g, ''), ground) : resolveColor(expr, v);
+    };
+    const ground = resolveColor(value(MENU, 'background'), v);
+    const grounds = {
+      'menu ground': ground,
+      'focused row': paint(value(`${ROW}:focus`, 'background'), ground),
+      'hovered row': paint(value(`${ROW}:hover`, 'background'), ground),
+    };
+    const ink = resolveColor(color.join(' '), v);
+    for (const [where, bg] of Object.entries(grounds)) {
+      const ratio = contrastRatio(ink, bg);
+      assert.ok(ratio >= 3, `${id} ${RING} ring on the ${where} is ${ratio.toFixed(2)}:1; expected at least 3:1`);
+    }
+  }
+});
+
+// (TPT9462) The import wizards' status lines (openTrelloWizard() and openGmailWizard() in
+// task-board.js). An error paints --c-danger: the banner showError() appends to the modal sits on
+// the modal's --c-bg-card, and the line a failed list load renders inside the card or thread list
+// sits on the list's --c-bg well. An empty (or Gmail not-connected) list says so in italic
+// --c-text-secondary on that well, quieter than the list's own names. The errors used to paint a
+// fixed #dc2626 (2.08:1 on nord's modal, under 4.5:1 on the well in 20 of 21 palettes) and the
+// empty line --c-text-muted (4.31:1 on parchment's well). This resolves each line on the ground
+// the wizard renders it on, at the opacity the sheet gives it, and needs 4.5:1 in every palette.
+test('import wizard error and empty lines clear AA on their ground in every palette', () => {
+  const boardSet = /_DARK_THEMES\s*=\s*new Set\(\[([^\]]*)\]\)/.exec(BOARD);
+  assert.ok(boardSet, 'task-board.js has no _DARK_THEMES set');
+  const darkIds = new Set([...boardSet[1].matchAll(/'([^']+)'/g)].map((m) => m[1]));
+  const TOKEN = /^var\(--c-[\w-]+\)$/;
+  const LINES = [
+    { line: '.trello-wizard-error', ground: '.trello-wizard-modal', where: 'modal', error: true },
+    { line: '.trello-wizard-error-inline', ground: '.trello-wizard-card-list', where: 'card list', error: true },
+    { line: '.trello-wizard-empty', ground: '.trello-wizard-card-list', where: 'card list', names: '.trello-wizard-card-item' },
+    { line: '.gmail-wizard-error', ground: '.gmail-wizard-modal', where: 'modal', error: true },
+    { line: '.gmail-wizard-error-inline', ground: '.gmail-wizard-thread-list', where: 'thread list', error: true },
+    { line: '.gmail-wizard-empty', ground: '.gmail-wizard-thread-list', where: 'thread list', names: '.gmail-wizard-thread-subject' },
+  ];
+
+  // Each line is rendered where the table says it sits: the banners into the modal, the inline
+  // and empty lines as the whole content of the list, and no line brings a colour of its own.
+  for (const wizard of ['trello', 'gmail']) {
+    const banner = new RegExp(`el\\.className = '${wizard}-wizard-error';\\s*modal\\.appendChild\\(el\\);`);
+    assert.match(BOARD, banner, `${wizard} showError() no longer appends its banner to the modal`);
+    const list = wizard === 'trello' ? 'cardList' : 'threadList';
+    for (const kind of ['error-inline', 'empty']) {
+      const cls = `${wizard}-wizard-${kind}`;
+      const uses = BOARD.split(`class="${cls}"`).length - 1;
+      const inList = BOARD.split(`${list}.innerHTML = \`<p class="${cls}">`).length - 1;
+      assert.ok(uses > 0, `task-board.js renders no .${cls} line`);
+      assert.equal(inList, uses, `every .${cls} line must be the whole content of ${list}`);
+    }
+    assert.doesNotMatch(BOARD, new RegExp(`${list}\\.innerHTML = \`<p class="${wizard}-wizard-error"`), `a ${list} error must use .${wizard}-wizard-error-inline, the rule for the list's ground`);
+  }
+  assert.doesNotMatch(BOARD, /class="(?:trello|gmail)-wizard-(?:error|error-inline|empty)"[^>]*style="[^"]*color/, 'a wizard status line must take its colour from styles.css');
+
+  for (const { id, values } of themePalettes()) {
+    const dark = darkIds.has(id);
+    const v = layeredPalette(id, values, darkIds);
+    const value = (sel, prop) => (dark && ruleValue(`.theme-dark ${sel}`, prop)) || ruleValue(sel, prop);
+    for (const { line, ground, where, names } of LINES) {
+      const ink = value(line, 'color');
+      assert.ok(ink, `${line} has no text colour`);
+      const bg = resolveColor(value(ground, 'background'), v);
+      const o = resolveOpacity(value(line, 'opacity'), v) * 100;
+      const ratio = contrastRatio(mixHex(resolveColor(ink, v), bg, o), bg);
+      assert.ok(ratio >= 4.5, `${id} ${line} on the ${where} is ${ratio.toFixed(2)}:1; expected at least 4.5:1`);
+      if (names) {
+        const name = contrastRatio(resolveColor(value(names, 'color'), v), bg);
+        assert.ok(ratio < name, `${id} ${line} (${ratio.toFixed(2)}:1) must read quieter than the list's ${names} names (${name.toFixed(2)}:1)`);
+      }
+    }
+  }
+
+  // Palette colours only, so a new palette is covered without a rule of its own.
+  for (const { line, ground, error, names } of LINES) {
+    assert.match(ruleValue(line, 'color') ?? '', error ? /^var\(--c-danger\)$/ : TOKEN, `${line} must paint ${error ? '--c-danger' : 'a palette token'}`);
+    assert.equal(ruleValue(`.theme-dark ${line}`, 'color'), null, `${line} needs no dark colour of its own`);
+    assert.match(ruleValue(ground, 'background') ?? '', TOKEN, `${ground} must paint a palette token`);
+    if (names) assert.equal(ruleValue(line, 'font-style'), 'italic', `${line} must stay italic`);
+  }
+});
+
+// (TPT9466) The rest of the import wizards' list text (openTrelloWizard() and openGmailWizard() in
+// task-board.js). A Gmail thread row (renderThreadList()) stacks the subject, a meta line
+// (sender · date) and a snippet on the thread list's --c-bg well: bare at rest, under the
+// --c-primary-lighter tint when hovered and under the --c-primary-light tint when selected. A
+// project's brand colour (brand-accents.js) repaints those tints; the darkest a light palette can
+// get is black's, the lightest a dark palette can get is white's. Each list opens on its loading
+// line ("Loading cards…", "Loading recent threads…") on the same well, while the same class is also
+// the first step's whole body ("Checking …") on the modal's --c-bg-card. The meta line was
+// --c-text-muted (3.74:1 on parchment's selected row), the snippet --c-text-faint (2.40:1 on
+// espresso's) and the loading lines in the lists --c-text-muted (4.31:1 on parchment's well). This
+// composites every line over every ground it sits on, at the opacity the sheet gives it, and needs
+// 4.5:1 in every palette. A resting or hovered row reads subject, meta, snippet in falling
+// contrast; the selected row's subject is its accent, and the snippet is the quietest line of every
+// row. A list's loading line reads like the empty line that may replace it.
+test('import wizard thread rows and loading lines clear AA on every ground in every palette', () => {
+  const boardSet = /_DARK_THEMES\s*=\s*new Set\(\[([^\]]*)\]\)/.exec(BOARD);
+  assert.ok(boardSet, 'task-board.js has no _DARK_THEMES set');
+  const darkIds = new Set([...boardSet[1].matchAll(/'([^']+)'/g)].map((m) => m[1]));
+  const LIST = '.gmail-wizard-thread-list';
+  const ROW = '.gmail-wizard-thread-item';
+  const LINES = ['subject', 'meta', 'snippet'].map((part) => `.gmail-wizard-thread-${part}`);
+  const [SUBJECT, META, SNIPPET] = LINES;
+  const STATES = [['resting', null], ['hovered', `${ROW}:hover`], ['selected', `${ROW}.selected`]];
+  const LOADING = [
+    { wizard: 'trello', list: '.trello-wizard-card-list' },
+    { wizard: 'gmail', list: '.gmail-wizard-thread-list' },
+  ];
+  const TOKEN = /^var\(--c-[\w-]+\)$/;
+  const PALETTE = /^(?:var\(--c-[\w-]+\)|color-mix\(in srgb, var\(--c-[\w-]+\) \d+%, var\(--c-[\w-]+\)\))$/;
+
+  // Where each line is rendered: a thread row holds its subject, meta line and snippet in that
+  // order; each list opens on its loading line; the same class is the first step's whole body,
+  // inside the modal; and no line brings a colour of its own.
+  assert.match(BOARD, /class="gmail-wizard-thread-item"[^>]*>[\s\S]{0,200}?class="gmail-wizard-thread-subject"[\s\S]{0,300}?class="gmail-wizard-thread-meta"[\s\S]{0,300}?class="gmail-wizard-thread-snippet"/,
+    'a thread row lost its subject, meta and snippet lines');
+  for (const { wizard, list } of LOADING) {
+    assert.match(BOARD, new RegExp(`class="${list.slice(1)}"[^>]*><div class="${wizard}-wizard-loading">`), `${list} no longer opens on its loading line`);
+    assert.match(BOARD, new RegExp(`body\\.innerHTML = \`<div class="${wizard}-wizard-loading">`), `the ${wizard} wizard no longer opens on its loading line`);
+    assert.match(BOARD, new RegExp(`<div class="${wizard}-wizard-modal"><div class="${wizard}-wizard-body">`), `the ${wizard} wizard's body left its modal`);
+    for (const prop of ['background', 'background-color']) {
+      assert.equal(ruleValue(`.${wizard}-wizard-body`, prop), null, `.${wizard}-wizard-body must show the modal's ground`);
+    }
+  }
+  assert.doesNotMatch(BOARD, /class="(?:gmail-wizard-thread-(?:subject|meta|snippet)|(?:trello|gmail)-wizard-loading)"[^>]*style=/, 'a wizard list line must take its colour from styles.css');
+
+  for (const { id, values } of themePalettes()) {
+    const dark = darkIds.has(id);
+    const own = layeredPalette(id, values, darkIds);
+    const value = (sel, prop) => (dark && ruleValue(`.theme-dark ${sel}`, prop)) || ruleValue(sel, prop);
+    const surface = (token) => resolveColor(`var(${token})`, own);
+    const brand = brandAccentTokens([dark ? '#FFFFFF' : '#000000'], {
+      dark, text: surface('--c-text'), card: surface('--c-bg-card'), bg: surface('--c-bg'),
+      subNav: surface('--c-bg-sub-nav'), navBg: surface('--c-nav-bg'), tier: surface('--c-bg-tier'),
+    });
+    // The palette's own accents, then the brand tint that moves the row grounds furthest.
+    for (const [accents, v] of [['', own], [` under a ${dark ? 'white' : 'black'} brand tint`, { ...own, ...brand }]]) {
+      const well = resolveColor(value(LIST, 'background'), v);
+      // A row tint is an rgba() token composited over the list ground under it.
+      const paint = (expr) => {
+        const tint = resolveTintExpr(expr, v);
+        return /^rgba\(/.test(tint) ? compositeOver(tint.replace(/\s+/g, ''), well) : resolveColor(expr, v);
+      };
+      for (const [state, rule] of STATES) {
+        const bg = rule ? paint(value(rule, 'background')) : well;
+        const rowOpacity = resolveOpacity((rule && value(rule, 'opacity')) ?? value(ROW, 'opacity'), v);
+        const [subject, meta, snippet] = LINES.map((line) => {
+          const ink = (rule && value(`${rule} ${line}`, 'color')) || value(line, 'color');
+          assert.ok(ink, `${line} has no text colour`);
+          const o = resolveOpacity((rule && value(`${rule} ${line}`, 'opacity')) ?? value(line, 'opacity'), v) * rowOpacity * 100;
+          const ratio = contrastRatio(mixHex(resolveColor(ink, v), bg, o), bg);
+          assert.ok(ratio >= 4.5, `${id} ${line} on a ${state} row${accents} is ${ratio.toFixed(2)}:1; expected at least 4.5:1`);
+          return ratio;
+        });
+        if (state !== 'selected') {
+          assert.ok(subject > meta, `${id} ${META} (${meta.toFixed(2)}:1) must read quieter than ${SUBJECT} (${subject.toFixed(2)}:1) on a ${state} row${accents}`);
+        }
+        assert.ok(meta > snippet, `${id} ${SNIPPET} (${snippet.toFixed(2)}:1) must read quieter than ${META} (${meta.toFixed(2)}:1) on a ${state} row${accents}`);
+      }
+    }
+    for (const { wizard, list } of LOADING) {
+      const line = `.${wizard}-wizard-loading`;
+      const inList = `${list} ${line}`;
+      const placements = [
+        ['list', value(inList, 'color') || value(line, 'color'), value(inList, 'opacity') ?? value(line, 'opacity'), list],
+        ['modal', value(line, 'color'), value(line, 'opacity'), `.${wizard}-wizard-modal`],
+      ];
+      for (const [where, ink, opacity, ground] of placements) {
+        assert.ok(ink, `${line} has no text colour`);
+        const bg = resolveColor(value(ground, 'background'), own);
+        const o = resolveOpacity(opacity, own) * 100;
+        const ratio = contrastRatio(mixHex(resolveColor(ink, own), bg, o), bg);
+        assert.ok(ratio >= 4.5, `${id} ${line} on the ${where} is ${ratio.toFixed(2)}:1; expected at least 4.5:1`);
+      }
+    }
+  }
+
+  // The subject is the heaviest and largest line of a row, whatever its colour.
+  const weight = (sel) => Number(ruleValue(sel, 'font-weight') ?? 400);
+  for (const line of [META, SNIPPET]) {
+    assert.ok(weight(SUBJECT) > weight(line), `${SUBJECT} must be heavier than ${line}`);
+    assert.ok(parseFloat(ruleValue(SUBJECT, 'font-size')) > parseFloat(ruleValue(line, 'font-size')), `${SUBJECT} must be larger than ${line}`);
+  }
+  // A list's loading line takes the colour, type and inset of the empty line, so the swap moves nothing.
+  for (const { wizard, list } of LOADING) {
+    const line = `.${wizard}-wizard-loading`;
+    const empty = `.${wizard}-wizard-empty`;
+    const style = (prop) => ruleValue(`${list} ${line}`, prop) ?? ruleValue(line, prop);
+    for (const prop of ['color', 'font-size', 'font-style']) {
+      assert.equal(style(prop), ruleValue(empty, prop), `${list} ${line} ${prop} must be the empty line's`);
+    }
+    assert.equal(style('padding'), ruleValue(empty, 'margin'), `${list} ${line} must sit where the empty line does`);
+  }
+
+  // Palette colours only (a token, or a mix of two), so a new palette is covered without a rule of
+  // its own; and no rule but those checked above colours or fades a line or paints a row ground.
+  const CHECKED = [...LINES, ...LINES.map((line) => `${ROW}.selected ${line}`),
+    ...LOADING.flatMap(({ wizard, list }) => [`.${wizard}-wizard-loading`, `${list} .${wizard}-wizard-loading`])];
+  for (const sel of CHECKED) {
+    assert.match(ruleValue(sel, 'color') ?? '', PALETTE, `${sel} must paint a palette token or a mix of two`);
+    assert.equal(ruleValue(`.theme-dark ${sel}`, 'color'), null, `${sel} needs no dark colour of its own`);
+  }
+  assert.match(ruleValue(LIST, 'background') ?? '', TOKEN, `${LIST} must paint a palette token`);
+  for (const { parts, body } of CLEAN_RULES) {
+    const paints = /(?:^|[;\s])(?:color|opacity)\s*:/.test(body);
+    const grounds = /(?:^|[;\s])background(?:-color)?\s*:/.test(body);
+    for (const part of parts) {
+      const last = lastCompound(part);
+      if (paints && /\.(?:gmail-wizard-thread-(?:subject|meta|snippet)|(?:trello|gmail)-wizard-loading)(?![\w-])/.test(last)) {
+        assert.ok(CHECKED.includes(part), `${part} colours an import wizard line this test does not check`);
+      }
+      if (grounds && /\.gmail-wizard-thread-item(?![\w-])/.test(last)) {
+        assert.ok([`${ROW}:hover`, `${ROW}.selected`].includes(part), `${part} paints a thread row ground this test does not check`);
       }
     }
   }

@@ -8,12 +8,17 @@ import { Window } from 'happy-dom';
 // Objective and New Task, and a pick opens the Create modal in that mode. The Objective / Task
 // tabs that used to sit at the top of the modal are gone. Four layers are covered here —
 //   1. create-flyout.js, the menu, for real in happy-dom (roles, the three ways it opens, the
-//      keys, a pick, every way it closes, who owns an Escape next to the Create modal);
+//      keys, a pick, every way it closes, who owns an Escape next to the Create modal, and
+//      (TPT9434) how it opens over the task workspace, inside that dialog's focus layer);
 //   2. composer-header.js: the modal's header names the mode and holds no switch;
 //   3. template.html's openCreateMode() / leaveTaskSurfacesForNav(), run from source in a vm:
 //      each entry opens the right mode;
 //   4. what cannot run under node (template.html's mounting, styles.css's placement and
 //      palette use, the locale tables), as source scans and palette arithmetic.
+// (TPT9435) The Create item's own activity mark — the spinner arc while a turn runs, the dot
+// once proposals wait unseen, never both — is covered the same ways: template.html's
+// syncLeftNavPanel() run from source over the real item markup, then source scans and palette
+// arithmetic for what styles.css paints.
 
 const window = new Window({ url: 'http://127.0.0.1:4455/todo.html' });
 for (const [key, value] of Object.entries({
@@ -410,6 +415,157 @@ test('a resized or backgrounded window, and a dialog opening over the page, clos
     layer.close();
   }
   assert.equal(flyout.openCreateFlyout({ via: 'click' }), true);
+});
+
+// ── Over the task workspace (TPT9434) ───────────────────────────────────────────────────────
+
+// The task workspace (Task Edit with its Edit / Agent Terminal / Chat panes) is a dialog-focus.js
+// layer that keeps the left menu live as one of its portals while `body.task-modal-rail` is set.
+// The layer here is opened with the workspace's own `portals` selector, read from
+// task-edit-modal.js, so it holds exactly what the real one holds.
+const WORKSPACE_PORTALS = (() => {
+  const call = /_modalDialogFocus = activateDialogFocus\(\{[\s\S]*?\n {2}\}\);/.exec(read('task-edit-modal.js'))?.[0] || '';
+  return /portals: '([^']+)'/.exec(call)?.[1] || '';
+})();
+
+function openWorkspace() {
+  document.body.classList.add('task-modal-rail');
+  document.body.insertAdjacentHTML('beforeend', '<div id="task-edit-modal"><div class="task-edit-overlay"><div class="task-edit-panel">'
+    + '<button id="ws-tab">Edit</button><input id="ws-title"><textarea id="ws-composer"></textarea></div></div></div>');
+  // template.html closes the workspace on an Escape that reaches the document's bubble phase
+  const escapes = [];
+  const closer = (event) => { if (event.key === 'Escape') escapes.push(event.target.id || event.target.dataset.mode || 'body'); };
+  document.addEventListener('keydown', closer);
+  const layer = dialogFocus.activateDialogFocus({ root: document.getElementById('task-edit-modal'), portals: WORKSPACE_PORTALS });
+  return {
+    layer, escapes,
+    close() {
+      layer.close();
+      document.removeEventListener('keydown', closer);
+      document.body.classList.remove('task-modal-rail');
+      document.getElementById('task-edit-modal')?.remove();
+    },
+  };
+}
+
+test('over the task workspace the menu opens by click, hover and keyboard, and the workspace leaves it open', (t) => {
+  reset();
+  assert.match(WORKSPACE_PORTALS, /(?:^|, )body\.task-modal-rail #left-nav-panel(?:,|$)/, 'the workspace keeps the left menu in its layer');
+  const ws = openWorkspace();
+  try {
+    assert.equal(focused(), 'ws-tab', 'the workspace took focus');
+    assert.equal(document.getElementById('app').inert, true, 'the board is behind the workspace');
+    assert.notEqual(document.getElementById('left-nav-panel').inert, true, 'the left menu is part of its layer');
+    assert.notEqual(host().inert, true, 'and so is the menu of its Create item');
+    assert.equal(dialogFocus.isBehindDialog(trigger()), false);
+
+    // a click opens it, and it stays open: a press on it is no outside press
+    trigger().focus();
+    assert.equal(focused(), 'new', 'the workspace lets focus rest on the Create item');
+    mouseClick(trigger());
+    assert.equal(flyout.isCreateFlyoutOpen(), true);
+    assert.equal(trigger().getAttribute('aria-expanded'), 'true');
+    press(entry('objective'));
+    assert.equal(flyout.isCreateFlyoutOpen(), true);
+    press(document.getElementById('ws-title'));
+    assert.equal(flyout.isCreateFlyoutOpen(), false, 'a press in the workspace closes it');
+    assert.deepEqual(ws.escapes, []);
+
+    // hover: the workspace focusing one of its own controls does not take it from under the pointer
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    pointer(trigger(), 'mouseenter');
+    t.mock.timers.tick(flyout.HOVER_OPEN_MS);
+    assert.equal(flyout.isCreateFlyoutOpen(), true);
+    document.getElementById('ws-composer').focus();
+    assert.equal(focused(), 'ws-composer');
+    assert.equal(flyout.isCreateFlyoutOpen(), true);
+    pointer(trigger(), 'mouseleave');
+    t.mock.timers.tick(flyout.HOVER_CLOSE_MS);
+    assert.equal(flyout.isCreateFlyoutOpen(), false);
+
+    // keyboard: focus goes into the menu and stays there — the workspace does not pull it back
+    trigger().focus();
+    key(trigger(), 'ArrowRight');
+    assert.equal(flyout.isCreateFlyoutOpen(), true);
+    assert.equal(focused(), 'objective');
+    key(document.activeElement, 'ArrowDown');
+    assert.equal(focused(), 'new_task');
+    assert.equal(flyout.isCreateFlyoutOpen(), true);
+
+    // Escape is the menu's alone: the workspace stays open
+    key(document.activeElement, 'Escape');
+    assert.equal(flyout.isCreateFlyoutOpen(), false);
+    assert.equal(focused(), 'new');
+    assert.deepEqual(ws.escapes, [], 'the workspace\'s Escape closer never heard it');
+    assert.equal(ws.layer.isTop(), true);
+
+    // Tab leaves the menu from the Create item: the workspace's Tab cycle moves on from there
+    // instead of sending focus to its own first control
+    key(trigger(), 'ArrowDown');
+    assert.equal(focused(), 'objective');
+    const tab = key(document.activeElement, 'Tab');
+    assert.equal(flyout.isCreateFlyoutOpen(), false);
+    assert.equal(focused(), 'new');
+    assert.equal(tab.defaultPrevented, false, 'the browser moves on from the Create item');
+
+    // a pick reports its mode; openCreateMode() then closes the workspace and opens Create
+    const picks = [];
+    flyout.mountCreateFlyout({ trigger: trigger(), onSelect: mode => picks.push(mode) });
+    mouseClick(trigger());
+    mouseClick(entry('new_task'));
+    key(trigger(), 'ArrowUp');
+    document.activeElement.click(); // Enter on New Task, the last entry
+    assert.deepEqual(picks, ['new_task', 'new_task']);
+    assert.equal(flyout.isCreateFlyoutOpen(), false);
+    assert.equal(focused(), 'new');
+  } finally {
+    ws.close();
+  }
+});
+
+test('a dialog over the workspace, or a Task Edit modal over the left menu, keeps the menu shut', (t) => {
+  reset();
+  const ws = openWorkspace();
+  let confirm = null;
+  try {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    pointer(trigger(), 'mouseenter');
+    t.mock.timers.tick(flyout.HOVER_OPEN_MS);
+    assert.equal(flyout.isCreateFlyoutOpen(), true);
+
+    // a confirm opening over the workspace (its discard confirm, Settings) takes even a hover menu
+    document.body.insertAdjacentHTML('beforeend', '<div id="confirm"><button id="confirm-btn">ok</button></div>');
+    confirm = dialogFocus.activateDialogFocus({ root: document.getElementById('confirm') });
+    assert.equal(focused(), 'confirm-btn');
+    assert.equal(flyout.isCreateFlyoutOpen(), false);
+    assert.equal(dialogFocus.isBehindDialog(trigger()), true);
+    assert.equal(document.getElementById('left-nav-panel').inert, true);
+    assert.equal(host().inert, true, 'the menu is behind the confirm too');
+    assert.equal(flyout.openCreateFlyout({ via: 'click' }), false);
+    pointer(trigger(), 'mouseleave');
+    pointer(trigger(), 'mouseenter');
+    t.mock.timers.tick(flyout.HOVER_OPEN_MS * 3);
+    assert.equal(flyout.isCreateFlyoutOpen(), false, 'nor does hovering open it');
+    confirm.close();
+    confirm = null;
+    assert.equal(ws.layer.isTop(), true);
+    assert.notEqual(host().inert, true);
+    assert.equal(flyout.openCreateFlyout({ via: 'click' }), true, 'with the workspace on top again it opens');
+    flyout.closeCreateFlyout();
+
+    // a Task Edit modal that covers the left menu (no rail: a proposal's, a read-only one)
+    document.body.classList.remove('task-modal-rail');
+    ws.layer.refresh();
+    assert.equal(document.getElementById('left-nav-panel').inert, true);
+    assert.equal(host().inert, true);
+    assert.equal(dialogFocus.isBehindDialog(trigger()), true);
+    assert.equal(flyout.openCreateFlyout({ via: 'click' }), false);
+  } finally {
+    confirm?.close();
+    ws.close();
+  }
+  assert.equal(dialogFocus.hasOpenDialog(), false);
+  assert.equal(flyout.openCreateFlyout({ via: 'click' }), true, 'with no dialog it opens as before');
 });
 
 // ── Next to the Create modal ────────────────────────────────────────────────────────────────
@@ -854,6 +1010,149 @@ test('template.html: the Create item is the flyout\'s button, not a section link
   assert.match(read('index.js'), /import \* as createFlyout from '\.\/create-flyout\.js';[^\n]*\n[\s\S]*window\.TipTask\.createFlyout = createFlyout;/);
 });
 
+// ── The Create item's activity mark (TPT9435) ───────────────────────────────────────────────
+
+// syncLeftNavPanel() from source, over reset()'s left menu with its Create item swapped for the
+// real markup. The panel exists, so only the per-render sync runs: the part that sets the marks.
+function navHarness() {
+  reset();
+  const nav = templateFunction('syncLeftNavPanel');
+  const markup = /<button class="left-nav-btn left-nav-btn--primary" data-section="new" type="button">[\s\S]*?<\/button>/.exec(nav);
+  assert.ok(markup, 'the Create item markup is in syncLeftNavPanel()');
+  const plusSrc = /^const PLUS_NAV_SVG = ('[^'\n]*');$/m.exec(templateSrc);
+  assert.ok(plusSrc, 'PLUS_NAV_SVG is a one-line string constant in template.html');
+  const page = { activeTab: 'board' };
+  const context = vm.createContext({
+    document, state: page,
+    localStorage: { getItem: () => null },
+    LEFT_NAV_COLLAPSED_KEY: 'todo-left-nav-collapsed',
+    t: i18n.t,
+    escapeAttr: value => String(value),
+    PLUS_NAV_SVG: vm.runInNewContext(plusSrc[1]),
+    CHEVRON_NAV_SVG: '<svg data-icon="chevron"></svg>',
+    syncAgentQuotaSidebarLocale: () => {},
+    setLeftNavCollapsed: () => {},
+    createFlyout: flyout,
+  });
+  const holder = document.createElement('div');
+  holder.innerHTML = vm.runInContext('`' + markup[0] + '`', context);
+  trigger().replaceWith(holder.firstElementChild);
+  flyout.mountCreateFlyout({ trigger: trigger(), onSelect: () => {} });
+  vm.runInContext(nav, context);
+  return {
+    sync: ({ modalOpen = false, streaming = false, ready = false } = {}) => {
+      page.activeTab = modalOpen ? 'objective' : 'board';
+      context.syncLeftNavPanel(!modalOpen, modalOpen, streaming, ready);
+    },
+    marks: () => ({
+      arc: trigger().classList.contains('loading'),
+      running: trigger().classList.contains('running'),
+      dot: trigger().classList.contains('ready'),
+    }),
+    icon: () => trigger().querySelector('.left-nav-icon'),
+  };
+}
+
+test('the Create item shows one mark at a time: the arc while a turn runs, the dot once proposals wait unseen with the modal closed', () => {
+  const { sync, marks, icon } = navHarness();
+  const plus = icon().firstElementChild;
+  assert.equal(plus?.tagName.toLowerCase(), 'svg', 'the + icon is in the markup from the start');
+  // every combination the page passes, and the one it cannot (a turn running with proposals unseen)
+  for (const modalOpen of [false, true]) {
+    for (const streaming of [false, true]) {
+      for (const ready of [false, true]) {
+        sync({ modalOpen, streaming, ready });
+        const where = `modal ${modalOpen ? 'open' : 'closed'}, ${streaming ? 'a turn running' : 'no turn running'}, ${ready ? 'proposals unseen' : 'nothing unseen'}`;
+        const { arc, running, dot } = marks();
+        assert.equal(arc, streaming, `${where}: the arc is the running turn's`);
+        assert.equal(running, streaming && !modalOpen, where);
+        assert.equal(dot, !streaming && ready && !modalOpen, `${where}: the dot comes only after the turn, with the modal closed`);
+        assert.equal(dot && (arc || running), false, `${where}: never both`);
+        assert.equal(trigger().getAttribute('aria-busy'), String(streaming), where);
+        assert.equal(is(icon().firstElementChild, plus) && icon().childElementCount === 1, true, `${where}: the + icon stays, untouched`);
+      }
+    }
+  }
+});
+
+test('a turn that starts takes the dot away; the dot comes back only once the reply lands with the modal closed', () => {
+  const { sync, marks } = navHarness();
+  const seen = () => {
+    const { arc, running, dot } = marks();
+    return [arc || running ? 'arc' : '', dot ? 'dot' : ''].filter(Boolean).join('+') || 'none';
+  };
+  const named = () => trigger().getAttribute('aria-label');
+  sync({ ready: true }); // an earlier plan waits unseen
+  assert.deepEqual([seen(), named()], ['dot', i18n.t('nav.createReady')]);
+  sync({ modalOpen: true, streaming: true }); // Create opened (seen), the next message sent
+  assert.deepEqual([seen(), named()], ['arc', i18n.t('nav.create')]);
+  sync({ streaming: true }); // the modal closed while the turn runs
+  assert.deepEqual([seen(), named()], ['arc', i18n.t('nav.createRunning')]);
+  sync({ ready: true }); // the reply lands with the modal still closed
+  assert.deepEqual([seen(), named()], ['dot', i18n.t('nav.createReady')]);
+  sync({ modalOpen: true }); // opening the objective marks its proposals seen
+  assert.deepEqual([seen(), named()], ['none', i18n.t('nav.create')]);
+  sync({});
+  assert.deepEqual([seen(), named()], ['none', i18n.t('nav.create')]);
+
+  // a turn that ends while the modal is open, on proposals the user has not looked at (New Task
+  // was showing): no dot over the open modal, the dot once it closes
+  sync({ modalOpen: true, ready: true });
+  assert.equal(seen(), 'none');
+  sync({ ready: true });
+  assert.equal(seen(), 'dot');
+
+  // a stale class is overwritten by the next sync, never painted beside the other mark
+  trigger().classList.add('ready');
+  sync({ streaming: true });
+  assert.equal(seen(), 'arc');
+  trigger().classList.add('loading', 'running');
+  sync({ ready: true });
+  assert.equal(seen(), 'dot');
+});
+
+test('template.html and styles.css: the running marks and the dot are never set, or painted, together', () => {
+  const nav = extractFunctionBody(templateSrc, 'syncLeftNavPanel');
+  // the item's three mark classes are each written once, from conditions that exclude each other
+  const writes = [...nav.matchAll(/newBtn\??\.classList\.(?:add|remove|toggle|replace)\([^;]*;/g)]
+    .map(m => m[0]).filter(line => /'(?:loading|running|ready)'/.test(line));
+  assert.deepEqual(writes, [
+    "newBtn.classList.toggle('loading', isStreaming);",
+    "newBtn.classList.toggle('running', isStreaming && inBackground);",
+    "newBtn.classList.toggle('ready', !isStreaming && isReady && inBackground);",
+  ]);
+  assert.match(nav, /const inBackground = !isNewSection;/);
+  assert.equal((templateSrc.match(/\bnewBtn\b/g) || []).length, (nav.match(/\bnewBtn\b/g) || []).length,
+    'only syncLeftNavPanel() holds the Create item');
+  // the + icon is set once, in the markup, and never swapped for another
+  assert.match(nav, /data-section="new" type="button">\s*<span class="left-nav-icon">\$\{PLUS_NAV_SVG\}<\/span>/);
+  assert.equal(/\.left-nav-icon'\)|iconEl|innerHTML = isReady/.test(nav), false, 'no per-render icon write');
+  assert.equal(templateSrc.includes('TICK_NAV_SVG'), false, 'no tick icon to swap in');
+
+  // styles.css: the arc belongs to .loading, and the dot's only selector refuses a running item
+  const rules = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  const selectors = [...rules.matchAll(/([^{}]+)\{/g)]
+    .flatMap(m => m[1].split(',').map(s => s.trim()))
+    .filter(s => s.includes('.left-nav-btn--primary'));
+  const dot = '.left-nav-btn--primary.ready:not(.loading):not(.running) .left-nav-icon::before';
+  const arc = '.left-nav-btn--primary.loading .left-nav-icon::after';
+  const painted = selectors.filter(s => /\.left-nav-icon(?:::before|::after)?$/.test(s) || /\.(?:ready|running)\b/.test(s));
+  assert.deepEqual([...new Set(painted)].sort(), [arc, '.left-nav-btn--primary.running', dot].sort(),
+    'the arc, the running label and the dot are the only marks on the Create item');
+  assert.match(rule(arc), /border-top-color: var\(--c-primary-border\);/);
+  assert.match(rule(dot), /background: var\(--c-success\);/);
+  assert.match(rule(dot), /box-shadow: 0 0 0 2px var\(--c-bg-card\);/);
+  assert.match(rule(dot), /position: absolute;\s*top: -4px;\s*right: -5px;/, 'on the icon\'s corner, out of its way');
+  assert.match(rule(dot), /animation: left-nav-ready-in 0\.2s ease-out;/);
+  assert.match(rule('.left-nav-icon'), /position: relative;/, 'both marks are drawn on the icon\'s own box');
+  assert.match(rules, /@media \(prefers-reduced-motion: reduce\) \{\s*\.left-nav-btn--primary\.loading \.left-nav-icon::after \{ animation-duration: 2\.4s; \}\s*\.left-nav-btn--primary\.ready:not\(\.loading\):not\(\.running\) \.left-nav-icon::before \{ animation: none; \}/);
+  // forced colours: the dot keeps a colour of its own, and the arc stays an arc
+  assert.match(rules, /@media \(forced-colors: active\) \{\s*\.left-nav-btn--primary\.loading \.left-nav-icon::after \{\s*forced-color-adjust: none;\s*border-color: transparent;\s*border-top-color: Highlight;\s*\}\s*\.left-nav-btn--primary\.ready:not\(\.loading\):not\(\.running\) \.left-nav-icon::before \{\s*forced-color-adjust: none;\s*background: Highlight;/);
+  const block = css.slice(css.indexOf('/* (TPT9435) The Create item shows one activity mark'), css.indexOf('.left-nav-chevron {'));
+  assert.ok(block.length > 0);
+  assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(block.replace(/\/\*[\s\S]*?\*\//g, '')), false, 'no hard-coded hex colours');
+});
+
 test('no Objective / Task tab strip is rendered, bound or styled anywhere', () => {
   for (const file of ['template.html', 'chat-ui.js', 'task-board.js', 'composer-header.js', 'chat-task-preview.js', 'objective-modal.js']) {
     const src = read(file);
@@ -1012,13 +1311,19 @@ const mixPercent = (name, source) => {
   return Number(m[1]);
 };
 
-test('flyout and heading text clear AA on every ground they sit on, in every palette', () => {
+// :root, .theme-dark, the dark palette ids and every palette block, each with its own tokens.
+function paletteSet() {
   const root = tokens(block(':root'));
   const dark = tokens(block('\\.theme-dark'));
   const darkIds = new Set([.../_DARK_THEMES\s*=\s*new Set\(\[([^\]]*)\]\)/.exec(boardSrc)[1].matchAll(/'([^']+)'/g)].map(m => m[1]));
   const palettes = [{ id: ':root', values: root }];
   for (const m of css.matchAll(/^\s*\[data-theme="([^"]+)"\]\s*\{([^}]*)\}/gm)) palettes.push({ id: m[1], values: tokens(m[2]) });
   assert.equal(palettes.length >= 21, true, 'every palette is checked');
+  return { root, dark, darkIds, palettes };
+}
+
+test('flyout and heading text clear AA on every ground they sit on, in every palette', () => {
+  const { root, dark, darkIds, palettes } = paletteSet();
   const activeBgPercent = mixPercent('--left-nav-active-bg', block(':root'));
   const accentPercent = { light: mixPercent('--c-primary-text', block(':root')), dark: mixPercent('--c-primary-text', block('\\.theme-dark')) };
 
@@ -1050,5 +1355,34 @@ test('flyout and heading text clear AA on every ground they sit on, in every pal
     // the Create modal's heading row sits on the page colour
     need('the modal heading (--c-text)', text, page, 'the modal');
     need('the modal hint (--c-text-secondary)', secondary, page, 'the modal');
+  }
+});
+
+// (TPT9435) The Create item's marks are graphics, not text: each must clear 3:1 against every
+// ground next to it. The arc meets the card, the hover tint and — with the Create modal open —
+// the active row's --left-nav-active-bg; the dot only ever shows with the modal closed, on the
+// card (its own ring) or the hover tint.
+test('the Create item\'s arc and dot clear 3:1 on every ground they sit on, in every palette', () => {
+  const { root, dark, darkIds, palettes } = paletteSet();
+  const activeBgPercent = mixPercent('--left-nav-active-bg', block(':root'));
+  const arcPercent = { light: mixPercent('--c-primary-border', block(':root')), dark: mixPercent('--c-primary-border', block('\\.theme-dark')) };
+  for (const { id, values } of palettes) {
+    const isDark = darkIds.has(id);
+    const card = rgb(values['--c-bg-card']);
+    const primary = rgb(values['--c-primary']);
+    const arc = mix(primary, rgb(values['--c-text']), isDark ? arcPercent.dark : arcPercent.light);
+    const dot = rgb((isDark ? dark : root)['--c-success']);
+    const grounds = {
+      card,
+      'hover tint': over(values['--c-primary-light'], card),
+      'the active row': mix(primary, card, activeBgPercent),
+    };
+    const need = (name, fg, ground) => {
+      const ratio = contrast(fg, grounds[ground]);
+      assert.ok(ratio >= 3, `${id}: ${name} on ${ground} is ${ratio.toFixed(2)}:1; expected at least 3:1`);
+    };
+    for (const ground of Object.keys(grounds)) need('the arc (--c-primary-border)', arc, ground);
+    need('the dot (--c-success)', dot, 'card');
+    need('the dot (--c-success)', dot, 'hover tint');
   }
 });

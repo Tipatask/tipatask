@@ -5,7 +5,7 @@ import '@xterm/xterm/css/xterm.css';
 import state from './state.js';
 import { XTERM_THEME, MAX_DESC_LEN, CHAT_STATE_KEY, DRAFT_KEY_OBJECTIVE, LAST_PROMPT_KEY, modelLabel } from './constants.js';
 import { escapeAttr, projectHeader, fetchWithRetry, shortModelName, clearDraft, showToast } from './utils.js';
-import { buildWsUrl, startTerminalSession, terminateTaskSession, onSystemResume, bindSessionSocket, requestPermissionMode, applyPermissionModeChanged, WS_RECV_TYPES } from './ws-client.js';
+import { buildTerminalWsUrl, sendTerminalPrompt, startTerminalSession, terminateTaskSession, onSystemResume, bindSessionSocket, requestPermissionMode, applyPermissionModeChanged, WS_RECV_TYPES } from './ws-client.js';
 import { updateClaudeButtons, syncActiveSessionsNav } from './task-board.js';
 import { showActionConfirm } from './action-confirm.js';
 import { dismissNotification } from './notification-center.js';
@@ -1278,7 +1278,7 @@ export function openTerminal(taskId, title, desc, taskStatus, opts = {}) {
     const extra = resume
       ? buildTaskSessionWsExtra(taskId, title, desc, { ...opts, reconnectOnly: true })
       : wsExtra;
-    const socket = new WebSocket(buildWsUrl(taskId, extra));
+    const socket = new WebSocket(buildTerminalWsUrl(taskId, extra));
     ws = socket;
     terminalController.ws = ws;
     // (TPT9139) The server takes a permission-mode request only on the socket owning the session.
@@ -1310,6 +1310,7 @@ export function openTerminal(taskId, title, desc, taskStatus, opts = {}) {
 
     ws.onopen = () => {
       if (ws !== socket || (terminalClosing && !terminalController.detached) || terminalDisposed) return;
+      sendTerminalPrompt(socket, extra.prompt);
       setStatus('', t('terminal.status.connected'));
       lastSentSize = null; // a new socket states the size once, whatever the last one heard
       fitAndSendResize();

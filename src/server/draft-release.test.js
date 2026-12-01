@@ -27,8 +27,8 @@ const {
 const TOKEN = 'tkn-for-tests';
 const REPO = 'acme/app';
 const TAG = 'v1.2.3';
-const EXE = 'TipATask Setup 1.2.3.exe';
-const EXE_STORED = 'TipATask.Setup.1.2.3.exe';
+const EXE_BUILD = 'TipATask Setup 1.2.3.exe';
+const EXE = 'TipATask.Setup.1.2.3.exe';
 
 const sha256 = (data) => `sha256:${crypto.createHash('sha256').update(data).digest('hex')}`;
 
@@ -235,9 +235,8 @@ test('a tag without a release gets one draft holding every file', async (t) => {
   assert.deepEqual(sleeps, [], 'nothing failed, so nothing waited');
   assert.equal(github.count('POST /releases'), 1);
 
-  // GitHub rewrites the name with spaces; the label keeps the real one, as earlier releases have it.
-  const exe = release.assets.find((record) => record.name === EXE_STORED);
-  assert.equal(exe.label, EXE);
+  const exe = release.assets.find((record) => record.name === EXE);
+  assert.equal(exe.label, '');
   assert.equal(exe.contentType, 'application/x-msdos-program');
   assert.equal(release.assets.find((record) => record.name === 'SHA256SUMS').label, '');
   assert.ok(github.state.calls.every((call) => call.agent === 'tipatask-draft-release'));
@@ -338,7 +337,7 @@ test('partial uploads and assets with other content are deleted and uploaded aga
   const dir = makeDir(t, INSTALLERS());
   const release = github.addRelease({ body: 'release notes\n' });
   // The state a failed run leaves: one asset complete, one of other content, one `starter` record.
-  github.addAsset(release, EXE_STORED, fs.readFileSync(path.join(dir, EXE)), { label: EXE });
+  github.addAsset(release, EXE, fs.readFileSync(path.join(dir, EXE)), { label: EXE_BUILD });
   github.addAsset(release, 'TipATask-1.2.3-arm64.dmg', 'bytes of an earlier build');
   github.addAsset(release, 'SHA256SUMS', '', { state: 'starter', size: 5, digest: null });
 
@@ -510,7 +509,7 @@ test('a dry run reads the plan and writes nothing', async (t) => {
   const github = await startGithub(t);
   const dir = makeDir(t, INSTALLERS());
   const release = github.addRelease({});
-  github.addAsset(release, EXE_STORED, fs.readFileSync(path.join(dir, EXE)), { label: EXE });
+  github.addAsset(release, EXE, fs.readFileSync(path.join(dir, EXE)), { label: EXE_BUILD });
   github.addAsset(release, 'SHA256SUMS', '', { state: 'starter', size: 5, digest: null });
 
   const { run, lines } = await publish(github, dir, { dryRun: true });
@@ -563,9 +562,9 @@ test('GitHub asset names follow the rewrite rule', () => {
 });
 
 test('assets are matched, judged and addressed by name, state, size and digest', () => {
-  const file = { name: EXE, assetName: EXE_STORED, size: 3, digest: 'sha256:aa' };
-  assert.equal(assetMatches({ name: EXE_STORED }, file), true);
-  assert.equal(assetMatches({ name: 'other', label: EXE }, file), true);
+  const file = { name: EXE_BUILD, assetName: EXE, size: 3, digest: 'sha256:aa' };
+  assert.equal(assetMatches({ name: EXE }, file), true);
+  assert.equal(assetMatches({ name: 'other', label: EXE_BUILD }, file), false);
   assert.equal(assetMatches({ name: 'other', label: '' }, file), false);
   assert.equal(assetMatches(null, file), false);
 
@@ -579,7 +578,7 @@ test('assets are matched, judged and addressed by name, state, size and digest',
   const release = { id: 7, upload_url: 'https://uploads.github.test/repos/acme/app/releases/7/assets{?name,label}' };
   const url = new URL(assetUploadUrl(release, file));
   assert.equal(url.pathname, '/repos/acme/app/releases/7/assets');
-  assert.deepEqual([url.searchParams.get('name'), url.searchParams.get('label')], [EXE, EXE]);
+  assert.deepEqual([...url.searchParams], [['name', EXE]]);
   assert.equal(new URL(assetUploadUrl(release, { name: 'SHA256SUMS', assetName: 'SHA256SUMS' })).searchParams.has('label'), false);
   assert.throws(() => assetUploadUrl({ id: 7 }, file), /release 7 has no usable upload_url/);
 
@@ -621,6 +620,33 @@ test('the installers directory is read as the glob dir/* would give it', async (
   await assert.rejects(collectFiles(path.join(dir, 'missing')), /cannot read the installers directory/);
 });
 
+test('the release rename gives installers their download names before hashing and can be repeated', async (t) => {
+  const installers = {
+    [EXE_BUILD]: 'windows',
+    'TipATask-1.2.3-arm64.dmg': 'mac arm64',
+    'TipATask-1.2.3-x64.dmg': 'mac x64',
+    'TipATask-1.2.3.AppImage': 'linux',
+    'tipatask-app_1.2.3_amd64.deb': 'debian',
+    'tipatask-app-1.2.3.pacman': 'arch',
+  };
+  const dir = makeDir(t, installers);
+  assert.equal(await main(['--rename-for-github', dir], {}), 0);
+  assert.equal(await main(['--rename-for-github', dir], {}), 0);
+  const files = await collectFiles(dir);
+  const expected = Object.entries(installers).map(([name, data]) => [name === EXE_BUILD ? EXE : name, sha256(data)]);
+  assert.deepEqual(Object.fromEntries(files.map((file) => [file.name, file.digest])), Object.fromEntries(expected));
+});
+
+test('conflicting download names fail before any installer is renamed', async (t) => {
+  const originals = { '1 first.dmg': 'mac', 'a b.exe': 'first', 'a.b.exe': 'second' };
+  const dir = makeDir(t, originals);
+  const lines = [];
+  assert.equal(await main(['--rename-for-github', dir], {}, (line) => lines.push(line)), 1);
+  assert.match(lines.join('\n'), /would both be stored as a\.b\.exe/);
+  assert.deepEqual(fs.readdirSync(dir).sort(), Object.keys(originals).sort());
+  for (const [name, data] of Object.entries(originals)) assert.equal(fs.readFileSync(path.join(dir, name), 'utf8'), data);
+});
+
 test('a request with no answer fails after its idle limit', async (t) => {
   const server = http.createServer(() => {}); // accepts the request and never answers
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -636,6 +662,8 @@ test('the command line validates its arguments before any request', async () => 
     { dryRun: true, help: false, tag: 'v1', notes: 'n.md', dir: 'd', repo: 'a/b', apiUrl: 'http://x' });
   assert.throws(() => parseArgs(['--tag']), /--tag needs a value/);
   assert.throws(() => parseArgs(['--force']), /unknown argument --force/);
+  assert.throws(() => parseArgs(['--rename-for-github']), /takes one directory/);
+  assert.throws(() => parseArgs(['--rename-for-github', 'd', '--dry-run']), /takes one directory/);
 
   const run = async (argv, env) => {
     const lines = [];
@@ -712,6 +740,6 @@ test('run as a program it fills the draft and reports through the workflow files
   assert.equal(fs.readFileSync(env.GITHUB_OUTPUT, 'utf8'), `release_id=${stale.id}\nrelease_url=https://github.test/${REPO}/releases/tag/untagged-${stale.id}\n`);
   const summary = fs.readFileSync(env.GITHUB_STEP_SUMMARY, 'utf8');
   assert.match(summary, /\| `SHA256SUMS` \| 5 bytes \| kept \|/);
-  assert.match(summary, /\| `TipATask Setup 1\.2\.3\.exe` \| 3\.0 MB \| uploaded \|/);
+  assert.match(summary, /\| `TipATask\.Setup\.1\.2\.3\.exe` \| 3\.0 MB \| uploaded \|/);
   assert.ok(!out.includes(TOKEN));
 });

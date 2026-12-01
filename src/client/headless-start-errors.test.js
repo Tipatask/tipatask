@@ -37,7 +37,8 @@ async function withClient(lang, run) {
   class Socket {
     static OPEN = 1; static CONNECTING = 0;
     constructor(url) { this.url = url; this.readyState = 0; sockets.push(this); }
-    send() {}
+    sent = [];
+    send(raw) { this.sent.push(JSON.parse(raw)); }
     close() { this.readyState = 3; this.onclose?.(); }
     frame(message) { this.onmessage?.({ data: JSON.stringify(message) }); }
     get taskId() { return new URL(this.url).searchParams.get('taskId'); }
@@ -108,6 +109,23 @@ async function withClient(lang, run) {
     rmSync(scratch, { recursive: true, force: true });
   }
 }
+
+test('a bulk start sends a Unicode kickoff as its first frame after upgrade', async () => {
+  await withClient('en', async ({ modal, sockets }) => {
+    const desc = 'Перевірити 🧪 '.repeat(400);
+    const start = modal.startTaskSession('T1', 'Task', desc, 'pending', { agent: 'codex' });
+    const socket = sockets.at(-1);
+    const params = new URL(socket.url).searchParams;
+    assert.equal(params.has('prompt'), false);
+    assert.equal(params.get('startTerminal'), '1');
+    assert.equal(params.get('agent'), 'codex');
+    socket.readyState = WebSocket.OPEN;
+    socket.onopen();
+    assert.deepEqual(socket.sent, [{ type: 'terminal-start', prompt: 'Work on task T1: Task. ' + desc }]);
+    socket.frame({ type: 'error', code: 'EAUTH', message: 'Sign in again.' });
+    assert.equal((await start).message.code, 'EAUTH');
+  });
+});
 
 test('queued batch starts restore only their own unchanged task fields', async (t) => {
   await withClient('en', async ({ state, cards, board, modal, attention, attentionState, wsClient,

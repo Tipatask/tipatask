@@ -19,13 +19,13 @@ import { attachImagePaste } from './task-board.js';
 import { attachAudioRecorder } from './audio-recorder.js';
 import { embedMenuHtml, attachEmbedMenu, attachFileDrop, closeOpenEmbedMenu, renderAttachmentStrip } from './embed-menu.js';
 import { createPreviewDrawer } from './preview-drawer.js';
-import { renderPreview } from './preview-renderers.js';
+import { openChatFileLink, linkTranscriptImages, scrollToFileLine } from './chat-file-preview.js';
 import { writeClipboardText } from './clipboard-write.js';
 import {
   taskChatProviders, pickSelection, isSelectable, buildModelOptionsHtml, stripAskUserFence,
   visibleHistory, upsertById, shortToolName, hasWidgets, collapseTaskEvents,
   dialogSubmission, localAnswer, dialogWidgetHtml, toolChipHtml,
-  userMessageHtml, stripPendingImageRefs, messageCopyText, fileRefFromHref,
+  userMessageHtml, stripPendingImageRefs, messageCopyText,
   replyBlocks, replyHasNotes, withBreak,
   dialogState, lastTurnMessage, isDialogAnswerTurn, answeredDialog,
   resumedIndicator, providerName, historyQuery, historyRowHtml, historyFocusIndex,
@@ -59,7 +59,6 @@ let chat = null;            // { kind: 'task'|'project', key, sessionId, title }
 let openSeq = 0;            // bumped per open request; a slower project-config read loses to a newer one
 let root = null;            // .task-chat-modal
 let viewer = null;
-const fileTabs = new WeakMap(); // panel → request and pending source line
 let messages = [];          // [{ role, content, streaming?, error?, retry?, dialogs, tools, taskEvents, breaks, el }]
 let providers = [];
 let selection = '';         // "provider:model" sent with the next turn
@@ -550,32 +549,7 @@ function renderWindow() {
 function onFileLinkClick(event) {
   // A reply's links, and a user turn's file chips and image links (linkTranscriptImages()).
   const link = event.target.closest?.('.task-chat-md a[href], .task-chat-msg--user a[href]');
-  if (!link) return;
-  const ref = fileRefFromHref(link.getAttribute('href'));
-  if (!ref) return;
-  event.preventDefault();
-  event.stopPropagation(); // the document-level attachment handler would open a second window
-  openFileViewer({ ...ref, title: ref.path || link.title || link.textContent.trim() || ref.href });
-}
-
-async function loadFilePreview(ref, signal) {
-  const url = ref.href || '/api/project/file-preview?path=' + encodeURIComponent(ref.path);
-  const response = await fetch(url, { headers: projectHeader(), signal });
-  if (!response.ok) {
-    const messages = { 400: 'unsupported', 403: 'forbidden', 404: 'notFound', 413: 'tooLarge' };
-    return { message: messages[response.status] || 'failed' };
-  }
-  if (!ref.href) return response.json();
-  const mime = (response.headers.get('X-Tipatask-Preview-Type') || response.headers.get('Content-Type') || '')
-    .split(';')[0].trim().toLowerCase();
-  if (mime === 'application/pdf' || mime.startsWith('image/')) {
-    return { kind: mime === 'application/pdf' ? 'pdf' : 'image', mime, blob: await response.blob() };
-  }
-  if (mime.startsWith('text/') || /^(application\/(json|xml|yaml|rtf)|application\/[\w.+-]+\+(json|xml))$/.test(mime)) {
-    const markdown = mime === 'text/markdown' || (mime === 'text/plain' && /\.m(?:arkdown|d)$/i.test(ref.title));
-    return { kind: markdown ? 'markdown' : 'text', mime, content: await response.text() };
-  }
-  return { kind: mime, mime, blob: await response.blob() };
+  openChatFileLink(event, link, viewer);
 }
 
 // The drawer docking or leaving switches the panel's layout — the standalone window grows to
@@ -628,40 +602,6 @@ function transcriptAnchor(scroller) {
   const r = el.getBoundingClientRect();
   const offset = r.top - view.top;
   return { el, offset, above: offset < 0 ? -offset / r.height : 0 };
-}
-
-function scrollToFileLine(panel) {
-  const tab = fileTabs.get(panel);
-  if (!tab?.line || panel.hidden) return;
-  const source = panel.querySelector('.file-preview-source');
-  if (!source) return;
-  const top = source.getBoundingClientRect().top - panel.getBoundingClientRect().top + panel.scrollTop;
-  panel.scrollTop = top + (tab.line - 1) * parseFloat(getComputedStyle(source).lineHeight);
-  tab.line = null;
-}
-
-async function openFileViewer(ref) {
-  const id = ref.href || ref.path;
-  const { panel, signal } = viewer.open({ id, title: ref.title });
-  let tab = fileTabs.get(panel);
-  if (!tab || tab.preview?.message) {
-    tab = { line: ref.line, source: false };
-    fileTabs.set(panel, tab);
-    panel.replaceChildren(renderPreview({ message: 'loading' }));
-    try { tab.preview = await loadFilePreview(ref, signal); }
-    catch { tab.preview = { message: 'failed' }; }
-    if (signal.aborted) return;
-  } else {
-    tab.line = ref.line;
-    if (!tab.preview) return; // the first request will use the most recently requested line
-    if (tab.preview.kind !== 'markdown' || Boolean(ref.line) === tab.source) {
-      scrollToFileLine(panel);
-      return;
-    }
-  }
-  tab.source = Boolean(tab.line);
-  panel.replaceChildren(renderPreview({ ...tab.preview, path: ref.title, line: tab.line, signal }));
-  scrollToFileLine(panel);
 }
 
 function rememberDraft() {
@@ -1263,20 +1203,6 @@ function paintBlock(el, sig, html) {
   blockSig.set(el, sig);
   el.innerHTML = typeof html === 'function' ? html() : html;
   linkTranscriptImages(el);
-}
-
-// An uploaded image in the transcript, a reply's or a user turn's, opens in the file viewer
-// (onFileLinkClick()): it becomes a link to itself, unless the text already links it.
-function linkTranscriptImages(el) {
-  for (const image of el.querySelectorAll('img[src^="/api/images/"]')) {
-    if (image.closest('a')) continue;
-    const link = document.createElement('a');
-    link.className = 'md-image-link';
-    link.href = image.getAttribute('src');
-    link.title = image.alt || t('taskChat.embed.image');
-    image.replaceWith(link);
-    link.appendChild(image);
-  }
 }
 
 // The answer: re-rendered as it streams (without the renderMarkdown() memo), the typing dots

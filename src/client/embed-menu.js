@@ -11,12 +11,14 @@
 // modal must load without it.
 // (TPT9410) The same hosts show what their text holds in an attachment strip under the textarea
 // (renderAttachmentStrip()), whose tile lights up while the pointer is over its reference in the
-// text (syncStripHover()).
+// text (syncStripHover()). (TPT9433) An image tile is a button that shows its image full size in
+// the app's image preview (image-lightbox.js).
 import { t } from './i18n.js';
 import { FILE_ACCEPT, uploadAttachmentFile } from './file-attach.js';
 import { escapeAttr, insertAtCursor, showToast } from './utils.js';
 import { api } from './api-client.js';
 import { fileRefFromHref } from './task-chat-model.js';
+import { openImageLightbox } from './image-lightbox.js';
 
 // (TPT280) Shared 12px chevron caret for the composer's File and Import dropdown triggers —
 // one svg (not a text glyph) so both carets render at an identical size on every platform font.
@@ -75,6 +77,14 @@ export function closeOpenEmbedMenu({ detachedOnly = false } = {}) {
   const { cleanup } = openMenuState;
   openMenuState = null;
   cleanup();
+}
+
+// (TPT9484) The composer's Import… menu (import-menu.js) holds this same slot: one of the two menus
+// is open at a time — opening either closes the other — and every close above reaches it too.
+// `cleanup` closes that menu and drops its listeners; closeOpenEmbedMenu() runs it once.
+export function holdOpenMenu(trigger, cleanup) {
+  closeOpenEmbedMenu();
+  openMenuState = { trigger, cleanup };
 }
 
 // (TPT9346) Where a reference goes in. A host passes the textarea, or a function returning it when
@@ -341,20 +351,23 @@ export function attachEmbedMenu(wrap, target, {
 
 // Files dragged onto `zone` upload into `target` (uploadComposerFiles). Only a drag that carries
 // files is taken over — dragged text still drops into a textarea as usual. `activeClass` marks
-// `zone` while files are held over it.
-export function attachFileDrop(zone, target, { imageOpts = {}, fileOpts = {}, onFileUpload, activeClass = 'img-drop-active' } = {}) {
+// `zone` while files are held over it. `accepts` (optional) is asked on every drag event: while it
+// answers false the zone takes no files — it is not marked, and a drop on it uploads nothing —
+// for a zone that stays on screen while its text cannot be changed.
+export function attachFileDrop(zone, target, { imageOpts = {}, fileOpts = {}, onFileUpload, activeClass = 'img-drop-active', accepts } = {}) {
   if (!zone || !target) return;
   const hasFiles = e => Array.from((e.dataTransfer && e.dataTransfer.types) || []).includes('Files');
+  const takesFiles = e => hasFiles(e) && (typeof accepts !== 'function' || !!accepts());
   let depth = 0;
   const reset = () => { depth = 0; zone.classList.remove(activeClass); };
   zone.addEventListener('dragenter', (e) => {
-    if (!hasFiles(e)) return;
+    if (!takesFiles(e)) return;
     e.preventDefault();
     depth++;
     zone.classList.add(activeClass);
   });
   zone.addEventListener('dragover', (e) => {
-    if (!hasFiles(e)) return;
+    if (!takesFiles(e)) return;
     e.preventDefault();
     if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
   });
@@ -365,6 +378,7 @@ export function attachFileDrop(zone, target, { imageOpts = {}, fileOpts = {}, on
   });
   zone.addEventListener('drop', (e) => {
     if (!hasFiles(e)) return;
+    if (!takesFiles(e)) { reset(); return; } // stopped accepting while the files were held over it
     e.preventDefault();
     reset();
     uploadComposerFiles(e.dataTransfer.files, target, { imageOpts, fileOpts, onFileUpload });
@@ -377,7 +391,9 @@ export function attachFileDrop(zone, target, { imageOpts = {}, fileOpts = {}, on
 // strip is the text's own reading, never an upload's bookkeeping, so a paste, a drop, a File pick,
 // typing, undo and a restored draft all show the same way, and a reference deleted from the text
 // takes its tile with it. A tile's × takes its reference out of the text (the browser's undo brings
-// it back); a click on a tile selects its reference in the text.
+// it back); a click on a file tile selects its reference in the text. (TPT9433) An image tile's
+// thumbnail is a button: a click, Enter or Space shows the image full size in the image preview,
+// with the text left as it is.
 
 // A Markdown link or image, `[label](url)` / `![label](url)`. The label may carry `\]` escapes (the
 // artifact rows escape brackets in file names); a link title is allowed and ignored.
@@ -497,7 +513,8 @@ const STRIP_IMAGE_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentCol
 // put the textarea in, when that is its parent — or at the end of `container`. It follows the text
 // by itself on every `input` event and when the field takes focus; a host that writes the value
 // without an `input` event (clearing it after a send) calls this again. Hidden while the text
-// references nothing; the × buttons go while the field is disabled or read-only.
+// references nothing; the × buttons go while the field is disabled or read-only, an image tile
+// still opens its preview.
 export function renderAttachmentStrip(textarea, { container = null } = {}) {
   if (!textarea?.ownerDocument) return null;
   let st = _strips.get(textarea);
@@ -588,8 +605,15 @@ function createTile(st, entry) {
   remove.type = 'button';
   remove.className = 'attachment-tile-remove';
   remove.innerHTML = STRIP_REMOVE_SVG;
-  if (entry.kind === 'image') {
+  const image = entry.kind === 'image';
+  let preview = null;
+  if (image) {
     tile.className = 'attachment-tile attachment-tile--image';
+    // (TPT9433) The thumbnail is the tile's button, the × its sibling (a button holds no button).
+    preview = doc.createElement('button');
+    preview.type = 'button';
+    preview.className = 'attachment-tile-preview';
+    preview.setAttribute('aria-haspopup', 'dialog');
     const img = doc.createElement('img');
     img.className = 'attachment-tile-thumb';
     img.alt = '';
@@ -600,7 +624,8 @@ function createTile(st, entry) {
     const fallback = doc.createElement('span');
     fallback.className = 'attachment-tile-fallback';
     fallback.innerHTML = STRIP_IMAGE_SVG;
-    tile.append(img, fallback, remove);
+    preview.append(img, fallback);
+    tile.append(preview, remove);
   } else {
     tile.className = 'attachment-tile attachment-tile--file';
     const icon = doc.createElement('span');
@@ -621,7 +646,11 @@ function createTile(st, entry) {
     e.stopPropagation();
     removeStripAttachment(st, tile.dataset.key, remove);
   });
-  tile.addEventListener('click', () => selectStripAttachment(st, tile.dataset.key));
+  // A click anywhere on an image tile but its × — or Enter or Space on its button — previews it.
+  tile.addEventListener('click', () => {
+    if (image) previewStripImage(st, tile.dataset.key, preview);
+    else selectStripAttachment(st, tile.dataset.key);
+  });
   return tile;
 }
 
@@ -634,9 +663,12 @@ function updateTile(tile, entry) {
   remove.setAttribute('aria-label', t('embed.strip.remove', { name: label }));
   remove.title = t('embed.strip.remove', { name: label });
   if (entry.kind === 'image') {
-    const title = entry.pending ? t('embed.strip.uploading', { name: label }) : label;
-    tile.title = title;
-    tile.setAttribute('aria-label', title);
+    tile.title = entry.pending ? t('embed.strip.uploading', { name: label }) : label;
+    // (TPT9433) Its button names the action and the image ("Preview image diagram.png"), and says
+    // when the image is still uploading.
+    const action = entry.name ? t('embed.strip.previewNamed', { name: entry.name }) : t('embed.strip.preview');
+    tile.querySelector('.attachment-tile-preview')
+      .setAttribute('aria-label', entry.pending ? t('embed.strip.uploading', { name: action }) : action);
     setStripThumb(tile.querySelector('.attachment-tile-thumb'), entry.src);
     return;
   }
@@ -718,8 +750,33 @@ function editOutRanges(textarea, ranges) {
   if (active && active !== textarea && active !== doc.body && active.isConnected) active.focus({ preventScroll: true });
 }
 
-// A click on a tile selects its reference in the text (the first, when it is there more than once)
-// and scrolls the field to it.
+// (TPT9433) A click, Enter or Space on an image tile: the image full size in the image preview
+// (image-lightbox.js) — the same address the thumbnail shows, the upload's own picture while it is
+// still on its way. The text and its selection stay as they are; closing the preview (Escape, or a
+// click) gives the focus to the tile.
+function previewStripImage(st, key, button) {
+  if (st.textarea.value !== st.value) reconcileStrip(st);
+  const entry = st.entries.find(ref => ref.key === key);
+  if (!entry || entry.kind !== 'image') return;
+  openImageLightbox(entry.src, {
+    alt: entry.name || t('embed.image'),
+    returnFocus: () => previewReturnTarget(st, key, button),
+  });
+}
+
+// The tile's button — or, when the host rebuilt its field while the preview was up (the objective
+// chat redraws its composer on every render), the same image's tile under the field that took its
+// place (by id); that field when the tile has gone.
+function previewReturnTarget(st, key, button) {
+  if (button?.isConnected) return button;
+  let { textarea } = st;
+  if (!textarea.isConnected && textarea.id) textarea = textarea.ownerDocument.getElementById(textarea.id) || textarea;
+  const tile = _strips.get(textarea)?.tiles.get(key);
+  return tile?.querySelector('.attachment-tile-preview') || textarea;
+}
+
+// A click on a file tile selects its reference in the text (the first, when it is there more than
+// once) and scrolls the field to it.
 function selectStripAttachment(st, key) {
   const { textarea } = st;
   if (textarea.disabled) return;

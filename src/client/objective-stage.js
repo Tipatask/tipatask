@@ -23,8 +23,9 @@ export const OBJECTIVE_STAGES = Object.freeze(['planning', 'ready', 'saving', 's
 // The number of example objectives the guide offers (chat.guide.example1 … exampleN).
 export const OBJECTIVE_EXAMPLE_COUNT = 3;
 
-// A bulk save closes its chat, so the next paint is the empty composer. The "saved" stage is
-// carried across that close here and shown over the empty composer until a chat is on screen
+// A bulk save closes its chat's tab, and the Create modal with it when that was the last tab
+// (TPT9454). The "saved" stage is carried across that close here and shown over the next empty
+// composer (a fresh tab left in the modal, or the modal opened again) until a chat is on screen
 // again or the note is this old.
 export const SAVED_NOTE_MS = 2 * 60 * 1000;
 let savedNote = null;

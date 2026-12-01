@@ -55,7 +55,7 @@ function chat() {
     renderComposerHeader: () => '', _buildTabBarInnerHtml: () => '',
     // (TPT9391) The stage line and the empty-state guide have their own tests (objective-stage.test.js).
     renderObjectiveStage: () => '', renderObjectiveGuideHtml: () => '',
-    buildModelSelectorHtml: () => '', buildEmbedMenuHtml: () => '', DROPDOWN_CARET_SVG: '',
+    buildModelSelectorHtml: () => '', buildEmbedMenuHtml: () => '', importMenuHtml: () => '',
     rememberActiveTabView() {}, renderActiveTab() {},
     ensureDiscussTask() { assert.fail('plain New Objective must not fetch a task preview'); },
     renderDiscussPreviewHtml() { assert.fail('plain New Objective must not render a task preview'); },

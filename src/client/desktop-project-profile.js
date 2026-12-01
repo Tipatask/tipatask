@@ -2,6 +2,7 @@ import { api } from './api-client.js';
 import { identityMarkup, policySource, renderProfile } from './project-profile.js';
 import { openProjectPolicyModal, policySummary } from './project-policy-modal.js';
 import { t } from './i18n.js';
+import { WORK_PRESETS } from './work-presets.js';
 import { setBrandColors } from './brand-accents.js';
 import { identityBrandColors } from '../brand-colors.mjs';
 
@@ -65,6 +66,74 @@ function paintPolicy(profile) {
   });
 }
 
+function paintPresets(profile) {
+  const row = document.getElementById('settings-presets-row');
+  row.hidden = !profile;
+  if (!profile) return;
+  document.getElementById('settings-presets-label').textContent = t('settings.presets');
+  document.getElementById('settings-presets-hint').textContent = t('settings.presetsHint');
+  const options = document.getElementById('settings-presets-options');
+  const save = document.getElementById('settings-presets-save');
+  const message = document.getElementById('settings-presets-message');
+  const saved = new Set(profile.projectPresets ?? ['software']);
+  let refreshError = profile.presetRefreshError;
+  message.hidden = !refreshError;
+  message.classList.remove('settings-notice--success');
+  if (refreshError) message.textContent = t('settings.presetsApplyFailed', { msg: refreshError });
+  save.textContent = t('btn.save');
+  save.hidden = !profile.editable;
+  save.disabled = true;
+  options.inert = false;
+  options.replaceChildren();
+  const inputs = WORK_PRESETS.map(id => {
+    const label = document.createElement('label');
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.value = id;
+    input.checked = saved.has(id);
+    input.disabled = !profile.editable;
+    label.append(input, t('wizard.work.' + id));
+    options.append(label);
+    return input;
+  });
+  const selection = () => inputs.filter(input => input.checked).map(input => input.value);
+  const updateSave = () => {
+    const ids = selection();
+    save.disabled = !profile.editable || !ids.length || (!refreshError && ids.length === saved.size && ids.every(id => saved.has(id)));
+  };
+  updateSave();
+  options.onchange = () => { message.hidden = true; updateSave(); };
+  save.onclick = async () => {
+    if (profile !== current || !profile.editable || save.disabled) return;
+    save.disabled = true;
+    options.inert = true;
+    const projectPresets = selection();
+    try {
+      const project = await api.project.update({ projectPresets }, profile.context);
+      if (profile !== current) return;
+      if (!project) throw new Error();
+      saved.clear();
+      projectPresets.forEach(id => saved.add(id));
+      refreshError = project.presetRefreshError;
+      message.classList.toggle('settings-notice--success', !refreshError);
+      message.textContent = refreshError ? t('settings.presetsApplyFailed', { msg: refreshError }) : t('profile.saved');
+      updateSave();
+    } catch (err) {
+      if (profile !== current) return;
+      updateSave();
+      message.classList.remove('settings-notice--success');
+      message.textContent = t('settings.presetsSaveFailed', { msg: err.message }).trim();
+    } finally {
+      if (profile === current) {
+        options.inert = false;
+        message.hidden = false;
+        message.tabIndex = -1;
+        message.focus();
+      }
+    }
+  };
+}
+
 function paintSettings(profile) {
   const section = document.getElementById('settings-profile-section');
   const host = document.getElementById('settings-project-profile');
@@ -81,6 +150,7 @@ function paintSettings(profile) {
   save.disabled = true;
   if (saveRow) saveRow.hidden = !profile?.editable;
   save.hidden = !profile?.editable;
+  paintPresets(profile);
   paintPolicy(profile);
   if (!profile) return;
   save.textContent = t('btn.save');

@@ -1064,7 +1064,8 @@ export function attachCardHandlers() {
         }
 
         showSaveToast(acceptedChanges.length);
-        // (TPT9391) This chat closes below, so the "Saved" stage is shown by the next paint.
+        // (TPT9391) This chat closes below. An empty composer painted next (a fresh tab left in the
+        // Create modal, or the modal opened again soon) shows the "Saved" stage from this note.
         if (cs === state.chatState) noteObjectiveSaved(acceptedChanges.length);
 
         // (TPT19) Discard every OTHER assistant message's still-live proposal cards from
@@ -1089,13 +1090,13 @@ export function attachCardHandlers() {
         // (TPT525) Captured before the teardown below re-points state.chatState to a survivor.
         const wasVisible = cs === state.chatState;
         cleanupChat(cs, { force: true });
-        if (startedOnObjective && state.activeTab === 'objective') {
-          state.activeTab = 'objective';
-        } else {
-          showToast('Objective saved');
-        }
+        // (TPT9454) Still in the Objective view: the save closed only this chat's tab, and the
+        // Create modal goes too, for the board and the saved tasks, once it was the last one. Left
+        // the view while the write ran: nothing moves, a toast says the objective was saved.
+        const stayedOnObjective = startedOnObjective && state.activeTab === 'objective';
+        if (!stayedOnObjective) showToast(translate('chat.objectiveSaved'));
         // A save that finished in a background tab must not rebuild the visible tab's composer.
-        repaintAfterSavedChatClosed({ wasVisible });
+        repaintAfterSavedChatClosed({ wasVisible, boardIfLast: stayedOnObjective });
         return;
       } finally {
         hideSavingIndicator();
@@ -1533,19 +1534,17 @@ export function checkAllCardsHandled(cs = state.chatState) {
       state.collapsedTiers.delete(p);
       state.expandedTiers.add(p);
     }
-    // Navigate to the board only when the finished chat is the one on screen — one finished in a
-    // background tab just closes (cleanupChat re-points the active tab only if it was active).
+    // The finished chat closes only its own tab (cleanupChat re-points the active tab only if it
+    // was active). (TPT9454) The board takes over, and the Create modal goes, only when that chat
+    // was the one on screen and the last objective tab: repaintAfterSavedChatClosed() decides once
+    // the tab is gone. With another tab open, the modal shows that tab instead.
     const wasVisible = cs === state.chatState;
-    if (cs === state.chatState) {
-      state.activeTab = 'board';
-      state.pendingScrollTop = true; // navigate to board → reset to top
-      state.sessionAgent = null;
-    }
+    if (wasVisible) state.sessionAgent = null;
     // (TPT19) force:true — same unconditional-purge reasoning as the bulk-save handler
     // above; also clears LAST_PROMPT_KEY, so the explicit clearDraft() call here is gone.
     cleanupChat(cs, { force: true });
     // (TPT525) Background finish: tab strip only, never the visible tab's composer.
-    repaintAfterSavedChatClosed({ wasVisible });
+    repaintAfterSavedChatClosed({ wasVisible, boardIfLast: true });
     return true;
   }
   return false;

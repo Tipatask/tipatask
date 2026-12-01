@@ -867,7 +867,7 @@ export function renderCard(t, { preview = false, proposal = null } = {}) {
               : ''}
           </div>
         </div>`}
-        <div class="card-desc${proposal ? ' preview-desc' : ''}"${proposal ? ' data-field="description" contenteditable="false"' : ''} ${idAttr}="${escapeAttr(t.id)}" data-raw="${escapeAttr(t.description)}">${renderMarkdown(renderedDesc)}</div>
+        <div class="card-desc task-desc-md${proposal ? ' preview-desc' : ''}"${proposal ? ' data-field="description" contenteditable="false"' : ''} ${idAttr}="${escapeAttr(t.id)}" data-raw="${escapeAttr(t.description)}">${renderMarkdown(renderedDesc)}</div>
         ${(t.tags && t.tags.length) ? `<div class="card-tags">${t.tags.map(tag => renderTagBadge(tag, state.tagDescriptions)).join('')}</div>` : ''}
         ${dueDatePill}
         ${subtaskList}
