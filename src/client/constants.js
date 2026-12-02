@@ -48,9 +48,9 @@ export const CLAUDE_MODELS = [
 
 // ── (TPT285) Per-task reasoning effort ──
 // Mirror of api/src/lib/task-service.js EFFORT_LEVELS — the API validates (normalizeEffort),
-// this list only drives the edit-modal/New Task select and the card badge. Blank/null on a
-// task = inherit the agent default. EFFORT_LABELS maps each level to its i18n key.
+// the client uses this list for pickers and the card badge. Existing tasks can have null effort.
 export const EFFORT_LEVELS = ['low', 'medium', 'high', 'max'];
+export const DEFAULT_EFFORT = 'medium';
 export const EFFORT_LABELS = { low: 'effort.low', medium: 'effort.medium', high: 'effort.high', max: 'effort.max' };
 
 // ── Chat-model-selector (C1029) ──
@@ -106,6 +106,7 @@ export function modelLabel(providerId, value) {
 // agent-picker (renderAgentPicker), not a model <select>.
 const STATIC_MODEL_LISTS = { claude: CLAUDE_MODELS, codex: CODEX_MODELS };
 const _liveModelOptions = new Map(); // agentId -> [{value, label, description?, isLatest}]
+const _agentDefaults = new Map(); // agentId -> native CLI defaults, independently nullable
 let _agentModelsPromise = null;
 
 // Pure — maps one server registry entry's `{id, label, isLatest}` models onto the
@@ -148,7 +149,18 @@ export async function ensureAgentModels({ force = false } = {}) {
       const data = await res.json();
       const agents = data?.agents || {};
       for (const agentId of Object.keys(STATIC_MODEL_LISTS)) {
-        if (agents[agentId]) _liveModelOptions.set(agentId, normalizeAgentModels(agentId, agents[agentId]));
+        const entry = agents[agentId];
+        if (!entry) continue;
+        _liveModelOptions.set(agentId, normalizeAgentModels(agentId, entry));
+        if (entry.defaults && typeof entry.defaults === 'object') {
+          const { model, effort } = entry.defaults;
+          _agentDefaults.set(agentId, {
+            model: typeof model === 'string' ? model.trim() || null : null,
+            effort: typeof effort === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(effort) ? effort : null,
+          });
+        } else {
+          _agentDefaults.delete(agentId);
+        }
       }
     } catch { /* offline / unreachable — keep whatever was cached (static fallback if nothing yet) */ }
   })();
@@ -166,6 +178,20 @@ export function agentModelOptions(agentId) {
   return _liveModelOptions.get(agentId) || STATIC_MODEL_LISTS[agentId] || [];
 }
 
+// Undefined before discovery or with an older registry response.
+export function agentModelDefaults(agentId) {
+  return _agentDefaults.get(agentId);
+}
+
+// A saved Codex "max" launches as native "xhigh". Other native-only levels
+// must be inherited (null in the task API) to reproduce the CLI default.
+export function systemEffortPick(agent, effort) {
+  if (!effort) return undefined;
+  if (agent === 'codex' && effort === 'xhigh') return 'max';
+  if (agent === 'codex' && effort === 'max') return 'inherit';
+  return EFFORT_LEVELS.includes(effort) ? effort : 'inherit';
+}
+
 // Cheap identity check so a caller can skip repainting a dropdown when a warm ensureAgentModels()
 // resolves to the same list that's already on screen (agents-modal.js's grid re-render guard).
 export function agentModelsSignature(agentId) {
@@ -174,6 +200,7 @@ export function agentModelsSignature(agentId) {
 
 export function _resetAgentModelsForTest() {
   _liveModelOptions.clear();
+  _agentDefaults.clear();
   _agentModelsPromise = null;
 }
 

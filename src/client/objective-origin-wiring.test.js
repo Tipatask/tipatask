@@ -266,7 +266,7 @@ test('task-card.js: pickFirstStartableChild uses the exact sprint Play-All predi
 test('task-card.js: _startTaskSession (card path) and startTaskById (card-independent) share one ladder via _startTaskSessionCore', () => {
   const src = readSource('task-card.js');
   assert.match(src, /^function _startTaskSessionCore\(/m, 'exactly one _startTaskSessionCore definition expected');
-  const callSites = (src.match(/^\s*_startTaskSessionCore\(taskId/gm) || []).length;
+  const callSites = (src.match(/^\s*(?:return )?_startTaskSessionCore\(taskId/gm) || []).length;
   assert.equal(
     callSites, 2,
     `expected _startTaskSessionCore called (as a statement) exactly twice — once from the ` +

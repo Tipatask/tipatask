@@ -1,5 +1,6 @@
 // ── Task card previews within chat replies ──
 import state from './state.js';
+import { piTaskPickError } from './pi-task-models.js';
 import { statusLabel, statusColor, statusRoleToken, isActiveName, isStartName, startName, isLockedTargetStatus, loadStatuses } from './status-registry.js';
 import { escapeAttr, showSaveToast, showToast, fetchWithRetry, projectHeader, showSavingIndicator, hideSavingIndicator, buildUsedIds, upsertTaskEntry } from './utils.js';
 import { collapseCard, renderAgentBadge, renderCard as renderBoardCard, dependencyKeysMarkup } from './task-card.js';
@@ -225,6 +226,13 @@ function cascadeBump(msg) {
 // A preview snapshot can be stale or assignee-scoped. Check every target live
 // before either save path writes, including cards converted from an origin.
 async function assertEditableModifiedCards(cards, taskMap) {
+  function checkPicks(task) {
+    const missing = piTaskPickError(task, translate);
+    if (missing) throw new Error(missing);
+  }
+  for (const card of cards) {
+    if (card.type === 'new') checkPicks(card.task);
+  }
   const modified = cards.filter(card => card.type === 'modified');
   if (!modified.length) return;
   await loadStatuses();
@@ -234,6 +242,7 @@ async function assertEditableModifiedCards(cards, taskMap) {
     if (isLockedTargetStatus(task.status)) {
       throw new Error(translate('chat.errLockedTarget', { id: task.id, status: statusLabel(task.status) }));
     }
+    checkPicks({ ...task, ...card.task });
     // The scoped snapshot may predate a status change. Keep its status current
     // so merging an eligible edit cannot revive an old closed status.
     const existing = taskMap.get(card.task.id);

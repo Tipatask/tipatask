@@ -63,3 +63,7 @@ test('Permission edits save overrides and inheritance, reopen, reset and refresh
 test('Cowboy-coding mode shows only in Bypass, clears when the mode leaves it and re-tips the card (TPT9161)', () => {
   assert.match(runDomRunner().stdout, /TPT9161_COWBOY_MODE_PASS/);
 });
+
+test('A read-only Task Edit keeps dependency chips without a remove button once the task list lands (TPT9512)', () => {
+  assert.match(runDomRunner().stdout, /TPT9512_READONLY_DEPS_PASS/);
+});

@@ -14,13 +14,16 @@ const MENU_MIN_HEIGHT = 96;
 
 // options are the trusted rows from buildTaskModeOptions/buildProjectModeOptions.
 // `name` is both the form field name and the trigger id (for an external <label for>).
-export function renderPermissionModeSelect({ name, options, value, t }) {
+// `triggerClass` adds a host's own classes to the trigger: the Task Edit modal passes its shared
+// field control (TPT9511), which gives the trigger that form's box and chevron; Settings and the
+// session header pass none and keep this widget's own look.
+export function renderPermissionModeSelect({ name, options, value, t, triggerClass = '' }) {
   const id = `permission-mode-list-${++nextId}`;
   const current = options.find(row => value !== undefined ? row.value === value : row.selected) || options[0];
   const content = row => `${row.icon || permissionModeIcon(row.value)}<span class="permission-mode-select-label">${escape(row.label)}</span>`;
   return `<div class="permission-mode-select" data-permission-mode-select>
     <input type="hidden" name="${escape(name)}" value="${escape(current?.value)}">
-    <button type="button" id="${escape(name)}" class="permission-mode-select-trigger" aria-haspopup="listbox" aria-expanded="false" aria-controls="${id}"${current?.hint ? ` aria-describedby="${id}-hint"` : ''}${!options.length ? ' disabled' : ''}>
+    <button type="button" id="${escape(name)}" class="permission-mode-select-trigger${triggerClass ? ` ${escape(triggerClass)}` : ''}" aria-haspopup="listbox" aria-expanded="false" aria-controls="${id}"${current?.hint ? ` aria-describedby="${id}-hint"` : ''}${!options.length ? ' disabled' : ''}>
       <span class="permission-mode-select-value">${current ? content(current) : escape(t('permissionMode.notSet'))}</span>
       <span class="permission-mode-select-chevron" aria-hidden="true">⌄</span>
     </button>

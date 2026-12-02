@@ -2,11 +2,12 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
 const { execFile } = require('node:child_process');
 const BaseTaskAgent = require('./base-agent');
 const config = require('../config');
 const { getStaticBundle, getTaskStartupGrepBundle } = require('../static-context');
-const { resolveBin, resolveBinAsync, augmentPathEnv, prependPathEnv, projectEnvExtras, resolveNvmBinDir, resolveSpawnModel, resolveAttentionTerminalBell, winExecSpec } = require('../spawn-utils');
+const { resolveBin, resolveBinAsync, augmentPathEnv, prependPathEnv, projectEnvExtras, resolveNvmBinDir, resolveSpawnModel, resolveAttentionTerminalBell, cliSpawnSpec, winExecSpec } = require('../spawn-utils');
 const { matchPromptLine, CLAUDE_PROMPT_PATTERNS, CLAUDE_PENDING_PASTE_RE } = require('./prompt-detect');
 const { buildClaudeModelList } = require('./model-registry');
 const { buildHeadersHelperCommand, writeSpawnMcpConfig } = require('../mcp-spawn-config');
@@ -273,11 +274,11 @@ class ClaudeAgent extends BaseTaskAgent {
     // Live-read config.json for the model (not the frozen startup config.CLAUDE_MODEL
     // snapshot) so a settings-page edit applies on the next spawn without a server
     // restart, and a stale exported CLAUDE_MODEL env var can never shadow it (C953).
-    const model = resolveSpawnModel(opts.model, projectRoot, 'CLAUDE_MODEL', 'opusplan');
-    // TPT286 — per-task effort (null = CLI's own default, spawn left untouched).
-    const effort = this.resolveEffort(opts.task);
+    const model = resolveSpawnModel(opts.model, projectRoot, 'CLAUDE_MODEL', '');
+    const effort = this.resolveEffort(opts.task, config);
     console.log(`[claude-agent] model=${model} (task=${opts.model || '-'}) effort=${effort || '-'}`);
-    const args = ['--model', model, '--permission-mode', native.launch];
+    const args = model ? ['--model', model] : [];
+    args.push('--permission-mode', native.launch);
     if (native.preEnableBypass) args.push('--allow-dangerously-skip-permissions');
     // (TPT354) Pin the session uuid so the exit-comment builder can find this run's transcript
     // (final-message.js) instead of guessing among the project's sessions. terminal-session.js
@@ -537,23 +538,42 @@ class ClaudeAgent extends BaseTaskAgent {
     }, 220);
   }
 
-  // (C1504) See file-header comment for why this scans the binary instead of shelling out.
-  // Empty return (no bin resolved, scan finds 0 rows, timeout, read error) is a normal,
-  // expected outcome for model-registry.js's resolveModels() — it means "fall back to the
-  // static list", not a hard failure, so this never throws for those cases.
+  // List discovery and the applied-settings read can each succeed independently.
   async probeModels() {
     const binPath = resolveBin('claude');
     if (!binPath) return [];
     let realPath;
     try { realPath = fs.realpathSync(binPath); } catch { realPath = binPath; }
-    let scanned;
-    try {
-      scanned = await ClaudeAgent._scanBinaryForModelTable(realPath);
-    } catch (err) {
-      console.log(`[claude-agent] model probe failed: ${err.message}`);
-      return [];
+    const [models, defaults] = await Promise.all([
+      ClaudeAgent._scanBinaryForModelTable(realPath).then(buildClaudeModelList).catch(() => []),
+      ClaudeAgent._readDefaults(binPath).catch(() => null),
+    ]);
+    return { models, defaults };
+  }
+
+  // SDK control request only, with no user turn. The effective settings can name
+  // an alias or a saved effort that the active model overrides; applied is resolved.
+  static async _readDefaults(bin) {
+    const env = prependPathEnv(augmentPathEnv({}), resolveNvmBinDir(bin));
+    const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
+      '--strict-mcp-config', '--tools', '', '--no-session-persistence', '--setting-sources', 'user',
+      '--settings', '{"disableAllHooks":true}'];
+    const spec = cliSpawnSpec(bin, args, { env });
+    const request = { type: 'control_request', request_id: 'defaults', request: { subtype: 'get_settings' } };
+    const probe = await BaseTaskAgent.runCliProbe(spec.command, spec.args, {
+      ...spec.options, cwd: os.tmpdir(), env, maxOutputBytes: 1024 * 1024, input: JSON.stringify(request) + '\n',
+    });
+    if (probe.error || probe.status !== 0) return null;
+    for (const line of probe.output.split('\n')) {
+      let frame;
+      try { frame = JSON.parse(line); } catch { continue; }
+      const reply = frame?.response;
+      if (frame?.type === 'control_response' && reply?.request_id === 'defaults' && reply.subtype === 'success') {
+        const applied = reply.response?.applied;
+        return applied && { model: applied.model, effort: applied.effort };
+      }
     }
-    return buildClaudeModelList(scanned);
+    return null;
   }
 
   // Fingerprints the CLI binary's real path + size — both change on every `claude update`

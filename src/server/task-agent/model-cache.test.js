@@ -173,3 +173,20 @@ test('TTL expiry triggers a re-probe; fallback entries expire far sooner than re
   assert.strictEqual(fallbackAgent.probeCalls, 2, 'a fallback result must retry well before 24h');
   t.mock.timers.reset();
 });
+
+test('a fresh legacy catalog is re-probed once and persists the discovered defaults', async t => {
+  _resetForTest();
+  const dir = tmpUserDataRoot();
+  t.after(() => { _resetForTest(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const cfg = makeConfig(dir);
+  const models = [{ id: 'test-model', label: 'Test model', isLatest: true }];
+  fs.writeFileSync(path.join(dir, 'model-registry.json'), JSON.stringify({
+    claude: { models, source: 'probe', key: '', probedAt: Date.now() },
+  }));
+  const defaults = { model: 'test-model', effort: 'medium' };
+  const agent = new FakeAgent('claude', () => ({ models, defaults }));
+  assert.deepEqual((await resolveModels(agent, cfg)).defaults, defaults);
+  _resetForTest();
+  assert.deepEqual((await resolveModels(agent, cfg)).defaults, defaults);
+  assert.equal(agent.probeCalls, 1);
+});

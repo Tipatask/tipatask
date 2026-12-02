@@ -1,3 +1,4 @@
+import { piTaskPickError } from './pi-task-models.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -59,7 +60,7 @@ function fixture(status, { bulk = false, scoped = false, origin = false } = {}) 
   const live = { id: 'TPT1', title: 'Live', status, tags: [], priority: 0 };
   const env = {
     document: dom.window.document, console: { ...console, error() {}, warn() {} }, Date, Set, Map,
-    state: { chatState: { messages: [msg] } }, translate: t, statusLabel, isLockedTargetStatus,
+    state: { chatState: { messages: [msg] } }, piTaskPickError, translate: t, statusLabel, isLockedTargetStatus,
     loadStatuses: async () => {}, projectHeader: () => ({}), buildUsedIds, upsertTaskEntry,
     hydrateModifiedCard, buildModifiedTaskPatch, applyModifiedCardToLiveTask,
     normalizeSingleItemList, previewOriginSingleTarget,
@@ -100,6 +101,18 @@ for (const status of ['in_progress', 'completed', 'canceled', 'working', 'shippe
       });
     }
   }
+}
+
+for (const bulk of [false, true]) {
+  test(`${bulk ? 'bulk' : 'single'} proposal save requires effort when assigning Pi`, async () => {
+    const f = fixture('pending', { bulk });
+    try {
+      Object.assign(f.card.task, { agentAssignee: 'pi', piModel: 'test/model' });
+      await f.click();
+      assert.equal(f.writes.length, 0);
+      assert.match(f.toasts[0][0], /Choose an effort level for Pi/);
+    } finally { f.dom.window.close(); }
+  });
 }
 
 for (const status of [null, 'offline']) {

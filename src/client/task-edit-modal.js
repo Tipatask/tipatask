@@ -3,7 +3,8 @@
 import state from './state.js';
 import { t, tc } from './i18n.js';
 import { queueReasonText } from './queue-reason.js';
-import { agentModelOptions, ensureAgentModels, EFFORT_LEVELS, EFFORT_LABELS } from './constants.js';
+import { piTaskPickError } from './pi-task-models.js';
+import { agentModelOptions, ensureAgentModels, DEFAULT_EFFORT, EFFORT_LEVELS, EFFORT_LABELS } from './constants.js';
 import { statusNames, statusLabel, statusColor, isActiveName, isInProgressName, startName } from './status-registry.js';
 import { sessionButtonMode, SESSION_BUTTON_MODES } from './session-button-state.js';
 import { hasTaskSession } from './dependency-status.js';
@@ -24,6 +25,8 @@ import { groupNoun, groupTitle, getSprintsEnabled, projectPermissionMode } from 
 import { perfStart, perfEnd } from './perf-log.js';
 import { tagDescription, filterTagOptions } from './tag-match.js';
 import { showActionConfirm } from './action-confirm.js';
+import { maybeShowFrontierBypassNotice, maybeShowFrontierPickNotice } from './frontier-effort-notice.js';
+import { rememberAgentPick } from './agent-pick-memory.js';
 import { buildTaskModeOptions, normalizePermissionMode, effectivePermissionMode, normalizeCowboyScope, cowboyModeOptions } from './permission-mode.js';
 import { renderPermissionModeSelect, bindPermissionModeSelect } from './permission-mode-select.js';
 import { activateDialogFocus } from './dialog-focus.js';
@@ -73,6 +76,13 @@ export function openTaskEditModalFromTerminal(taskId) {
 
 let _commentSeenObserver = null;
 let _notifSeenObserver = null; // (TPT17) IntersectionObserver for the Notifications tab
+// (TPT9511) The General tab's one control class (styles.css, C1298 block): every select, input,
+// combobox and chip field — Sprint, Member Assignee, Agent, Permission mode, Cowboy-Coding mode,
+// Tags, Dependencies — takes its height, radius, border, ground, padding and chevron from it and
+// fills its field column. The chip fields add the --chips modifier: they grow when chips wrap and
+// show no chevron.
+const FIELD_CONTROL = 'modal-field-control';
+const FIELD_CONTROL_CHIPS = `${FIELD_CONTROL} modal-field-control--chips`;
 const _START_SVG  = '<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><polygon points="3,2 14,8 3,14"/></svg>';
 const _SPLIT_SVG  = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" width="14" height="14"><circle cx="4" cy="11" r="2"/><circle cx="4" cy="5" r="2"/><line x1="5.5" y1="6" x2="14" y2="14"/><line x1="5.5" y1="10" x2="14" y2="2"/></svg>';
 const _DELETE_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" width="14" height="14"><path d="M2 4h12"/><path d="M5.333 4V2.667a1.333 1.333 0 0 1 1.334-1.334h2.666a1.333 1.333 0 0 1 1.334 1.334V4"/><path d="M12.667 4v9.333a1.333 1.333 0 0 1-1.334 1.334H4.667a1.333 1.333 0 0 1-1.334-1.334V4"/><path d="M6.667 7.333v4"/><path d="M9.333 7.333v4"/></svg>';
@@ -154,9 +164,11 @@ function _depTitleFor(key) {
 
 // Exported (with _statusOptionsHtml, _agentModelControlHtml, _applyModalAgentModelVisibility
 // below): the New Task form in task-board.js renders and repaints through the same builders.
-export function _renderDepChip(key) {
+// (TPT9512) `readOnly` renders the remove button disabled and hidden, as a read-only Tags chip's
+// is; only a read-only Task Edit passes it, and task-board.js refreshChips() keeps the same rule.
+export function _renderDepChip(key, { readOnly = false } = {}) {
   const title = _depTitleFor(key);
-  return `<span class="dep-chip modal-dep-chip" data-dep="${escapeAttr(key)}"${title ? ` title="${escapeAttr(title)}"` : ''}>${_depKeyHtml(key)}<button class="chip-remove" type="button" data-dep="${escapeAttr(key)}">&times;</button></span>`;
+  return `<span class="dep-chip modal-dep-chip" data-dep="${escapeAttr(key)}"${title ? ` title="${escapeAttr(title)}"` : ''}>${_depKeyHtml(key)}<button class="chip-remove" type="button" data-dep="${escapeAttr(key)}"${readOnly ? ' disabled hidden' : ''}>&times;</button></span>`;
 }
 
 // (TPT9216) The chip's key through the board's dependencyKeyMarkup() (task-card.js): a key whose
@@ -1291,15 +1303,16 @@ function _modelOptionsForAgent(assignee, draft, projectConfig) {
   return '';
 }
 
-// (TPT285) Per-task reasoning effort — blank = inherit the agent default (tasks.effort NULL).
-// One shared select for Claude and Codex: unlike the model pins, effort is a single column,
-// not per-agent, so an agent switch keeps the chosen level.
+// Pi has no default effort. Keep its empty placeholder until the user chooses a level.
 function _effortOptionsHtml(draft) {
-  const cur = draft.effort || '';
-  return [
-    `<option value=""${!cur ? ' selected' : ''}>${escapeAttr(t('effort.inherit'))}</option>`,
-    ...EFFORT_LEVELS.map(v => `<option value="${v}"${cur === v ? ' selected' : ''}>${escapeAttr(t(EFFORT_LABELS[v]))}</option>`),
-  ].join('');
+  const pi = draft.agentAssignee === 'pi';
+  const cur = draft.effort || (pi ? '' : DEFAULT_EFFORT);
+  const placeholder = pi ? `<option value="" disabled${cur ? '' : ' selected'}>${escapeAttr(t('agent.chooseEffort'))}</option>` : '';
+  return placeholder + EFFORT_LEVELS.map(v => `<option value="${v}"${cur === v ? ' selected' : ''}>${escapeAttr(t(EFFORT_LABELS[v]))}</option>`).join('');
+}
+
+export function piEffortFieldHtml(effort) {
+  return `<label class="modal-field-row">${escapeAttr(t('agent.piEffort'))} <select class="pi-effort-select">${_effortOptionsHtml({ agentAssignee: 'pi', effort })}</select></label>`;
 }
 
 // (TPT95) Codex-only browser-tools MCP presets row. Checked state comes from
@@ -1320,7 +1333,7 @@ export function _agentModelControlHtml(assignee, draft, projectConfig, { hidden 
   const supportsModel = assignee === 'claude' || assignee === 'codex';
   const modelEffortHtml = modelEffortRows ? `
             <div class="modal-field-row modal-agent-model-row"${hidden || !supportsModel ? ' hidden' : ''}><label>${t('field.model')}</label><select class="modal-agent-model-select" data-agent="${escapeAttr(supportsModel ? assignee : '')}"${disabled ? ' disabled' : ''}>${_modelOptionsForAgent(assignee, draft, projectConfig)}</select></div>
-            <div class="modal-field-row modal-effort-row"${hidden || !supportsModel ? ' hidden' : ''}><label>${t('field.effort')}</label><select class="modal-effort-select" title="${escapeAttr(t('tooltip.effort'))}"${disabled ? ' disabled' : ''}>${_effortOptionsHtml(draft)}</select></div>` : '';
+            <div class="modal-field-row modal-effort-row"${hidden || (!supportsModel && assignee !== 'pi') ? ' hidden' : ''}><label>${t('field.effort')}</label><select class="modal-effort-select" title="${escapeAttr(t('tooltip.effort'))}"${disabled ? ' disabled' : ''}>${_effortOptionsHtml(draft)}</select></div>` : '';
   return `${modelEffortHtml}
             <div class="modal-field-row modal-claude-design-row"${hidden || assignee !== 'claude' ? ' hidden' : ''}><label>${t('field.designMode')}</label><input type="checkbox" class="modal-claude-design-mode"${draft.claudeDesignMode ? ' checked' : ''}${disabled ? ' disabled' : ''} title="${escapeAttr(t('tooltip.designMode'))}"></div>
             <div class="modal-field-row modal-codex-browser-row"${hidden || hideBrowserTools || assignee !== 'codex' ? ' hidden' : ''}><label>${t('field.browserTools')}</label><span class="modal-browser-tools" title="${escapeAttr(t('tooltip.browserTools'))}">${_browserToolCheckboxHtml('playwright', t('label.playwright'), disabled)}${_browserToolCheckboxHtml('chrome-devtools', t('label.chromeDevtools'), disabled)}</span></div>`;
@@ -1339,7 +1352,7 @@ function _draftStartsInBypass(draft) {
 function _cowboyModeRowHtml(draft, disabled) {
   const bypass = _draftStartsInBypass(draft);
   const hint = escapeAttr(t('cowboyMode.hint'));
-  return `<div class="modal-field-row modal-cowboy-mode-row"${bypass ? '' : ' hidden'}><label for="modal-cowboy-mode">${t('field.cowboyMode')}</label><select id="modal-cowboy-mode" class="modal-cowboy-mode"${disabled ? ' disabled' : ''} title="${hint}" aria-describedby="modal-cowboy-mode-hint">${cowboyModeOptions(bypass ? draft.cowboyMode : 'disabled', t).map(option => `<option value="${option.value}"${option.selected ? ' selected' : ''}>${option.label}</option>`).join('')}</select><span id="modal-cowboy-mode-hint" hidden>${hint}</span></div>`;
+  return `<div class="modal-field-row modal-cowboy-mode-row"${bypass ? '' : ' hidden'}><label for="modal-cowboy-mode">${t('field.cowboyMode')}</label><select id="modal-cowboy-mode" class="modal-cowboy-mode ${FIELD_CONTROL}"${disabled ? ' disabled' : ''} title="${hint}" aria-describedby="modal-cowboy-mode-hint">${cowboyModeOptions(bypass ? draft.cowboyMode : 'disabled', t).map(option => `<option value="${option.value}"${option.selected ? ' selected' : ''}>${option.label}</option>`).join('')}</select><span id="modal-cowboy-mode-hint" hidden>${hint}</span></div>`;
 }
 
 // Re-derive visibility and selected scope after permission changes.
@@ -1389,7 +1402,7 @@ function _renderTaskEditModal() {
     `<span class="tag-chip modal-tag-chip" data-tag="${escapeAttr(tag)}"${state.tagDescriptions.get(tag) ? ` title="${escapeAttr(state.tagDescriptions.get(tag))}"` : ''}>${escapeAttr(tag)}<button class="chip-remove" type="button" data-tag="${escapeAttr(tag)}"${readOnly ? ' disabled hidden' : ''}>&times;</button></span>`
   ).join('');
 
-  const depsHtml = (draft.dependencies || []).map(_renderDepChip).join('');
+  const depsHtml = (draft.dependencies || []).map(key => _renderDepChip(key, { readOnly })).join('');
   const readOnlyBannerHtml = readOnly
     ? `<div class="modal-readonly-banner">${escapeAttr(commands.isTaskReadOnly(draft)
         ? _editLockBannerText(draft)
@@ -1500,25 +1513,25 @@ function _renderTaskEditModal() {
         <div class="modal-tab-panel" data-tab="general">
           <div class="modal-fields">
             <section class="modal-field-group" data-group="planning">
-            ${getSprintsEnabled() ? `<div class="modal-field-row"><label>${groupNoun()}</label>${renderSprintCombobox({ id: 'modal-sprint-combo', current: taskHasNullSprint(draft) ? null : draft.priority ?? '', keys: tierKeys, variant: 'plain', includeBacklog: true, globalMaxKey: sprintRecordMax(state.sprints) })}</div>` : ''}
-            <div class="modal-field-row"><label>${t('field.memberAssignee')}</label>${commands._renderMemberCombobox({ id: 'modal-member-combo', assignee: draft.assignee ?? null, disabled: agentLocked })}</div>
+            ${getSprintsEnabled() ? `<div class="modal-field-row"><label>${groupNoun()}</label>${renderSprintCombobox({ id: 'modal-sprint-combo', current: taskHasNullSprint(draft) ? null : draft.priority ?? '', keys: tierKeys, variant: 'plain', includeBacklog: true, globalMaxKey: sprintRecordMax(state.sprints), inputClass: FIELD_CONTROL })}</div>` : ''}
+            <div class="modal-field-row"><label>${t('field.memberAssignee')}</label>${commands._renderMemberCombobox({ id: 'modal-member-combo', assignee: draft.assignee ?? null, disabled: agentLocked, inputClass: FIELD_CONTROL })}</div>
             </section>
             <section class="modal-field-group" data-group="agent">
               <div class="modal-field-group-title">${t('modal.groupAgent')}</div>
             <div class="modal-field-row modal-agent-row"><label id="modal-agent-label">${t('field.agent')}</label>${agentPickerHtml}<span id="modal-agent-hint" hidden>${escapeAttr(t('modal.agentHint'))}</span></div>
             ${_agentModelControlHtml(assignee, draft, projectConfig, { hideBrowserTools: isPreviewTask, disabled: agentLocked, modelEffortRows: false })}
-            ${!isPreviewTask ? `<div class="modal-field-row"><label for="modal-permission-mode">${t('field.permissionMode')}</label>${renderPermissionModeSelect({ name: 'modal-permission-mode', options: buildTaskModeOptions(draft.agentPermissionMode !== undefined ? draft.agentPermissionMode : draft.agent_permission_mode, projectPermissionMode(), t), t })}</div>
+            ${!isPreviewTask ? `<div class="modal-field-row"><label for="modal-permission-mode">${t('field.permissionMode')}</label>${renderPermissionModeSelect({ name: 'modal-permission-mode', options: buildTaskModeOptions(draft.agentPermissionMode !== undefined ? draft.agentPermissionMode : draft.agent_permission_mode, projectPermissionMode(), t), t, triggerClass: FIELD_CONTROL })}</div>
             ${_cowboyModeRowHtml(draft, readOnly)}` : ''}
             </section>
             <section class="modal-field-group modal-field-group--wide" data-group="links">
             <div class="modal-field-row"><label>${t('field.tags')}</label>
-              <div class="modal-tags">
+              <div class="modal-tags ${FIELD_CONTROL_CHIPS}">
                 ${tagsHtml}
                 <input class="modal-tag-input" type="text" placeholder="${escapeAttr(t('field.addTagPlaceholder'))}" autocomplete="off"${readOnly ? ' disabled' : ''}>
               </div>
             </div>
             <div class="modal-field-row"><label>${t('field.dependencies')}</label>
-              <div class="modal-deps">
+              <div class="modal-deps ${FIELD_CONTROL_CHIPS}">
                 ${depsHtml}
                 <input class="modal-dep-input" type="text" placeholder="${escapeAttr(t('field.addDepPlaceholder'))}" autocomplete="off"${readOnly ? ' disabled' : ''}>
               </div>
@@ -1737,12 +1750,14 @@ export function _applyModalAgentModelVisibility(modal, assignee, draft, projectC
     modelSelect.innerHTML = _modelOptionsForAgent(a, draft, projectConfig);
   }
   if (designRow) designRow.hidden = a !== 'claude';
-  // (TPT285) Effort row follows the Model row's Claude/Codex gate; value re-synced from the
-  // draft (one shared column, so no per-agent repopulate like the model select above).
+  // The New Task form sets the draft's effort when the agent changes.
   const effortRow = modal.querySelector('.modal-effort-row');
   const effortSelect = modal.querySelector('.modal-effort-select');
-  if (effortRow) effortRow.hidden = !supportsModel;
-  if (effortSelect) effortSelect.value = draft.effort || '';
+  if (effortRow) effortRow.hidden = !supportsModel && a !== 'pi';
+  if (effortSelect) {
+    effortSelect.innerHTML = _effortOptionsHtml(draft);
+    effortSelect.value = draft.effort || (a === 'pi' ? '' : DEFAULT_EFFORT);
+  }
   // (TPT95) Same hidden-toggle-only convention as designRow above — checked state is
   // baked in at HTML-render time from state.browserTools and doesn't need a rebuild
   // here (state.browserTools doesn't change mid-visibility-toggle).
@@ -1752,17 +1767,17 @@ export function _applyModalAgentModelVisibility(modal, assignee, draft, projectC
 // (TPT9457) The General tab's Agent field: the shared agent picker with the bulk bar's flyout
 // menu (renderAgentPicker() `menu`, built by the board's taskAgentMenu()). One row per agent; each
 // agent with models opens a flyout of "Project default" and its models by name, and (TPT9497)
-// each Claude Code and Codex model row a second flyout of the effort levels, so one pick sets
+// each task model row a second flyout of the effort levels, so one pick sets
 // agent, model and effort. The trigger names the agent, its model and the effort. (TPT9498) The
 // menu is built from the draft, so the flyouts of the draft's own agent check the draft's own
 // model and, under it, the draft's effort — saved or just picked; every other row is pre-loaded
 // from the picks remembered for this project: beside another agent the model last picked for it,
-// under another model the effort last picked for that model (taskAgentMenu()). Locked — the
+// under another model the effort last picked for its agent (taskAgentMenu()). Locked — the
 // same trigger, no menu — while the agent is locked (in progress, canceled) or the task is
 // read-only. One builder for the render and every re-render (_syncModalAgentPicker()).
 function _agentPickerHtml(draft) {
   const locked = commands.isAgentLocked(draft.status) || _isModalReadOnly(draft);
-  return commands.renderAgentPicker('agentAssignee', draft.agentAssignee || '', locked, commands._taskAgentMenuIds(), null, { menu: commands.taskAgentMenu(draft, _modalState?.projectConfig) });
+  return commands.renderAgentPicker('agentAssignee', draft.agentAssignee || '', locked, commands._taskAgentMenuIds(), null, { menu: commands.taskAgentMenu(draft, _modalState?.projectConfig), triggerClass: FIELD_CONTROL });
 }
 
 // (TPT9457) The trigger's accessible name is the row label plus what it shows (agent, model,
@@ -1920,16 +1935,6 @@ function _applyModalLockState(modal, draft) {
     sprintDropdown.hidden = true;
   }
 
-  // (C1407) Dep chips' remove buttons — _renderDepChip() is shared with the New Task form
-  // (which is never read-only), so the disable lives here as a post-render DOM pass rather
-  // than a param threaded through that shared helper.
-  if (_isModalReadOnly(draft)) {
-    modal.querySelectorAll('.modal-deps .chip-remove').forEach(btn => {
-      btn.disabled = true;
-      btn.hidden = true;
-    });
-  }
-
   // (TPT55) The Claude design-mode checkbox carries a `disabled` attribute baked in at render
   // time from the `agentLocked` local (_renderTaskEditModal — same predicate as below). Unlike
   // the agent picker (re-rendered by _syncModalAgentPicker(), which carries the model and effort
@@ -1977,10 +1982,12 @@ function _toastSaveFailure(err) {
 }
 
 function _modalUpdateButtonStates(saveBtn, resetBtn) {
-  const dirty = _isModalDirty();
+  // (TPT9512) The render's own rule (`!dirty || readOnly`): a read-only modal offers no Save or
+  // Reset, whatever its draft holds. _isModalDirty() is false without a modal state.
+  const off = !_isModalDirty() || _isModalReadOnly(_modalState.draft);
   // (TPT9346) A save waiting for description uploads keeps Save disabled, whatever lands meanwhile.
-  saveBtn.disabled = !dirty || !!_modalState?._waitingForUploads;
-  resetBtn.disabled = !dirty;
+  saveBtn.disabled = off || !!_modalState?._waitingForUploads;
+  resetBtn.disabled = off;
   _syncPaneDots(document.getElementById('task-edit-modal'));
 }
 
@@ -2032,22 +2039,39 @@ function _attachModalHandlers(modal) {
       if (draft.cowboyMode && (!wasBypass || !_draftStartsInBypass(draft))) draft.cowboyMode = 'disabled';
       _syncCowboyModeRow(modal, draft);
       upd();
+      const { model, effort } = commands.taskAgentModelAndEffort(draft, _modalState.projectConfig);
+      void maybeShowFrontierBypassNotice(draft.agentAssignee, model, effort, {
+        task: draft,
+        projectDefault: projectPermissionMode(),
+        returnFocus: () => modal.querySelector('.permission-mode-select-trigger'),
+        allowUseHigh: false,
+      });
     });
     // Permission changes configure the next run, including while a session is active.
     _modalState._permissionModeSelect.disabled = _isModalReadOnly(_modalState.draft);
   }
-  // (TPT9457) One pick in the Agent menu: the agent, plus its model when the pick was a model row
-  // and (TPT9497) the effort too when it was a level of that row (_applyAgentMenuPick()).
-  // (TPT9498) A model row brings the effort its flyout checks, so the draft takes the effort last
-  // picked for that model with it. The picker then re-renders from the draft, so its trigger
-  // names all three, and the Design mode / Browser tools rows follow the agent.
+  // Apply the menu's model and effort together. The picker re-renders from those draft fields,
+  // and the Design mode / Browser tools rows follow the selected agent.
   const commitAgentChoice = (value, pick = {}) => {
     commands._applyAgentMenuPick(_modalState.draft, value, pick);
     _syncModalAgentPicker(modal);
     _applyModalAgentModelVisibility(modal, _modalState.draft.agentAssignee || '', _modalState.draft, _modalState.projectConfig || {}, { hideBrowserTools: !!_modalState.callbacks.preloadedTask });
     upd();
   };
-  _modalState._onAgentPick = commitAgentChoice;
+  _modalState._onAgentPick = async (value, pick) => {
+    const stateAtPick = _modalState;
+    commitAgentChoice(value, pick);
+    const { model, effort } = commands.taskAgentModelAndEffort(stateAtPick.draft, stateAtPick.projectConfig);
+    const useHigh = await maybeShowFrontierPickNotice(value, model, effort, {
+      task: stateAtPick.draft,
+      projectDefault: projectPermissionMode(),
+      returnFocus: () => modal.querySelector('#modal-agent-trigger'),
+    });
+    if (useHigh && _modalState === stateAtPick) {
+      rememberAgentPick(value, { effort: 'high' });
+      commitAgentChoice(value, { effort: 'high' });
+    }
+  };
   const switchTab = (tab) => {
     modal.querySelectorAll('.modal-tab-btn').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.tab === tab);
@@ -2477,6 +2501,12 @@ function _attachModalHandlers(modal) {
       upd();
     }
     const { draft, original, taskId, callbacks } = _modalState;
+    const missing = piTaskPickError(draft, t);
+    if (missing) {
+      showToast(missing, 'error');
+      modal.querySelector('#modal-agent-trigger')?.focus();
+      return false;
+    }
     const patch = {};
     if (draft.title !== original.title) patch.title = draft.title;
     if (draft.description !== original.description) patch.description = draft.description;
@@ -3473,11 +3503,14 @@ function _attachModalTagInput(modal, onUpdate) {
   });
 }
 
-// Adapt the shared dependency chip control to this modal's draft and lifetime.
+// Adapt the shared dependency chip control to this modal's draft and lifetime. (TPT9512) Its
+// read-only rule is the render's: the chips it rebuilds once the task list lands (after this
+// render) keep no remove button, and it changes nothing, while _isModalReadOnly() holds.
 function _attachModalDepsInput(modal, onUpdate) {
   commands._createDepsChipInput(modal, {
     scrollEl: modal.querySelector('.task-edit-overlay'),
     isAlive: () => modal.isConnected && !!_modalState,
+    isReadOnly: () => !_modalState || _isModalReadOnly(_modalState.draft),
     getDeps: () => _modalState.draft.dependencies || [],
     setDeps: (next) => { _modalState.draft.dependencies = next; },
     getExcludedIds: () => (_modalState.draft.id ? [_modalState.draft.id] : []),
@@ -3802,6 +3835,11 @@ function _disposePanes() {
 // (task-board.js syncActiveSessionsNav) highlights this row. Null for no modal or a tab-less one.
 export function getOpenWorkspaceTaskId() {
   return _modalState?.tabs ? _modalState.taskId : null;
+}
+
+export async function openTaskAgentPicker(taskId) {
+  await openTaskWorkspace(taskId, { pane: 'edit', focusField: 'modal-agent-trigger' });
+  if (_modalState?.taskId === taskId) document.getElementById('modal-agent-trigger')?.click();
 }
 
 // One entry point for "show this task's workspace on that pane" — the terminal and chat

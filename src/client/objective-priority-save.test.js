@@ -1,3 +1,5 @@
+import { t } from './i18n.js';
+import { piTaskPickError } from './pi-task-models.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -45,6 +47,7 @@ async function savePriorityProposals(provider, bulk, proposals) {
   const cs = { providerType: provider, messages: [{ role: 'user', content: 'Fix urgent agent maintenance; keep optional suggestions and requested Backlog choices' }, msg] };
   const listeners = {}, errors = [];
   const context = {
+    piTaskPickError,
     console, Date, Set, Map,
     state: { chatState: cs, currentUser: { id: 1 }, activeTab: 'objective', collapsedTiers: new Set(), expandedTiers: new Set() },
     document: { getElementById: () => ({ addEventListener: (event, fn) => { listeners[event] = fn; } }) },
@@ -124,6 +127,7 @@ for (const provider of ['claude', 'codex', 'gemini', 'pi']) {
       };
       const handler = createHttpHandler(new Map(), () => backend);
       const context = {
+        piTaskPickError, translate: t,
         console, Date, Set, Map,
         state: { chatState: { providerType: provider, messages: [{ role: 'user', content: 'Improve product search' }] } },
         attachOriginalSpecPayload, getOriginalSpec, missingSourceRefsBlock, getLocale: () => 'en', attachNewTagsPayload, resolveOriginPlan, attachSplitOriginPayload,
@@ -161,6 +165,7 @@ async function saveSingleCard(backend) {
   const puts = [];
   const handler = createHttpHandler(new Map(), () => backend);
   const context = {
+    piTaskPickError, translate: t,
     console: { ...console, error() {}, warn() {} }, Date, Set, Map,
     state: { chatState: { providerType: 'claude', messages: [{ role: 'user', content: 'Improve product search' }] } },
     attachOriginalSpecPayload, getOriginalSpec, missingSourceRefsBlock, getLocale: () => 'en', attachNewTagsPayload, resolveOriginPlan, attachSplitOriginPayload,

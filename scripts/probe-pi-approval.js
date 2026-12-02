@@ -102,7 +102,7 @@ async function main() {
     config,
     'Say hello and propose a one-line trivial no-op plan (e.g. "rename a local variable for clarity"). Do not read or write any files.',
     null,
-    { taskTags: [], cachedTags: [], taskCommentsBlock: '', projectPath: projectRoot, model: modelArg || undefined },
+    { taskTags: [], cachedTags: [], taskCommentsBlock: '', projectPath: projectRoot, task: { piModel: modelArg || config.PI_MODEL, effort: 'low' } },
   );
   console.log(`[probe-pi-approval] spawning: ${spec.command} ${spec.args.slice(0, -1).join(' ')} <prompt>`);
 
@@ -190,7 +190,7 @@ async function startGatedPi(agent, model, label) {
   session._permissionGate = await createPermissionGate(session, { root: projectRoot, timeoutMs: TOOL_WAIT_MS,
     onDecision: (d) => decisions.push({ ...d, at: Date.now() }) });
   const spec = await agent.getSpawnSpec(config, SWITCH_TASK, null, {
-    taskTags: [], cachedTags: [], taskCommentsBlock: '', projectPath: projectRoot, model: model || undefined,
+    taskTags: [], cachedTags: [], taskCommentsBlock: '', projectPath: projectRoot, task: { piModel: model || config.PI_MODEL, effort: 'low' },
     permissionPolicy: session.permissionPolicy, permissionGate: session._permissionGate,
   });
   console.log(`[probe-pi-approval] ${label}: spawning ${spec.model} with the permission gate (kickoff pasted after its handshake)`);

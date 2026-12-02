@@ -1,3 +1,4 @@
+import { piTaskPickError } from './pi-task-models.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -39,7 +40,7 @@ function fixture(cards, { objective = OBJECTIVE, lang = 'en', accepted = cards.m
     loadStatuses: async () => [],
     projectHeader: () => ({}), captureCardEdits() {}, syncObjectiveStage() {}, noteObjectiveSaved() {}, setCardState() {}, showSavingIndicator() {}, hideSavingIndicator() {},
     showSaveToast() {}, saveChatState() {}, discardUnsavedProposals() {}, cleanupChat() {}, repaintAfterSavedChatClosed() {},
-    translate: (key, params) => params?.msg || key,
+    piTaskPickError, translate: (key, params) => params?.msg || key,
     showToast: (message, type) => { if (type === 'error') errors.push(message); },
     api: { tasks: { get: async id => ({ id, status: 'pending' }) } },
     async fetchWithRetry(url, options) {

@@ -69,6 +69,7 @@ function mockStartPath(t, { defaultAgent = 'codex', available = ['claude', 'code
   const specs = [];
   for (const id of ['claude', 'codex', 'pi']) {
     const agent = getTaskAgent(id);
+    t.mock.method(agent, 'getAvailableModels', async () => ({}));
     t.mock.method(agent, 'cachedDetect', async () => ({ id, available: available.includes(id) }));
     t.mock.method(agent, 'getPermissionVersion', async () => versions[id]);
     t.mock.method(agent, 'detectComputerUse', async () => null); // (TPT9225) never the real CLI bundle probe
@@ -292,8 +293,8 @@ test('a chained start prefers the inherited agent and model, and falls back to t
   const { root, specs, settle } = mockStartPath(t, { defaultAgent: 'codex', available: ['claude', 'codex', 'pi'], piModels });
   const tasks = [
     row('TPT2', { claudeModel: 'row-claude', agentPermissionMode: 'bypass' }),
-    row('TPT3', { agentAssignee: 'pi', piModel: 'moonshot/kimi-k3', agentPermissionMode: 'bypass' }),
-    row('TPT4', { agentAssignee: 'pi', piModel: 'moonshot/kimi-k3', agentPermissionMode: 'bypass' }),
+    row('TPT3', { agentAssignee: 'pi', piModel: 'moonshot/kimi-k3', effort: 'low', agentPermissionMode: 'bypass' }),
+    row('TPT4', { agentAssignee: 'pi', piModel: 'moonshot/kimi-k3', effort: 'low', agentPermissionMode: 'bypass' }),
   ];
   const backend = backendFor(tasks);
   const sessions = new Map();

@@ -915,7 +915,7 @@ function writeCodexMcpConfig({ targetPath, projectRoot, mcpServerPath, nodePath,
   const nativeDefaults = fs.existsSync(defaultsPath) || notify !== undefined;
   if (nativeDefaults) {
     terminalDefaults.model_reasoning_effort = project.model_reasoning_effort
-      ?? defaults.model_reasoning_effort ?? global?.model_reasoning_effort ?? 'high';
+      ?? defaults.model_reasoning_effort ?? global?.model_reasoning_effort;
   }
   const cleanProject = removeTopLevelTomlKey(existing, 'notify');
   const cleanGlobal = global ? removeTopLevelTomlKey(globalSeed, 'notify') : '';
@@ -999,7 +999,8 @@ function saveTerminalDefaults(file, updates) {
     content = `${key} = ${tomlValue(value)}\n${removeTopLevelTomlKey(content, key)}`;
   }
   const parsed = toml.parse(content);
-  if (content !== original) {
+  // The file also identifies a managed terminal home when the user has no preferences.
+  if (content !== original || !fs.existsSync(file)) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     atomicCodexWrite(file, content);
   }
@@ -1010,7 +1011,7 @@ function saveTerminalDefaults(file, updates) {
 // consoles cannot overwrite effort, and token or permission changes get a new
 // daemon boundary. Project MCP wiring remains in the usual project config.
 function prepareCodexTerminalHome({ projectRoot, codexHome, effort, env = {}, overrides = {} }) {
-  if (!['none', 'minimal', 'low', 'medium', 'high', 'xhigh'].includes(effort)) {
+  if (effort != null && (typeof effort !== 'string' || !/^[a-z][a-z0-9_-]{0,31}$/.test(effort))) {
     throw new Error('Invalid Codex terminal effort');
   }
   const configPath = path.join(codexHome, 'config.toml');
@@ -1022,7 +1023,7 @@ function prepareCodexTerminalHome({ projectRoot, codexHome, effort, env = {}, ov
   const defaultsPath = path.join(codexHome, TERMINAL_DEFAULTS);
   const previousDefaults = readTerminalDefaults(defaultsPath);
   const defaults = saveTerminalDefaults(defaultsPath, {
-    model_reasoning_effort: parsed.model_reasoning_effort ?? previousDefaults.model_reasoning_effort ?? 'high',
+    model_reasoning_effort: parsed.model_reasoning_effort ?? previousDefaults.model_reasoning_effort,
     notify: parsed.notify,
   });
   if (parsed.model_reasoning_effort !== undefined || parsed.notify !== undefined) {
@@ -1032,9 +1033,10 @@ function prepareCodexTerminalHome({ projectRoot, codexHome, effort, env = {}, ov
   }
   // Bound project-layer discovery at the selected checkout, including nested
   // projects. Ancestor effort must not override this console's selected effort.
+  const nativeEffort = effort ?? defaults.model_reasoning_effort;
   const settings = {
     ...(defaults.notify !== undefined ? { notify: defaults.notify } : {}),
-    model_reasoning_effort: effort,
+    ...(nativeEffort ? { model_reasoning_effort: nativeEffort } : {}),
     project_root_markers: ['.codex'],
     sqlite_home: parsed.sqlite_home ? path.resolve(codexHome, parsed.sqlite_home) : codexHome,
   };

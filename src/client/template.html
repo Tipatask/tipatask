@@ -592,7 +592,7 @@ const {
   handleVoiceModelMessage,
   attachImagePaste,
   ensureProjectMembers,
-  attachNewTaskFormHandlers, saveNewTaskDraft, ensureManualTaskState,
+  attachNewTaskFormHandlers, saveNewTaskDraft, ensureManualTaskState, piTaskPickError,
   unregisteredProjectTags, invalidateProjectTags,
   getProjectTaskList, ensureProjectTaskList,
 } = taskBoard;
@@ -1839,6 +1839,7 @@ function openBoardTaskEditModal(taskId, trigger, workspace = {}) {
   return openTaskEditModal(taskId, {
     trigger,
     initialPane: workspace.initialPane,
+    focusField: workspace.focusField,
     terminalLaunch: workspace.terminalLaunch,
     chatLaunch: workspace.chatLaunch,
     // The modal calls onStart only after saving successfully (or with a clean draft).
@@ -3498,6 +3499,8 @@ async function _loadAndRenderImpl(options = {}, renderGeneration = _loadAndRende
       // task-board.js — kept explicit (not a spread) since state.manualTaskState
       // may still be entirely null if the user never touched any of these controls.
       const s = state.manualTaskState || {};
+      const missing = piTaskPickError(s, t);
+      if (missing) { showToast(missing, 'error'); return; }
       const category = s.category === 'HUMAN' ? 'HUMAN' : 'CODING';
       const status = s.status || startName();
       const agentAssignee = normalizeAgentAssignee(s.agentAssignee) || (category === 'HUMAN' ? 'human' : null);
@@ -3614,6 +3617,8 @@ async function _loadAndRenderImpl(options = {}, renderGeneration = _loadAndRende
       // drops every task_key on create anyway (api-backend.js _rawCreateTask(), TPT9004
       // single-allocator rule), so the API allocates the real key atomically.
       const { _sprintMove, id: _previewKeyGuess, ...previewTask } = state.manualTaskState.previewTask;
+      const missing = piTaskPickError(previewTask, t);
+      if (missing) { showToast(missing, 'error'); return; }
       const change = { type: 'new', task: previewTask };
       // Normalize again for a restored Preview draft or an older renderer's state.
       change.task.agentAssignee = normalizeAgentAssignee(previewTask.agentAssignee)

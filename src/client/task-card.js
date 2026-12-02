@@ -1,6 +1,6 @@
 // ── Task Card rendering and interactions ──
 import state from './state.js';
-import { CHAIN_COLORS, MAX_DESC_LEN, HOURGLASS_SVG, EFFORT_LEVELS, EFFORT_LABELS } from './constants.js';
+import { CHAIN_COLORS, MAX_DESC_LEN, HOURGLASS_SVG, agentModelDefaults, EFFORT_LEVELS, EFFORT_LABELS } from './constants.js';
 import { isTaskDiscussing, lockIntentOf, lockMessageKey } from './discuss-lock.js';
 import {
   statusNames, statusLabel, statusColor, statusRoleToken,
@@ -13,7 +13,7 @@ import { escapeAttr, renderMarkdown, truncateMarkdownAtParagraph, renderTagBadge
 import { t as translate } from './i18n.js';
 import { startTerminalSession } from './ws-client.js';
 import { trackQueuedStart } from './queued-start-rollback.js';
-import { showBulkAgentStartModal, terminateSessionFromCard, refreshParentSubtaskLabel, updateClaudeButtons, toastStartFailures, revertRefusedStarts, getProjectTaskList, ensureProjectTaskList, patchProjectTaskList, projectTaskRow } from './task-board.js';
+import { configuredAgentModel, showBulkAgentStartModal, terminateSessionFromCard, refreshParentSubtaskLabel, updateClaudeButtons, filterPiStarts, toastStartFailures, revertRefusedStarts, getProjectTaskList, ensureProjectTaskList, patchProjectTaskList, projectTaskRow } from './task-board.js';
 import { agentNotice } from './console-modal.js';
 import { groupTitle, getSprintsEnabled } from './group-label.js';
 import { perfStart, perfEnd } from './perf-log.js';
@@ -22,7 +22,7 @@ import { attentionClass, isAttentionRaised, clearAttention } from './attention-s
 import { activityChipHtml, refreshActivityChip } from './task-activity.js';
 import { MERGE_DOT, mergeButtonHtml, syncTaskMergeCard, initializeTaskMerge } from './task-merge.js';
 import { FINISH_DOT, finishButtonHtml, syncTaskFinishCard, initializeTaskFinish } from './task-finish.js';
-import { openTaskWorkspace } from './task-edit-modal.js';
+import { openTaskWorkspace, openTaskAgentPicker } from './task-edit-modal.js';
 import { permissionButtonHtml, syncPermissionModeButton, initializeTaskPermissionMode } from './task-permission-mode.js';
 import { discussButtonHtml, bindDiscussButton } from './card-discuss.js';
 import { isDragStateStale, resolveDropTier, shouldDeferForDrag } from './drag-state.js';
@@ -45,7 +45,7 @@ export function openPermissionModeSettings(taskId) {
 // dependency-free CJS — safe to pull into the client bundle.
 import { isTaskKeyLike } from '../server/task-key-format.js';
 import { loadTaskForAction } from './task-fetch.js';
-import { piTaskPinHint } from './pi-task-models.js';
+import { piTaskPinHint, piTaskPickError } from './pi-task-models.js';
 
 // ── (TPT9216) Dependency keys ──
 // Every list of a task's dependency keys — the card's hover "Deps:" label and preview meta row,
@@ -420,7 +420,21 @@ async function _patchTask(id, body, label) {
 // `appEl` or any other bindCardEvents-local closure, so top-level placement is safe.
 // opts: { agentAssignee, piModel } — the resolved pin, however the caller got it (DOM
 // dataset for a card, the task record's own fields for a card-independent start).
-function _startTaskSessionCore(taskId, taskTitle, taskDesc, taskStatus, { agentAssignee, piModel } = {}, extraOpts) {
+function _startTaskSessionCore(taskId, taskTitle, taskDesc, taskStatus, { agentAssignee, piModel, effort } = {}, extraOpts) {
+  // (TPT614) extraOpts.relaunch (the Finish card action): a retained exited session is replaced by
+  // a fresh run, so the agent ladder below runs instead of the reattach branch. A live session
+  // still reattaches — the server ignores a prompt on it (task-finish.js never asks for that).
+  const relaunch = !!(extraOpts && extraOpts.relaunch) && !state.activeSessions.has(taskId);
+  const hasSession = !relaunch && (state.activeSessions.has(taskId) || state.exitedSessions.has(taskId));
+  const pinnedAgent = (agentAssignee === 'claude' || agentAssignee === 'codex' || agentAssignee === 'pi') ? agentAssignee : null;
+  const effectiveAgent = pinnedAgent || state.sessionAgent || (state.availableAgents.length <= 1 ? state.taskAgent : null);
+  if (!hasSession && effectiveAgent === 'pi') {
+    const message = piTaskPickError({ agentAssignee: 'pi', piModel, effort }, translate);
+    if (message) {
+      showToast(message, 'error');
+      return openTaskAgentPicker(taskId);
+    }
+  }
   clearAttention(taskId, 'opened'); // (C1387) every branch below leads into openTerminal()
   document.dispatchEvent(new CustomEvent('tiptask:clear-new-assignment', { detail: { taskId } }));
   state.pendingRestoreContext = {
@@ -429,15 +443,7 @@ function _startTaskSessionCore(taskId, taskTitle, taskDesc, taskStatus, { agentA
     cardMode: state.expandedCardMode === 'pinned' ? 'pinned' : null,
   };
   collapseCard();
-  // (TPT614) extraOpts.relaunch (the Finish card action): a retained exited session is replaced by
-  // a fresh run, so the agent ladder below runs instead of the reattach branch. A live session
-  // still reattaches — the server ignores a prompt on it (task-finish.js never asks for that).
-  const relaunch = !!(extraOpts && extraOpts.relaunch) && !state.activeSessions.has(taskId);
-  const hasSession = !relaunch && (state.activeSessions.has(taskId) || state.exitedSessions.has(taskId));
-  const pinnedAgent = (agentAssignee === 'claude' || agentAssignee === 'codex' || agentAssignee === 'pi') ? agentAssignee : null;
-  // (C1133) per-task Pi model pin, carried alongside pinnedAgent — undefined for
-  // claude/codex (their per-task model resolves server-side from the task record) and
-  // for a pi task with no model saved (server falls back to the project default row).
+  // The Pi task's saved model also labels the terminal while the server loads the task.
   const pinnedModel = (pinnedAgent === 'pi' && piModel) ? piModel : undefined;
   if (isClosedName(taskStatus) && !hasSession) {
     if (_onShowClaudeConfirmModal) _onShowClaudeConfirmModal(taskId, taskTitle, taskDesc, taskStatus, { agent: pinnedAgent, ...(pinnedModel ? { model: pinnedModel } : {}), ...extraOpts });
@@ -478,8 +484,8 @@ export async function startTaskById(taskId, extraOpts = {}, savedTask = null) {
     showToast(message, 'error');
     return;
   }
-  _startTaskSessionCore(taskId, task.title || taskId, task.description || '', task.status,
-    { agentAssignee: task.agentAssignee || task.agent_assignee || null, piModel: task.piModel || task.pi_model || null },
+  return _startTaskSessionCore(taskId, task.title || taskId, task.description || '', task.status,
+    { agentAssignee: task.agentAssignee || task.agent_assignee || null, piModel: task.piModel || task.pi_model || null, effort: task.effort },
     extraOpts);
 }
 
@@ -532,6 +538,17 @@ const _CHAT_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" st
 // card's yellow "Create Subtasks" and green "Subtasks N/M" buttons (C1436).
 const _SUBTASKS_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 2h3"/><path d="M3.5 2v9.5a1 1 0 0 0 1 1H6"/><path d="M3.5 7H6"/><rect x="6" y="5" width="8" height="4" rx="1"/><rect x="6" y="10.5" width="8" height="4" rx="1"/></svg>';
 
+export function taskAgentModelAndEffort(task, projectConfig) {
+  const agent = task.agentAssignee;
+  if (agent !== 'claude' && agent !== 'codex') return {};
+  const defaults = agentModelDefaults(agent);
+  const pin = agent === 'claude' ? task.claudeModel : task.codexModel;
+  return {
+    model: pin || configuredAgentModel(agent, projectConfig) || defaults?.model,
+    effort: task.effort || defaults?.effort,
+  };
+}
+
 export function renderAgentBadge(t) {
   if (!t.agentAssignee) return '';
   const locked = isInProgressName(t.status);
@@ -550,6 +567,11 @@ export function renderAgentBadge(t) {
   } else {
     icon = HUMAN_BADGE_SVG; label = 'Human';
   }
+  if (t.agentAssignee === 'claude' || t.agentAssignee === 'codex') {
+    const { model, effort } = taskAgentModelAndEffort(t);
+    const level = EFFORT_LEVELS.includes(effort) ? translate(EFFORT_LABELS[effort]) : effort;
+    label = [label, model, level && translate('badge.effort', { level })].filter(Boolean).join(' · ');
+  }
   return `<span class="agent-badge agent-badge--${escapeAttr(t.agentAssignee)}${lockedClass}" data-task-id="${escapeAttr(t.id)}" data-agent="${escapeAttr(t.agentAssignee)}" title="${escapeAttr(label)}">${icon}</span>`;
 }
 
@@ -558,7 +580,7 @@ export function renderAgentBadge(t) {
 // stored effort, but showing it there would imply a setting that agent never reads. Unknown
 // values (a future API level this client doesn't list yet) render as-is, unstyled.
 export function renderEffortBadge(t) {
-  if (!t.effort || (t.agentAssignee !== 'claude' && t.agentAssignee !== 'codex')) return '';
+  if (!t.effort || !['claude', 'codex', 'pi'].includes(t.agentAssignee)) return '';
   const level = String(t.effort);
   const known = EFFORT_LEVELS.includes(level);
   const label = known ? translate(EFFORT_LABELS[level]) : level;
@@ -666,7 +688,8 @@ function startButtonHtml(t) {
 }
 
 function bindCardStartButton(btn) {
-  btn.addEventListener('click', () => {
+  btn.addEventListener('click', (event) => {
+    event.stopPropagation();
     const card = btn.closest('.card');
     const { taskId, taskTitle, taskDesc, taskStatus } = btn.dataset;
     const discussion = btn.classList.contains('btn-start-discussion');
@@ -675,6 +698,7 @@ function bindCardStartButton(btn) {
     _startTaskSessionCore(taskId, taskTitle, taskDesc, taskStatus, {
       agentAssignee: card?.dataset.agentAssignee,
       piModel: card?.dataset.piModel,
+      effort: card?.dataset.effort,
     }, discussion ? { discussionMode: true } : undefined);
   });
 }
@@ -834,7 +858,7 @@ export function renderCard(t, { preview = false, proposal = null } = {}) {
     ? (proposal.rootAttrs || '')
     : preview
     ? `data-preview-task="${escapeAttr(t.id)}" data-status="${escapeAttr(t.status)}" data-status-role="${statusRoleToken(t.status)}" data-objective="${t.isObjective ? '1' : ''}"`
-    : `data-id="${escapeAttr(t.id)}" data-status="${t.status}" data-status-role="${statusRoleToken(t.status)}" data-priority="${t.priority ?? ''}" data-sprint-label="${escapeAttr(sprintBadgeLabel)}" data-assignee="${t.assignee ?? ''}" data-agent-assignee="${escapeAttr(t.agentAssignee || '')}" data-pi-model="${escapeAttr(t.piModel || '')}" data-objective="${t.isObjective ? '1' : ''}" data-db-id="${escapeAttr(t.dbId ?? '')}" data-parent-db-id="${escapeAttr(t.parentDbId ?? '')}" data-deps='${JSON.stringify(t.dependencies)}' data-tags='${JSON.stringify(t.tags || [])}'${depsBlocked ? ' data-deps-blocked="1"' : ''}${lockIntent ? ` data-lock-intent="${lockIntent}"` : ''}${isTaskReadOnly(t) ? ' data-edit-locked="1"' : ''}`;
+    : `data-id="${escapeAttr(t.id)}" data-status="${t.status}" data-status-role="${statusRoleToken(t.status)}" data-priority="${t.priority ?? ''}" data-sprint-label="${escapeAttr(sprintBadgeLabel)}" data-assignee="${t.assignee ?? ''}" data-agent-assignee="${escapeAttr(t.agentAssignee || '')}" data-pi-model="${escapeAttr(t.piModel || '')}" data-effort="${escapeAttr(t.effort || '')}" data-objective="${t.isObjective ? '1' : ''}" data-db-id="${escapeAttr(t.dbId ?? '')}" data-parent-db-id="${escapeAttr(t.parentDbId ?? '')}" data-deps='${JSON.stringify(t.dependencies)}' data-tags='${JSON.stringify(t.tags || [])}'${depsBlocked ? ' data-deps-blocked="1"' : ''}${lockIntent ? ` data-lock-intent="${lockIntent}"` : ''}${isTaskReadOnly(t) ? ' data-edit-locked="1"' : ''}`;
   const previewMetaHtml = proposal
     ? `<div class="card-preview-meta">${proposal.metaHtml || ''}</div>`
     : `<div class="card-preview-meta"><span class="status" style="--status-color:${statusColor(t.status)}" data-status-role="${statusRoleToken(t.status)}">${escapeAttr(statusLabel(t.status))}</span>${t.dependencies.length ? `<span class="card-preview-deps" title="Deps: ${escapeAttr(t.dependencies.join(', '))}">Deps: ${dependencyKeysMarkup(t.dependencies)}</span>` : ''}${previewBadges ? `<span class="preview-meta-badges">${previewBadges}</span>` : ''}</div>`;
@@ -1861,6 +1885,7 @@ export function refreshCard(t) {
   card.dataset.assignee = t.assignee ?? '';
   card.dataset.agentAssignee = t.agentAssignee || '';
   card.dataset.piModel = t.piModel || '';
+  card.dataset.effort = t.effort || '';
   // (C1340) applyTaskPatch() below forces a full 'reload' whenever isObjective
   // actually flips (the controls-row button swap isn't worth duplicating here),
   // so this keeps the dataset/class mirror correct for the common unchanged case.
@@ -2702,7 +2727,7 @@ export function setupCardInteractions(appEl) {
           && canStartTaskCard(t)
       );
       const humanTasks    = all.filter(t => t.agentAssignee === 'human');
-      const assignedTasks = all.filter(t => t.agentAssignee && t.agentAssignee !== 'human');
+      const assignedTasks = filterPiStarts(all.filter(t => t.agentAssignee && t.agentAssignee !== 'human'));
       const unassigned    = all.filter(t => !t.agentAssignee);
 
       function _buildPrompt(t) {
@@ -2714,14 +2739,15 @@ export function setupCardInteractions(appEl) {
         return startTerminalSession(t.id, { prompt: _buildPrompt(t), agent }).catch(() => ({ ok: false }));
       }
 
-      function _patchStatus(t, body) {
-        return fetch(`/api/tasks/${encodeURIComponent(t.id)}`, {
+      async function _patchStatus(t, body) {
+        const response = await fetch(`/api/tasks/${encodeURIComponent(t.id)}`, {
           method: 'PATCH',
           // (C1392) Was header-less — see _patchTask() above for why this matters in
           // browser mode.
           headers: { 'Content-Type': 'application/json', ...projectHeader() },
           body: JSON.stringify(body),
         });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
       }
 
       try {
@@ -2746,7 +2772,7 @@ export function setupCardInteractions(appEl) {
       }
 
       if (unassigned.length > 0) {
-        showBulkAgentStartModal(unassigned, async (choice) => {
+        showBulkAgentStartModal(unassigned, async (choice, picks) => {
           try {
             if (choice === 'human') {
               await Promise.allSettled(
@@ -2755,7 +2781,7 @@ export function setupCardInteractions(appEl) {
             } else {
               const unassignedStarts = await Promise.allSettled(
                 unassigned.map(t => trackQueuedStart(t, async () => {
-                  await _patchStatus(t, { agent_assignee: choice, status: inProgressName() });
+                  await _patchStatus(t, { agent_assignee: choice, ...picks, status: inProgressName() });
                   return _openTerminalWs(t, choice);
                 }, { restoreAgent: true, agent: choice }))
               );

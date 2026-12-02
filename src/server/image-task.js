@@ -5,7 +5,6 @@ const path = require('node:path');
 const { isImageModel, normalizeImageDefaults } = require('../pi-image-settings');
 const { imageTaskCopy } = require('../image-task-copy.mjs');
 const { readProjectConfig, piEntryForModel } = require('./project-config');
-const { piTaskDefaultEntry } = require('./pi-custom-endpoint');
 const { imageStore, safeFolder, MAX_ATTACHMENT_BASE64 } = require('./image-task-store');
 const { generatePiImages, imageError } = require('./pi-image-provider');
 const { prepareImageVcs, finishImageVcs } = require('./image-task-vcs');
@@ -229,7 +228,7 @@ async function startImageTask(session, { task, entry, backend, projectRoot, user
 
 function resolveImageEntry(projectRoot, model, task) {
   const cfg = readProjectConfig(projectRoot);
-  const requested = String(model || task?.piModel || '').trim().toLowerCase();
+  const requested = String(model || task?.piModel || task?.pi_model || '').trim().toLowerCase();
   const raw = requested && (Array.isArray(cfg?.PI_MODELS) ? cfg.PI_MODELS : []).find(row => String(row?.model || '').trim().toLowerCase() === requested);
   if (isImageModel(raw)) {
     const code = !raw.apiKey?.trim() ? 'auth' : 'settings';
@@ -239,7 +238,7 @@ function resolveImageEntry(projectRoot, model, task) {
     } catch { /* report invalid image settings rather than falling back to a text model */ }
     throw Object.assign(imageError(code), { message: imageTaskCopy(cfg.language, `imageTask.error.${code}`), reasonCode: `image_${code}`, reasonParams: { agent: 'pi' } });
   }
-  const entry = model ? piEntryForModel(cfg, model) : task?.piModel ? piEntryForModel(cfg, task.piModel) : piTaskDefaultEntry(cfg);
+  const entry = piEntryForModel(cfg, requested);
   return isImageModel(entry) ? entry : null;
 }
 

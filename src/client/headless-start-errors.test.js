@@ -314,6 +314,21 @@ for (const lang of ['en', 'uk']) {
         onFetchActiveSessions: async () => {},
       });
 
+      await t.test('sprint Play All skips an incomplete Pi assignment before changing its status', async () => {
+        resetPage(sockets, patches);
+        state.tiers = { 3: [task('PI1', { agentAssignee: 'pi', piModel: 'text/model' }), task('OK1')] };
+        const appEl = sprintTier(3);
+        cards.setupCardInteractions(appEl);
+        appEl.querySelector('.btn-sprint-play').click();
+        await until(() => sockets.length === 1);
+        assert.deepEqual(sockets.map(s => s.taskId), ['OK1']);
+        assert.deepEqual(patchesFor('PI1'), []);
+        const message = lang === 'uk' ? 'Виберіть рівень міркування для Pi.' : 'Choose an effort level for Pi.';
+        assert.deepEqual(errorToasts(), [`PI1: ${message}`]);
+        sockets[0].frame({ type: 'terminal-state', phase: 'executing', taskAgent: 'claude' });
+        appEl.remove();
+      });
+
       await t.test('sprint Play All, agent already assigned', async () => {
         resetPage(sockets, patches);
         state.tiers = { 3: [task('TPT1')] };

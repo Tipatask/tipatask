@@ -176,7 +176,7 @@ test('GET /api/config and POST /api/config remain header-scoped (pre-existing C1
 
 // (TPT9212) The bulk agent Model select and the Task Edit modal's "Project default (…)" read a
 // project's defaults here. One project's save must not show up as another project's default:
-// a project without its own setting reports the hard default its task launches fall back to.
+// a project without its own model setting leaves model selection to the CLI.
 test('GET /api/config reports a new project\'s unset models as the launch defaults, never another project\'s save', async () => {
   const saved = { claude: config.CLAUDE_MODEL, codex: config.CODEX_MODEL };
   const other = makeProjectDir({ projectName: 'Other' });
@@ -199,7 +199,7 @@ test('GET /api/config reports a new project\'s unset models as the launch defaul
     };
     assert.deepEqual(await read(other), { CLAUDE_MODEL: 'claude-opus-5', CODEX_MODEL: 'gpt-5.5', TASK_AGENT: config.TASK_AGENT || 'claude' });
     const freshCfg = await read(fresh);
-    assert.strictEqual(freshCfg.CLAUDE_MODEL, 'opusplan');
+    assert.strictEqual(freshCfg.CLAUDE_MODEL, '');
     assert.strictEqual(freshCfg.CODEX_MODEL, '', 'no CODEX_MODEL of its own: no --model flag at launch');
     const blankCfg = await read(blank);
     assert.strictEqual(blankCfg.CLAUDE_MODEL, '', 'an explicitly blank value still round-trips (C952)');

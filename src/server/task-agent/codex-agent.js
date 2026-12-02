@@ -4,13 +4,16 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
+const toml = require('toml');
 const BaseTaskAgent = require('./base-agent');
 const config = require('../config');
 const { getStaticBundle, getTaskStartupGrepBundle } = require('../static-context');
 const { resolveBin, resolveBinAsync, augmentPathEnv, prependPathEnv, resolveNvmBinDir, resolveSpawnModel, winExecSpec, writeSpawnArgFile } = require('../spawn-utils');
 const { buildCodexEnv, codexTerminalLaunchOptions, servedCodexModelOverride, toCodexEffort } = require('../codex-env');
 const { matchPromptLine, CODEX_PROMPT_PATTERNS, CODEX_PENDING_PASTE_RE, CODEX_EMPTY_COMPOSER_RE, CODEX_STARTUP_WAIT_RE, CODEX_COMPOSER_READY_RE, buildComposerEchoRe } = require('./prompt-detect');
-const { parseCodexCatalog } = require('./model-registry');
+const { openQuotaRpc } = require('./codex-quota');
+const { getCodexPaths } = require('../../codex-mcp-config');
+const { codexCatalogEntry } = require('./model-registry');
 
 // (C1504) `codex debug models` is a documented subcommand that dumps the live catalog as
 // JSON (verified: exit 0, ~0.2-1.3s, {"models":[...]}) — unlike Claude, Codex genuinely has
@@ -231,7 +234,7 @@ class CodexAgent extends BaseTaskAgent {
     }
     const projectRoot = opts.projectPath || config.PROJECT_ROOT;
     // Resolve task effort without unconditionally forcing embedded mode with -c.
-    const effort = this.resolveEffort(opts.task);
+    const effort = this.resolveEffort(opts.task, config, toCodexEffort);
     const args = [];
     // Live-read config.json for the model (not the frozen startup config.CODEX_MODEL
     // snapshot) so a settings-page edit applies on the next spawn without a server
@@ -250,8 +253,8 @@ class CodexAgent extends BaseTaskAgent {
     try {
       ({ env } = buildCodexEnv({ projectRoot, taskId, term: 'xterm-256color', computerUse: opts.computerUse }));
       Object.assign(env, require('../computer-use-runtime').desktopEnv(opts.permissionGate));
-      codexSwitch = { baseHome: env.CODEX_HOME, effort: effort ? toCodexEffort(effort) : undefined, computerUse: opts.computerUse };
-      const launch = codexTerminalLaunchOptions(projectRoot, env.CODEX_HOME, effort ? toCodexEffort(effort) : undefined, env, opts.permissionPolicy, opts.computerUse);
+      codexSwitch = { baseHome: env.CODEX_HOME, effort, computerUse: opts.computerUse };
+      const launch = codexTerminalLaunchOptions(projectRoot, env.CODEX_HOME, effort, env, opts.permissionPolicy, opts.computerUse);
       env.CODEX_HOME = launch.codexHome;
       args.push(...launch.args);
       console.log(`[codex:launch] task=${taskId || '(none)'} mode=${launch.mode} reason=${launch.reason}`);
@@ -312,29 +315,57 @@ class CodexAgent extends BaseTaskAgent {
     return require('./final-message').readCodexFinalMessage(session && session._transcriptHint);
   }
 
-  // (C1504) See file-header comment. Live spawn first; on any failure (network down, CLI
-  // too old for `debug models`, non-zero exit, bad JSON) fall back to Codex's own on-disk
-  // cache mirror of the same catalog — still fresher than the hardcoded static list, just
-  // not guaranteed current. Returns [] only when both sources fail, which model-registry.js
-  // treats as "use the static config.js list", never as an error to surface.
   async probeModels(config) {
     const binPath = resolveBin('codex');
     if (!binPath) return [];
-    // prependPathEnv keeps the env at one PATH key (TPT566) — never `env.PATH = …`.
-    const probeEnv = prependPathEnv(augmentPathEnv({}), resolveNvmBinDir(config.CODEX_BIN));
+    const { globalCodexDir, globalConfigPath } = getCodexPaths(config.PROJECT_ROOT || process.cwd());
+    const env = prependPathEnv(augmentPathEnv({ CODEX_HOME: globalCodexDir }), resolveNvmBinDir(binPath));
     try {
-      const json = await CodexAgent._runDebugModels(binPath, probeEnv);
-      const parsed = parseCodexCatalog(json);
-      if (parsed.length > 0) return parsed;
-    } catch (err) {
-      console.log(`[codex-agent] model probe spawn failed, trying on-disk cache: ${err.message}`);
-    }
+      const entry = await CodexAgent._readModelSettings(binPath, env);
+      if (entry.models.length) return entry;
+    } catch { /* An older CLI can still supply a catalog. */ }
+    let preferences = {};
+    try { preferences = toml.parse(fs.readFileSync(globalConfigPath, 'utf8')); }
+    catch (err) { if (err.code !== 'ENOENT') preferences = null; }
     try {
-      const cacheFile = path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'models_cache.json');
-      return parseCodexCatalog(JSON.parse(fs.readFileSync(cacheFile, 'utf8')));
-    } catch {
-      return [];
-    }
+      const entry = codexCatalogEntry(await CodexAgent._runDebugModels(binPath, env), preferences);
+      if (entry.models.length) return entry;
+    } catch { /* Try the CLI's offline catalog. */ }
+    try {
+      const catalog = JSON.parse(fs.readFileSync(path.join(globalCodexDir, 'models_cache.json'), 'utf8'));
+      return codexCatalogEntry(catalog, preferences);
+    } catch { return codexCatalogEntry(null, preferences); }
+  }
+
+  // Read machine-wide effective configuration and the account's picker through one
+  // short-lived CLI connection. No thread or turn is created.
+  static async _readModelSettings(bin, env, openRpc = openQuotaRpc) {
+    const rpc = openRpc(bin, env, os.tmpdir(), { timeoutMs: MODEL_PROBE_TIMEOUT_MS });
+    try {
+      await rpc.ready;
+      await rpc.request('initialize', { clientInfo: { name: 'tipatask_models', version: '1.0' } });
+      rpc.initialized();
+      const { config } = await rpc.request('config/read', {});
+      const rows = [];
+      let cursor;
+      do {
+        const page = await rpc.request('model/list', { cursor, limit: 100, includeHidden: true });
+        rows.push(...page.data);
+        cursor = page.nextCursor;
+      } while (cursor);
+      const selected = config.model
+        ? rows.find(row => row.model === config.model || row.id === config.model)
+        : rows.find(row => row.isDefault);
+      return {
+        models: rows.filter(row => !row.hidden).map(row => ({
+          id: row.model || row.id, label: row.displayName || row.model || row.id, isLatest: row.isDefault === true,
+        })),
+        defaults: {
+          model: config.model || selected?.model || selected?.id,
+          effort: config.model_reasoning_effort || selected?.defaultReasoningEffort,
+        },
+      };
+    } finally { rpc.close(); }
   }
 
   // Codex's catalog is server-fetched and versioned by the CLI itself (etag/fetched_at), not

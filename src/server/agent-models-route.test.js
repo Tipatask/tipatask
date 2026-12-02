@@ -71,8 +71,14 @@ test('GET /api/agent-models returns models for every registered agent', async (t
   const codex = getTaskAgent('codex');
   const origClaude = claude.probeModels;
   const origCodex = codex.probeModels;
-  claude.probeModels = async () => [{ id: 'claude-opus-5', label: 'Opus 5', isLatest: true }];
-  codex.probeModels = async () => [{ id: 'gpt-5.6-sol', label: 'GPT-5.6-Sol', isLatest: true }];
+  claude.probeModels = async () => ({
+    models: [{ id: 'claude-opus-5', label: 'Opus 5', isLatest: true }],
+    defaults: { model: 'claude-opus-5', effort: 'xhigh' },
+  });
+  codex.probeModels = async () => ({
+    models: [{ id: 'gpt-5.6-sol', label: 'GPT-5.6-Sol', isLatest: true }],
+    defaults: { model: 'gpt-5.6-sol', effort: 'low' },
+  });
   t.after(() => { claude.probeModels = origClaude; codex.probeModels = origCodex; _resetForTest(); });
 
   const res = fakeRes();
@@ -82,6 +88,9 @@ test('GET /api/agent-models returns models for every registered agent', async (t
   assert.ok(body.agents.claude.models.some(m => m.id === 'claude-opus-5'));
   assert.strictEqual(body.agents.claude.source, 'probe');
   assert.ok(body.agents.codex.models.some(m => m.id === 'gpt-5.6-sol'));
+  assert.deepEqual(body.agents.claude.defaults, { model: 'claude-opus-5', effort: 'xhigh' });
+  assert.deepEqual(body.agents.codex.defaults, { model: 'gpt-5.6-sol', effort: 'low' });
+  assert.deepEqual(body.agents.pi.defaults, { model: null, effort: null });
   assert.ok('pi' in body.agents, 'pi has no probe of its own — must still appear (empty fallback)');
 });
 
@@ -89,13 +98,17 @@ test('GET /api/agent-models?agent=claude scopes the response to one agent', asyn
   resetModelRegistry();
   const claude = getTaskAgent('claude');
   const orig = claude.probeModels;
-  claude.probeModels = async () => [{ id: 'claude-opus-5', label: 'Opus 5', isLatest: true }];
+  claude.probeModels = async () => ({
+    models: [{ id: 'claude-opus-5', label: 'Opus 5', isLatest: true }],
+    defaults: { model: 'claude-opus-5', effort: 'xhigh' },
+  });
   t.after(() => { claude.probeModels = orig; _resetForTest(); });
 
   const res = fakeRes();
   await handler(fakeReq('GET', '/api/agent-models?agent=claude'), res);
   assert.strictEqual(res.statusCode, 200, res.body);
   assert.deepStrictEqual(Object.keys(json(res).agents), ['claude']);
+  assert.deepEqual(json(res).agents.claude.defaults, { model: 'claude-opus-5', effort: 'xhigh' });
 });
 
 test('a failing probe still yields a fallback list, not a 500', async (t) => {
@@ -110,6 +123,7 @@ test('a failing probe still yields a fallback list, not a 500', async (t) => {
   assert.strictEqual(res.statusCode, 200, res.body);
   const body = json(res);
   assert.strictEqual(body.agents.claude.source, 'fallback');
+  assert.deepEqual(body.agents.claude.defaults, { model: null, effort: null });
   assert.ok(body.agents.claude.models.length > 0, 'claude fallback list is non-empty');
 });
 

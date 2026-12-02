@@ -424,7 +424,7 @@ test('Pi task on Windows resolves npm pi.cmd into node.exe + cli.js and carries 
   fs.writeFileSync(bin, '@SET "_prog=node"\n"%_prog%" "%~dp0\\node_modules\\pi\\cli.js" %*\n');
   const h = agentHarness(t, { launch: { command: bin, argsPrefix: [], env: {} } });
   const kickoff = 'Work on task T1.\n"quoted" %PATH% & | < >';
-  const spec = await h.agent.getSpawnSpec(h.config, kickoff, 'T1', { projectPath: h.root });
+  const spec = await h.agent.getSpawnSpec(h.config, kickoff, 'T1', { projectPath: h.root, task: { piModel: 'openrouter/test', effort: 'low' } });
   assert.equal(spec.command, path.join(prefix, 'node.exe'));
   assert.equal(spec.args[0], script);
   assert.equal(spec.args.includes('--approve'), true);
@@ -438,7 +438,7 @@ test('Pi task on Windows custom checkout wrapper uses cmd.exe with prompt file p
   const bin = path.join(f.root, 'pi.cmd');
   fs.writeFileSync(bin, '@echo off\ncall mcp-node.cmd %*');
   const h = agentHarness(t, { launch: { command: bin, argsPrefix: [], env: {} } });
-  const spec = await h.agent.getSpawnSpec(h.config, 'Work on task T1.\n"line"', 'T1', { projectPath: h.root });
+  const spec = await h.agent.getSpawnSpec(h.config, 'Work on task T1.\n"line"', 'T1', { projectPath: h.root, task: { piModel: 'openrouter/test', effort: 'low' } });
   assert.match(spec.command, /cmd\.exe$/);
   assert.deepEqual(plain(spec.args.slice(0, 3)), ['/d', '/s', '/c']);
   assert.ok(spec.args[3].length < 8191);

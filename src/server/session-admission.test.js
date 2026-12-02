@@ -104,7 +104,7 @@ test('replay ramp 6→8 ordinary slots across independent registries under quiet
   const running = () => a.queue.countRunning() + b.queue.countRunning();
   for (let n = 0; n < 10; n++) (n % 2 ? b : a).request(`R${n}`, n % 2 ? '/b' : '/a');
   await tick();
-  assert.equal(running(), 6); // the static floor needs neither memory checks nor spacing
+  assert.equal(running(), 6); // base slots fit the memory budget and can start without spacing
   const caps = [], nextSteps = [];
   for (let at = 5000; at <= 600000; at += 5000) {
     await h.advance(at);
@@ -450,18 +450,19 @@ test('ramp default steps the shared cap to seven after a quiet window, persists 
 
 test('unknown-class reservations allow both ramp steps and preserve headroom diagnostics per waiting task', async t => {
   const h = harness(t, { mode: 'ramp' }); const a = h.instance(1000);
-  // Six 4-GiB reservations exceed this proxy once the full reserve/burst/new
-  // session budget is included; the one-session ramp threshold is only 13 GiB.
-  h.host.reclaimableEstimateBytes = 30 * GiB;
+  h.host.reclaimableEstimateBytes = 32 * GiB;
   await h.advance(0);
   for (let n = 0; n < 7; n++) a.request(`U${n}`);
   await tick();
   assert.equal(a.queue.countRunning(), 6);
+  // The full budget for the seventh exceeds remaining headroom. The first ramp step needs 13 GiB.
+  h.host.reclaimableEstimateBytes = 30 * GiB;
+  await h.advance(5000);
   const first = a.queue.snapshot('/a');
   assert.equal(first.admission.requiredBytes, 35 * GiB);
   assert.deepEqual([first.queued[0].alarm, first.queued[0].requiredBytes, first.queued[0].headroomBytes],
     [null, 35 * GiB, 30 * GiB]);
-  for (let at = 5000; at <= 300000; at += 5000) await h.advance(at);
+  for (let at = 10000; at <= 300000; at += 5000) await h.advance(at);
   assert.equal(a.admission.snapshot().rampCap, 7);
   assert.equal(a.queue.countRunning(), 7);
   for (let at = 305000; at <= 600000; at += 5000) await h.advance(at);
@@ -633,14 +634,20 @@ test('AGENT_LIMITS_MAX_CONCURRENT_SESSIONS=20 admits 20 terminals on a 16 GiB ho
   assert.deepEqual([other.reason, other.cap], ['device-cap', 14]);
 });
 
-test('ramp mode: a raised project cap starts its terminals like the static floor, alarm or not', async t => {
+test('ramp mode: a raised project cap queues during a memory alarm and drains after recovery', async t => {
   const h = harness(t, { mode: 'ramp', hardware: HOST_16, projectConfigs: RAISED });
   const a = h.instance(1000); await h.advance(0);
   h.host.pressure = 'warning'; await h.advance(5000);
   assert.equal(a.admission.snapshot().alarm, 'pressure');
-  for (let n = 0; n < 20; n++) a.request(`A${n}`);
+  a.request('after-warning');
   await tick();
-  assert.equal(a.started.length, 20);
+  assert.deepEqual(a.started, []);
+  const [waiting] = a.queue.snapshot('/a').queued;
+  assert.deepEqual([waiting.reason, waiting.cap], ['pressure', 20]);
+  h.host.pressure = 'normal';
+  for (let at = 10000; at < 60000; at += 5000) await h.advance(at);
+  await h.advance(60000);
+  assert.deepEqual(a.started, ['after-warning']);
   const read = JSON.parse(fs.readFileSync(path.join(h.directory, 'admission-state.json')));
   assert.equal(read.pressure.rampCap, null); // the shared ramp never inherits a project's cap
 });
@@ -673,15 +680,17 @@ test('coordination doubt holds a raised project cap to the shared fallback count
 // ── Default thresholds on a quiet 16 GiB host ──
 
 test('default ramp on a quiet 16 GiB host admits one more terminal a minute past the static cap; a warning sample resets it', async t => {
-  const h = harness(t, { mode: 'ramp', pinned: false, hardware: HOST_16 });
-  // 6 of 16 GiB reclaimable covers one more unknown session: 2 GiB reserve + 512 MiB burst
-  // + 1 GiB estimate + 2 GiB recovery margin.
-  Object.assign(h.host, { physicalBytes: 16 * GiB, reclaimableEstimateBytes: 6 * GiB });
+  const h = harness(t, { mode: 'ramp', pinned: false, hardware: HOST_16,
+    projectConfigs: { '/a': { AGENT_ADMISSION_WORKLOAD_CLASS: 'ordinary' } } });
+  // Fourteen unobserved ordinary reservations require 13 GiB including reserve and burst.
+  Object.assign(h.host, { physicalBytes: 16 * GiB, reclaimableEstimateBytes: 14 * GiB });
   const read = () => JSON.parse(fs.readFileSync(path.join(h.directory, 'admission-state.json')));
   const a = h.instance(1000); await h.advance(0);
   for (let n = 0; n < 14; n++) a.request(`D${n}`);
   await tick();
-  assert.equal(a.queue.countRunning(), 14); // the static floor needs neither memory checks nor spacing
+  assert.equal(a.queue.countRunning(), 14);
+  // Once at the base cap, the ramp can earn a slot with headroom for one additional run.
+  h.host.reclaimableEstimateBytes = 6 * GiB;
   const first = a.admission.snapshot();
   assert.deepEqual([first.cap, first.rampCeiling, first.rampNextStepAt], [14, 22, 60000]);
   for (let at = 5000; at <= 180000; at += 5000) await h.advance(at);

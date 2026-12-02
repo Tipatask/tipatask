@@ -107,6 +107,17 @@ function parseCodexCatalog(json) {
   return visible.map((m, i) => ({ id: m.slug, label: m.display_name || m.slug, isLatest: i === 0 }));
 }
 
+// Older Codex builds expose only the raw catalog (also stored in models_cache.json).
+// Respect a configured model, even a private one outside the public catalog.
+function codexCatalogEntry(catalog, preferences) {
+  const models = parseCodexCatalog(catalog);
+  if (!preferences) return { models, defaults: modelDefaults() };
+  const nativeCatalog = !preferences.model_provider || preferences.model_provider === 'openai';
+  const model = preferences.model || (nativeCatalog ? models[0]?.id : null);
+  const row = nativeCatalog && Array.isArray(catalog?.models) && catalog.models.find(m => m?.slug === model);
+  return { models, defaults: modelDefaults(model, preferences.model_reasoning_effort || row?.default_reasoning_level) };
+}
+
 // Fallback source of truth when a probe fails or returns nothing: the existing static
 // config.js lists (still the single id source for these two agents — unchanged by C1504).
 // Labels fall back to the raw id, same as the client's modelLabel() does today for any id
@@ -121,9 +132,18 @@ function fallbackModels(agentId, config) {
   return (ids || []).map((id, i) => ({ id, label: id, isLatest: i === 0 }));
 }
 
+// Defaults are native CLI values. A missing CLI, an unsupported settings query or
+// an agent without discovery has no known value for that field.
+function modelDefaults(model, effort) {
+  return {
+    model: typeof model === 'string' && model.trim() ? model.trim() : null,
+    effort: typeof effort === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(effort) ? effort : null,
+  };
+}
+
 // ── Process-global cache + disk mirror ──
 
-const _cache = new Map();    // agentId -> { models, source: 'probe'|'fallback', probedAt, key }
+const _cache = new Map();    // agentId -> { models, defaults, source: 'probe'|'fallback', probedAt, key }
 const _inflight = new Map(); // agentId -> Promise<entry> — coalesces concurrent window requests
 const _listeners = new Set(); // fn(agentId, entry) — told after every probe stores an entry
 let _diskHydrated = false;
@@ -184,12 +204,12 @@ function persistToDisk(config) {
   writeDiskCache(config, obj);
 }
 
-function ttlFor(entry) {
-  return entry.source === 'probe' ? TTL_MS : FALLBACK_TTL_MS;
-}
-
-function isFresh(entry, now) {
-  return entry && (now - entry.probedAt) < ttlFor(entry);
+function isFresh(agentId, entry, now) {
+  // An old disk entry can still serve cache-only list reads while its defaults are probed.
+  if (!entry.defaults) return false;
+  const missingDefaults = (agentId === 'claude' || agentId === 'codex') && !entry.defaults.model;
+  const ttl = entry.source === 'probe' && !missingDefaults ? TTL_MS : FALLBACK_TTL_MS;
+  return now - entry.probedAt < ttl;
 }
 
 // The one entry point. Never throws — a probe failure (or empty result) degrades to
@@ -201,7 +221,7 @@ async function resolveModels(agent, config, { force = false } = {}) {
   const now = Date.now();
   const currentKey = safeProbeKey(agent, config);
   const cached = _cache.get(agent.id);
-  if (!force && cached && cached.key === currentKey && isFresh(cached, now)) {
+  if (!force && cached && cached.key === currentKey && isFresh(agent.id, cached, now)) {
     return cached;
   }
   const inflight = _inflight.get(agent.id);
@@ -209,18 +229,20 @@ async function resolveModels(agent, config, { force = false } = {}) {
 
   const promise = Promise.resolve()
     .then(() => agent.probeModels(config))
-    .then((models) => {
-      const entry = Array.isArray(models) && models.length > 0
-        ? { models, source: 'probe', probedAt: Date.now(), key: currentKey }
-        : { models: fallbackModels(agent.id, config), source: 'fallback', probedAt: Date.now(), key: currentKey };
-      _cache.set(agent.id, entry);
-      persistToDisk(config);
-      notifyResolved(agent.id, entry);
-      return entry;
-    })
     .catch((err) => {
       console.error(`[model-registry] ${agent.id} probe failed:`, err && err.message);
-      const entry = { models: fallbackModels(agent.id, config), source: 'fallback', probedAt: Date.now(), key: currentKey };
+      return null;
+    })
+    .then((probe) => {
+      const models = Array.isArray(probe) ? probe : probe?.models;
+      const live = Array.isArray(models) && models.length > 0;
+      const entry = {
+        models: live ? models : fallbackModels(agent.id, config),
+        defaults: modelDefaults(probe?.defaults?.model, probe?.defaults?.effort),
+        source: live ? 'probe' : 'fallback',
+        probedAt: Date.now(),
+        key: currentKey,
+      };
       _cache.set(agent.id, entry);
       persistToDisk(config);
       notifyResolved(agent.id, entry);
@@ -245,7 +267,7 @@ function peekModels(agentId, config) {
   return entry ? entry.models : null;
 }
 
-// Cache-only read of the whole entry ({ models, source, probedAt, key }) — never probes.
+// Cache-only read of the whole entry ({ models, defaults, source, probedAt, key }) — never probes.
 // Callers that must tell a live catalog (`source: 'probe'`) from the static fallback list
 // use this instead of peekModels().
 function peekModelEntry(agentId, config) {
@@ -307,6 +329,7 @@ module.exports = {
   parseClaudeModelTable,
   buildClaudeModelList,
   parseCodexCatalog,
+  codexCatalogEntry,
   fallbackModels,
   resolveModels,
   peekModels,

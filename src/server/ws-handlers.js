@@ -1538,7 +1538,7 @@ function createHttpHandler(sessions, getActiveBackend, registryOps = null) {
     }
 
     // GET /api/agent-models[?agent=claude][&refresh=1] — (C1504) live per-agent model list,
-    // for the edit-modal model dropdown. Plain JSON GET, same shape as /api/agent-config
+    // including defaults.model and defaults.effort for each agent. Plain JSON GET like /api/agent-config
     // above — HTTP, not WS, so it works in Electron where the board WS is never connected.
     // No `agent` param returns every registered agent; `refresh=1` bypasses the 24h/day cache
     // (model-registry.js) and forces a fresh probe — the request still returns promptly
@@ -2307,18 +2307,14 @@ function createHttpHandler(sessions, getActiveBackend, registryOps = null) {
       }
     }
 
-    // GET /api/config — returns current CLAUDE_MODEL, CODEX_MODEL, and TASK_AGENT (project config wins over hard default)
-    // (TPT9212) A model the project never set reports the hard default its task launches fall
-    // back to (resolveSpawnModel(): 'opusplan', and '' = no --model flag for Codex), not the
-    // in-memory singleton: that holds the startup project's value and whatever any window last
-    // POSTed, so a new project would show another project's default as its own.
+    // Return only this project's model overrides. A blank field inherits the CLI default.
     if (req.method === 'GET' && urlPath === '/api/config') {
       // C1124 — header-scoped root, see POST /api/project-config above.
       const projectRoot = req.headers['x-tipatask-project'] || config.PROJECT_ROOT;
       const cfg = readProjectConfig(projectRoot) || {};
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
       return res.end(JSON.stringify({
-        CLAUDE_MODEL: cfg.CLAUDE_MODEL !== undefined ? cfg.CLAUDE_MODEL : 'opusplan',
+        CLAUDE_MODEL: cfg.CLAUDE_MODEL || '',
         CODEX_MODEL: cfg.CODEX_MODEL !== undefined ? cfg.CODEX_MODEL : '',
         TASK_AGENT: cfg.TASK_AGENT || config.TASK_AGENT || 'claude',
       }));
@@ -4526,25 +4522,7 @@ async function launchNewTerminalSession(ctx) {
             _designMode = !!_task?.claudeDesignMode; // C1207
           }
           else if (_activeAgent === 'codex') _taskModel = _task?.codexModel || undefined;
-          else if (_activeAgent === 'pi') {
-            if (_piModelParam) {
-              _taskModel = _piModelParam;
-            } else if (_task?.piModel) {
-              // C1133 — saved per-task pi pin, revalidated the same way _piModelParam is
-              // above: the project's PI_MODELS may have dropped this row since it was
-              // saved, and spawning a stale id would run row 0's API key against the
-              // wrong model. A pin on a row that sets `tools: false` falls back the same way
-              // (getSpawnSpec() then runs the first tool-capable row) instead of refusing.
-              const _piCfgForTask = readProjectConfig(projectPath || config.PROJECT_ROOT);
-              const _pinCheck = piTaskEntryForModel(_piCfgForTask, _task.piModel);
-              if (_pinCheck.entry) {
-                _taskModel = _task.piModel;
-              } else {
-                const _why = _pinCheck.reason === 'no-tools' ? 'sets tools: false in this project\'s PI_MODELS' : 'not in this project\'s PI_MODELS';
-                console.warn(`[ws] task ${taskId}'s saved pi_model "${_task.piModel}" ${_why} — falling back to default`);
-              }
-            }
-          }
+          else if (_activeAgent === 'pi') _taskModel = _task?.piModel || undefined;
           // C982: baseline status at spawn — the completion poller only auto-posts on a
           // genuine transition INTO completed, not when resuming an already-done task.
           session._spawnStatus = _task?.status ?? null;

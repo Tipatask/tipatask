@@ -59,7 +59,7 @@ try {
         export { default as state } from './src/client/state.js';
         export { api } from './src/client/api-client.js';
         export { setProjectPermissionMode } from './src/client/group-label.js';
-        export { setLocale } from './src/client/i18n.js';`,
+        export { setLocale, t } from './src/client/i18n.js';`,
       resolveDir: root,
     },
     bundle: true,
@@ -69,7 +69,7 @@ try {
     loader: { '.css': 'empty' },
   });
   writeFileSync(bundlePath, bundled.outputFiles[0].contents);
-  const { board, cards, state, api, setLocale, setProjectPermissionMode } = await import(pathToFileURL(bundlePath).href);
+  const { board, cards, state, api, setLocale, t, setProjectPermissionMode } = await import(pathToFileURL(bundlePath).href);
   setProjectPermissionMode('bypass');
   const tick = () => new Promise(resolve => setTimeout(resolve, 0));
   async function until(predicate, label) {
@@ -530,7 +530,7 @@ try {
   // The registry's label for an id the static list does not know, the static label for the rest.
   const liveLabels = { codex: ['GPT-6.1-SOL', 'GPT-6-LUNA', 'gpt-5.6-sol (default)'], claude: ['opusplan (default)', 'CLAUDE-OPUS-5-5', 'CLAUDE-SONNET-5-5'] };
   stub.agentModels = { agents: Object.fromEntries(['codex', 'claude'].map(agent => [agent, {
-    agent, source: 'probe', models: liveIds[agent].map((id, i) => ({ id, label: id.toUpperCase(), isLatest: i === 0 })),
+    agent, source: 'probe', defaults: { effort: 'medium' }, models: liveIds[agent].map((id, i) => ({ id, label: id.toUpperCase(), isLatest: i === 0 })),
   }])) };
   stub.config = { CLAUDE_MODEL: 'claude-opus-5-5', CODEX_MODEL: '', TASK_AGENT: 'claude' };
   const piRows = ['openrouter/qwen/qwen3-coder', 'openrouter/deepseek/deepseek-r1', 'openrouter/acme/chat-only'];
@@ -585,18 +585,20 @@ try {
     openLevels(agent, model);
     levelOf(agent, effort).click();
   };
-  const levelValues = ['', 'low', 'medium', 'high', 'max'];
+  const levelValues = ['low', 'medium', 'high', 'max'];
   // (TPT9498) Every model or effort pick below is remembered for the next menu
   // (agent-pick-memory.js, one localStorage entry per project; this window has no project path).
-  // forgetPicks() puts the menus back to a first run's, where only staged values are checked.
+  // forgetPicks() puts the menus back to a first run's, with Medium for models that have no staged effort.
   const PICKS_KEY = 'tipatask-agent-picks';
   const forgetPicks = () => localStorage.removeItem(PICKS_KEY);
   const rememberedPicks = () => JSON.parse(localStorage.getItem(PICKS_KEY));
+  const bareModel = agent => $(`.agent-picker-option[data-value="${agent}"]`)?.dataset.pickModel;
 
   select('A', 'B', 'C', 'D');
   assert.equal($('.bulk-model'), null, 'no separate Model select: the agent menu offers the models');
   assert.equal($('.bulk-model-select'), null);
   assert.equal(modelTag(), null, 'no model in the trigger without a staged agent');
+  await until(() => bareModel('codex') === 'gpt-6.1-sol', 'the live Codex choice in the menu');
   pickAgent('codex');
   await until(() => shownModel() === 'gpt-6.1-sol', 'the recommended live Codex model');
   assert.equal(modelTag().textContent, 'GPT-6.1-SOL', 'a fresh project starts Codex on the recommended live model');
@@ -615,15 +617,14 @@ try {
   assert.equal(shownModel(), 'gpt-6-luna', 'a pick survives the re-render');
   assert.equal(writes.length, 0, 'picking a model writes nothing');
 
-  // Another agent resets the pick to that agent's own default; Human has none.
+  // Another agent uses its own checked model. Codex still remembers the last model chosen for it.
   pickAgent('claude');
   await until(() => shownModel() === 'claude-opus-5-5', 'Claude on the available project default');
   assert.equal(designMode().hidden, false);
   pickAgent('codex');
-  assert.equal(shownModel(), 'gpt-6.1-sol', 'the earlier Codex pick went with the agent change');
+  assert.equal(shownModel(), 'gpt-6-luna');
   pickAgent('pi');
-  assert.equal(shownModel(), piRows[0], 'Pi starts on the row a start without a model runs');
-  assert.equal(modelTag().textContent, 'qwen3-coder');
+  assert.equal(modelTag(), null, 'Pi has no default model');
   pickAgent('human');
   assert.equal(modelTag(), null);
   pickAgent('');
@@ -638,7 +639,7 @@ try {
   await until(() => document.querySelector('.modal-overlay--over-board .btn-confirm'), 'the locked-task confirm');
   document.querySelector('.modal-overlay--over-board .btn-confirm').click();
   await until(() => bar.hidden, 'the bar to close');
-  assert.deepEqual(writes, ['A', 'B', 'D'].map(id => ({ id, patch: { agent_assignee: 'codex', codex_model: 'gpt-6-luna' } })));
+  assert.deepEqual(writes, ['A', 'B', 'D'].map(id => ({ id, patch: { agent_assignee: 'codex', codex_model: 'gpt-6-luna', effort: 'medium' } })));
   assert.equal(tasks.get('C').codexModel, undefined);
   await board.openTaskEditModal('A');
   // (TPT9457) The Task Edit modal's Agent menu names the model in its trigger, the full id as title.
@@ -648,16 +649,18 @@ try {
   // The Codex default: never gpt-5.5, which the registry no longer lists, even when a stale
   // CODEX_MODEL names it; a CODEX_MODEL the registry lists is the default.
   for (const [codexDefault, expected] of [['', 'gpt-6.1-sol'], ['gpt-5.5', 'gpt-6.1-sol'], ['gpt-6-luna', 'gpt-6-luna']]) {
+    forgetPicks();
     stub.config = { ...stub.config, CODEX_MODEL: codexDefault };
     paint();
     writes.length = 0;
     select('A');
+    await until(() => bareModel('codex') === expected, 'the project default in the menu');
     pickAgent('codex');
     await settle();
     assert.equal(shownModel(), expected, `Codex default with CODEX_MODEL=${codexDefault || '(unset)'}`);
     $('.btn-bulk-apply').click();
     await until(() => bar.hidden, 'the bar to close');
-    assert.deepEqual(writes, [{ id: 'A', patch: { agent_assignee: 'codex', codex_model: expected } }]);
+    assert.deepEqual(writes, [{ id: 'A', patch: { agent_assignee: 'codex', codex_model: expected, effort: 'medium' } }]);
   }
 
   // Pi saves its row; Claude its model beside Design mode.
@@ -666,8 +669,12 @@ try {
   select('B');
   pickModel('pi', piRows[1]);
   $('.btn-bulk-apply').click();
+  await until(() => document.body.textContent.includes(t('terminal.error.ESTART.pi_pick_effort')), 'missing Pi effort toast');
+  assert.equal(writes.length, 0);
+  pickEffort('pi', 'high', piRows[1]);
+  $('.btn-bulk-apply').click();
   await until(() => bar.hidden, 'the bar to close');
-  assert.deepEqual(writes, [{ id: 'B', patch: { agent_assignee: 'pi', pi_model: piRows[1] } }]);
+  assert.deepEqual(writes, [{ id: 'B', patch: { agent_assignee: 'pi', pi_model: piRows[1], effort: 'high' } }]);
   paint();
   writes.length = 0;
   select('D');
@@ -676,7 +683,7 @@ try {
   assert.equal(shownModel(), 'claude-opus-5-5');
   $('.btn-bulk-apply').click();
   await until(() => bar.hidden, 'the bar to close');
-  assert.deepEqual(writes, [{ id: 'D', patch: { agent_assignee: 'claude', claude_model: 'claude-opus-5-5', claude_design_mode: false } }]);
+  assert.deepEqual(writes, [{ id: 'D', patch: { agent_assignee: 'claude', claude_model: 'claude-opus-5-5', claude_design_mode: false, effort: 'medium' } }]);
 
   // Reset drops the agent and its model pick.
   select('A');
@@ -685,7 +692,7 @@ try {
   $('.btn-bulk-reset').click();
   assert.equal(modelTag(), null);
   pickAgent('codex');
-  assert.equal(shownModel(), 'gpt-6-luna', 'the pick was dropped; the project default is back');
+  assert.equal(shownModel(), 'gpt-5.6-sol', 'the reset picker uses the remembered model');
   $('.btn-bulk-reset').click();
   board.clearBulkSelection();
   console.log('TPT9212_BULK_MODEL_PASS');
@@ -730,12 +737,7 @@ try {
       assert.equal(el.querySelectorAll('.agent-picker-flyout-caret').length, 1, 'a chevron marks it');
     }
   }
-  assert.deepEqual(captions(flyoutOf('pi')), [['Model', 'Model']], 'Pi: models only');
-  assert.equal(effortFlyoutOf('pi'), null, 'Pi stays one level deep');
-  for (const el of modelRows('pi')) {
-    assert.equal(el.hasAttribute('aria-haspopup'), false, 'a Pi row opens nothing');
-    assert.equal(el.querySelector('.agent-picker-flyout-caret'), null);
-  }
+  assert.deepEqual(levelRows('pi').map(el => el.textContent), ['Low', 'Medium', 'High', 'Max']);
   for (const [agent, label] of [['claude', 'Claude Code'], ['codex', 'Codex'], ['pi', 'Pi']]) {
     assert.equal(flyoutOf(agent).getAttribute('role'), 'menu');
     assert.equal(flyoutOf(agent).getAttribute('aria-label'), label, `${agent}: the flyout is named after its agent`);
@@ -749,10 +751,12 @@ try {
     [[piRows[0], 'qwen3-coder', piRows[0]], [piRows[1], 'deepseek-r1', piRows[1]]], 'both Pi rows by name, the full id as the title');
   for (const el of menu().querySelectorAll('.agent-picker-model')) {
     assert.equal(el.getAttribute('role'), 'menuitemradio');
-    assert.equal(el.getAttribute('aria-checked'), 'false', 'nothing staged, nothing checked');
     assert.ok(el.dataset.model, 'every model row names its model');
     assert.notEqual(el.textContent.trim(), 'Pi', 'no bare Pi entry');
   }
+  assert.equal(checkedModel('claude'), 'claude-opus-5-5');
+  assert.equal(checkedModel('codex'), 'gpt-6-luna');
+  assert.equal(checkedModel('pi'), null, 'Pi has no default model');
 
   // Pointer: the Pi row opens its rows on hover; one pick stages Pi with that row, and the
   // trigger names it.
@@ -763,13 +767,13 @@ try {
   assert.equal($('.agent-picker-label').textContent, 'Pi');
   assert.equal(modelTag().textContent, 'deepseek-r1');
   assert.equal(modelTag().title, piRows[1]);
-  assert.equal(effortTag(), null, 'Pi has no effort');
+  assert.equal(effortTag(), null, 'Pi has no default effort');
   assert.deepEqual(staged(), ['agent']);
   openMenu();
   assert.equal(rowOf('pi').getAttribute('aria-current'), 'true');
   assert.equal(checkedModel('pi'), piRows[1], 'the picked row is checked');
   assert.ok(modelOf('pi', piRows[1]).querySelector('.agent-picker-check'));
-  assert.equal(checkedModel('claude'), null, 'nothing checked beside another agent');
+  assert.equal(checkedModel('claude'), 'claude-opus-5-5', 'Claude Code keeps its own default');
   closeMenu();
 
   // Keyboard: ArrowRight on the staged Pi row lands on its checked row; the rows wrap.
@@ -793,7 +797,7 @@ try {
   assert.equal(effortFlyoutOf('claude').hidden, false, 'the model row opens its effort levels');
   assert.equal(openModel('claude'), 'claude-sonnet-5-5');
   assert.equal(modelOf('claude', 'claude-sonnet-5-5').classList.contains('is-open'), true);
-  assert.equal(checkedLevel('claude'), null, 'no effort staged: no level checked');
+  assert.equal(checkedLevel('claude'), 'medium', 'no staged or remembered effort starts at Medium');
   assert.deepEqual(staged(), ['agent'], 'opening the levels stages nothing new');
   assert.equal($('.agent-picker-label').textContent, 'Pi');
   levelOf('claude', 'high').click();
@@ -814,8 +818,8 @@ try {
   openMenu();
   assert.equal(checkedModel('claude'), 'opusplan');
   assert.equal(checkedLevel('claude'), 'high');
-  assert.equal(checkedModel('codex'), null, 'nothing checked beside another agent');
-  assert.equal(checkedLevel('codex'), null);
+  assert.equal(checkedModel('codex'), 'gpt-6-luna');
+  assert.equal(checkedLevel('codex'), 'medium');
   closeMenu();
   assert.equal(designMode().hidden, false);
   assert.equal(writes.length, 0);
@@ -853,12 +857,13 @@ try {
   for (const toast of document.querySelectorAll('.tt-toast--error')) toast.remove();
 
   select('A', 'B', 'C', 'D');
+  await until(() => bareModel('codex') === 'gpt-6.1-sol', 'the refreshed Codex default');
   assert.equal(trigger().getAttribute('aria-haspopup'), 'menu');
   assert.equal(trigger().getAttribute('aria-expanded'), 'false');
   assert.equal(trigger().getAttribute('aria-labelledby'), 'bulk-agent-label bulk-agent-trigger', 'named Agent plus what it shows');
   assert.equal(trigger().id, 'bulk-agent-trigger');
   assert.equal(trigger().getAttribute('aria-describedby'), 'bulk-agent-hint');
-  assert.match($('#bulk-agent-hint').textContent, /models to the right.*each Claude Code or Codex model its effort levels.*agent, its model and the effort/);
+  assert.match($('#bulk-agent-hint').textContent, /models to the right.*each Claude Code, Codex or Pi model its effort levels.*agent, its model and the effort/);
   assert.match(trigger().title, /opens its models to the right/);
   assert.equal(effortTag() === null, true, 'nothing staged, no effort in the trigger');
   openMenu();
@@ -867,7 +872,7 @@ try {
   const rows = [...menu().children].filter(el => el.classList.contains('agent-picker-option'));
   assert.deepEqual(rows.map(el => el.dataset.value), ['', 'human', 'claude', 'codex', 'pi'], 'one vertical agent list, as before');
   for (const el of rows) {
-    const hasEffort = el.dataset.value === 'claude' || el.dataset.value === 'codex';
+    const hasEffort = ['claude', 'codex', 'pi'].includes(el.dataset.value);
     assert.equal(el.getAttribute('role'), 'menuitem');
     assert.equal(el.getAttribute('tabindex'), '-1');
     assert.equal(!!el.querySelector('.agent-picker-submenu-section--effort'), hasEffort, `${el.dataset.value || 'placeholder'}: effort levels only beside Claude and Codex`);
@@ -879,9 +884,9 @@ try {
     assert.equal(sectionOf(agent, 'effort').querySelector('.agent-picker-submenu-heading').textContent, 'Effort');
     assert.equal(sectionOf(agent, 'effort').querySelector('[role="group"]').getAttribute('aria-label'), 'Effort');
     const items = levelRows(agent);
-    assert.deepEqual(items.map(el => el.dataset.effort), levelValues, 'Agent default plus the Task Edit modal levels');
-    assert.deepEqual(items.map(el => el.textContent), ['Agent default', 'Low', 'Medium', 'High', 'Max']);
-    assert.deepEqual(items.map(el => [el.getAttribute('role'), el.getAttribute('aria-checked')]), levelValues.map(() => ['menuitemradio', 'false']));
+    assert.deepEqual(items.map(el => el.dataset.effort), levelValues, 'the four Task Edit levels');
+    assert.deepEqual(items.map(el => el.textContent), ['Low', 'Medium', 'High', 'Max']);
+    assert.deepEqual(items.map(el => [el.getAttribute('role'), el.getAttribute('aria-checked')]), levelValues.map(level => ['menuitemradio', String(level === 'medium')]));
   }
 
   // Pointer: hovering a row opens its flyout at once; another row switches only after a pause,
@@ -1005,7 +1010,8 @@ try {
   assert.equal(levelOf('claude', 'high').getAttribute('aria-checked'), 'true');
   assert.ok(levelOf('claude', 'high').querySelector('.agent-picker-check'), 'the staged level is checked');
   assert.equal(checkedModel('claude'), 'claude-opus-5-5', 'and so is the model');
-  assert.equal(rowOf('codex').querySelectorAll('[aria-checked="true"]').length, 0, 'nothing checked beside another agent');
+  assert.equal(checkedModel('codex'), 'gpt-6.1-sol');
+  assert.equal(checkedLevel('codex'), 'medium', 'Codex has no remembered effort');
   closeMenu();
   board.updateBulkActionBar();
   assert.equal($('.agent-picker-label').textContent, 'Claude Code', 'both survive a board refresh');
@@ -1017,19 +1023,19 @@ try {
   pickEffort('claude', 'max');
   assert.equal(effortTag().textContent, 'Max', 'a new level replaces the old one');
   pickAgent('codex');
-  assert.equal(effortTag() === null, true, 'Codex drops the Claude effort');
+  assert.equal(effortTag().textContent, 'Medium', 'Codex uses its own default effort');
   pickEffort('claude', 'low');
   pickAgent('human');
   assert.equal(effortTag() === null, true);
   assert.equal(modelTag(), null);
   pickAgent('pi');
-  assert.equal(effortTag() === null, true, 'Pi has no effort');
+  assert.equal(effortTag() === null, true, 'Pi has no default effort');
 
   // Keyboard: ArrowDown on the trigger opens on the staged row, ArrowRight opens a row's models
   // on the checked one (else the first), (TPT9497) ArrowRight on a model its effort levels the
   // same way, Enter on a level picks agent, model and level, focus comes back to the trigger, and
-  // no key reaches the board's own document listeners. Nothing is remembered here, so nothing is
-  // checked beside an agent that is not staged (the TPT9498 case below walks the remembered path).
+  // no key reaches the board's own document listeners. With no remembered model, the project
+  // default is checked.
   forgetPicks();
   let leaked = 0;
   const countLeak = () => { leaked += 1; };
@@ -1045,7 +1051,7 @@ try {
   assert.equal(flyoutOf('claude').hidden, false);
   const claudeModels = modelRows('claude');
   assert.equal(claudeModels.length, liveIds.claude.length, 'its models');
-  assert.equal(document.activeElement === claudeModels[0], true, 'nothing checked: the first model');
+  assert.equal(document.activeElement === modelOf('claude', 'claude-opus-5-5'), true, 'the checked project default');
   assert.equal(effortFlyoutOf('claude').hidden, true, 'the levels wait for ArrowRight on a model');
   press(document.activeElement, 'End');
   assert.equal(document.activeElement === claudeModels.at(-1), true, 'End is the last model: the levels are not part of this list');
@@ -1056,20 +1062,19 @@ try {
   press(document.activeElement, 'ArrowLeft');
   assert.equal(flyoutOf('claude').hidden, true, 'ArrowLeft goes back to the row');
   assert.equal(document.activeElement === rowOf('claude'), true);
-  // Right, Down to Opus, Right: its levels, on the first (none is staged for Claude Code).
+  // Right to the checked Opus row, Right to its levels, starting on Medium.
   press(document.activeElement, 'ArrowRight');
-  press(document.activeElement, 'ArrowDown');
   assert.equal(document.activeElement === modelOf('claude', 'claude-opus-5-5'), true);
   press(document.activeElement, 'ArrowRight');
   assert.equal(effortFlyoutOf('claude').hidden, false, 'ArrowRight on a model opens its levels');
   assert.equal(openModel('claude'), 'claude-opus-5-5');
-  assert.equal(document.activeElement === levelOf('claude', ''), true, 'nothing checked: the first level');
+  assert.equal(document.activeElement === levelOf('claude', 'medium'), true, 'the default level is focused');
   press(document.activeElement, 'End');
   assert.equal(document.activeElement === levelOf('claude', 'max'), true);
   press(document.activeElement, 'ArrowDown');
-  assert.equal(document.activeElement === levelOf('claude', ''), true, 'the levels wrap among themselves');
+  assert.equal(document.activeElement === levelOf('claude', 'low'), true, 'the levels wrap among themselves');
   press(document.activeElement, 'ArrowRight');
-  assert.equal(document.activeElement === levelOf('claude', ''), true, 'nothing opens beside a level');
+  assert.equal(document.activeElement === levelOf('claude', 'low'), true, 'nothing opens beside a level');
   // ArrowLeft steps back one level: to the model row, with the models still open.
   press(document.activeElement, 'ArrowLeft');
   assert.equal(effortFlyoutOf('claude').hidden, true, 'ArrowLeft closes the levels');
@@ -1080,7 +1085,7 @@ try {
   // open behind the focus (the pointer's row takes it back) close as the keyboard moves on.
   clickChevron(modelOf('claude', 'opusplan'));
   assert.equal(openModel('claude'), 'opusplan');
-  assert.equal(document.activeElement === levelOf('claude', ''), true, 'the chevron moved focus into the levels');
+  assert.equal(document.activeElement === levelOf('claude', 'medium'), true, 'the chevron moved focus into the levels');
   modelOf('claude', 'opusplan').focus();
   assert.equal(effortFlyoutOf('claude').hidden, false, 'focus back on the model row leaves its levels open');
   press(document.activeElement, 'ArrowDown');
@@ -1089,7 +1094,7 @@ try {
   assert.equal(document.activeElement === modelOf('claude', 'claude-opus-5-5'), true);
   // Right again, down to High, Enter: one pick, three values.
   press(document.activeElement, 'ArrowRight');
-  for (let i = 0; i < 3; i++) press(document.activeElement, 'ArrowDown');
+  press(document.activeElement, 'ArrowDown');
   assert.equal(document.activeElement === levelOf('claude', 'high'), true);
   press(document.activeElement, 'Enter');
   assert.equal(menu() === null, true);
@@ -1125,16 +1130,16 @@ try {
   assert.equal(menu() === null, true, 'the second Escape closes the menu');
   assert.equal(document.activeElement === trigger(), true);
   assert.equal(effortTag().textContent, 'High', 'Escape picks nothing');
-  // A Codex level picked by keyboard replaces agent, model and effort: Right to its models (the
-  // first: none is checked for an agent that is not staged), Right to that model's levels, Up.
+  // A Codex level picked by keyboard replaces agent, model and effort: Right to the checked
+  // model, Right to that model's levels, then End.
   press(trigger(), 'ArrowDown');
   press(document.activeElement, 'ArrowDown');
   assert.equal(document.activeElement === rowOf('codex'), true);
   press(document.activeElement, 'ArrowRight');
   assert.equal(document.activeElement === modelOf('codex', 'gpt-6.1-sol'), true);
   press(document.activeElement, 'ArrowRight');
-  press(document.activeElement, 'ArrowUp');
-  assert.equal(document.activeElement === levelOf('codex', 'max'), true, 'ArrowUp from the first level wraps to Max');
+  press(document.activeElement, 'End');
+  assert.equal(document.activeElement === levelOf('codex', 'max'), true, 'End jumps to Max');
   press(document.activeElement, ' ');
   assert.equal($('.agent-picker-label').textContent, 'Codex');
   assert.equal(shownModel(), 'gpt-6.1-sol');
@@ -1184,20 +1189,21 @@ try {
   assert.ok(modalEffort?.classList.contains('agent-picker-effort-tag--high'), 'the Task Edit modal reads the effort back');
   board.closeTaskEditModal(true);
 
-  // Agent default is an explicit write: it clears every task's saved level.
+  // A model pick with no remembered effort applies Medium to every selected task.
+  forgetPicks();
   paint();
   writes.length = 0;
   select('A', 'D');
-  pickEffort('claude', '', 'claude-opus-5-5');
-  assert.equal(effortTag().textContent, 'Agent default');
-  assert.ok(effortTag().classList.contains('agent-picker-effort-tag--default'));
+  pickModel('claude', 'claude-opus-5-5');
+  assert.equal(effortTag().textContent, 'Medium');
+  assert.ok(effortTag().classList.contains('agent-picker-effort-tag--medium'));
   await settle();
   $('.btn-bulk-apply').click();
   await until(() => bar.hidden, 'the bar to close');
-  assert.deepEqual(writes, ['A', 'D'].map(id => ({ id, patch: { agent_assignee: 'claude', claude_model: 'claude-opus-5-5', claude_design_mode: false, effort: null } })));
-  assert.equal(tasks.get('A').effort, null);
+  assert.deepEqual(writes, ['A', 'D'].map(id => ({ id, patch: { agent_assignee: 'claude', claude_model: 'claude-opus-5-5', claude_design_mode: false, effort: 'medium' } })));
+  assert.equal(tasks.get('A').effort, 'medium');
 
-  // A bare agent pick writes no effort; Reset drops a staged one.
+  // A bare agent pick applies the reported default. Reset drops the staged change.
   paint();
   writes.length = 0;
   select('B');
@@ -1205,8 +1211,8 @@ try {
   await settle();
   $('.btn-bulk-apply').click();
   await until(() => bar.hidden, 'the bar to close');
-  assert.deepEqual(writes, [{ id: 'B', patch: { agent_assignee: 'codex', codex_model: 'gpt-6.1-sol' } }], 'no effort: the task keeps its own');
-  assert.equal(tasks.get('B').effort, 'high');
+  assert.deepEqual(writes, [{ id: 'B', patch: { agent_assignee: 'codex', codex_model: 'gpt-6.1-sol', effort: 'medium' } }], 'the agent pick applies its default effort');
+  assert.equal(tasks.get('B').effort, 'medium');
   select('A');
   pickEffort('codex', 'max');
   $('.btn-bulk-reset').click();
@@ -1214,15 +1220,15 @@ try {
   assert.equal($('.agent-picker-label').textContent, 'Change agent…');
   assert.deepEqual(staged(), []);
   pickAgent('codex');
-  assert.equal(effortTag() === null, true, 'Reset dropped the effort with the agent');
+  assert.equal(effortTag().textContent, 'Max', 'Reset drops the staged effort but preserves picker memory');
   $('.btn-bulk-reset').click();
   board.clearBulkSelection();
   console.log('TPT9323_BULK_AGENT_EFFORT_PASS');
 
   // (TPT9498) The flyouts open pre-loaded with the picks remembered for the project: beside an
   // agent that is not staged the model last picked for it, and under each model the effort last
-  // picked for that model. One click on a model row stages it with that effort and Apply writes
-  // it. The staged values win, and an agent row still stages the agent alone.
+  // picked for its agent. One click on a model row stages it with that effort and Apply writes
+  // it. A bare agent row stages its checked model and effort together.
   forgetPicks();
   paint();
   writes.length = 0;
@@ -1231,7 +1237,7 @@ try {
   assert.equal(rememberedPicks(), null, 'a first run remembers nothing');
   // Codex › GPT-6-LUNA › High. The level is remembered with its model at the pick, before any Apply.
   pickEffort('codex', 'high', 'gpt-6-luna');
-  assert.deepEqual(rememberedPicks(), { codex: { model: 'gpt-6-luna', efforts: { 'gpt-6-luna': 'high' } } });
+  assert.deepEqual(rememberedPicks(), { codex: { model: 'gpt-6-luna', effort: 'high' } });
   $('.btn-bulk-reset').click();
   assert.deepEqual(staged(), []);
   assert.equal(rememberedPicks().codex.model, 'gpt-6-luna', 'Reset drops the staged change, not what was picked last');
@@ -1239,57 +1245,53 @@ try {
   openMenu();
   assert.equal(checkedModel('codex'), 'gpt-6-luna', 'the model last picked for Codex');
   assert.ok(modelOf('codex', 'gpt-6-luna').querySelector('.agent-picker-check'));
-  assert.equal(checkedLevel('codex'), 'high', 'and the effort last picked for that model');
-  assert.equal(checkedModel('claude'), null, 'nothing was picked for Claude Code yet');
-  assert.equal(checkedLevel('claude'), null);
+  assert.equal(checkedLevel('codex'), 'high', 'and the effort last picked for Codex');
+  assert.equal(checkedModel('claude'), 'claude-opus-5-5', 'Claude Code uses the project default');
+  assert.equal(checkedLevel('claude'), 'medium');
   clickChevron(rowOf('codex'));
   clickChevron(modelOf('codex', 'gpt-6.1-sol'));
-  assert.equal(checkedLevel('codex'), null, 'a model nobody picked an effort for checks none');
-  assert.equal(levelRows('codex').some(el => el.querySelector('.agent-picker-check')), false);
+  assert.equal(checkedLevel('codex'), 'high', 'Sol shares the effort picked under Luna');
   clickChevron(modelOf('codex', 'gpt-6-luna'));
-  assert.equal(checkedLevel('codex'), 'high', 'each model row opens the levels on its own effort');
+  assert.equal(checkedLevel('codex'), 'high', 'Luna still checks High');
   assert.equal(levelOf('codex', 'high').classList.contains('active'), true);
   assert.equal(levelRows('codex').filter(el => el.querySelector('.agent-picker-check')).length, 1, 'one check mark, on that level');
   assert.deepEqual(staged(), [], 'looking stages nothing');
-  // One click on the model row stages the agent, the model and its remembered effort.
-  modelOf('codex', 'gpt-6-luna').click();
+  // A different model row stages that model with the same remembered effort.
+  modelOf('codex', 'gpt-6.1-sol').click();
   assert.equal(menu(), null);
   assert.equal($('.agent-picker-label').textContent, 'Codex');
-  assert.equal(shownModel(), 'gpt-6-luna');
-  assert.equal(effortTag().textContent, 'High', 'the model row brought the effort last picked for it');
+  assert.equal(shownModel(), 'gpt-6.1-sol');
+  assert.equal(effortTag().textContent, 'High', 'the model row brought the agent effort');
   await settle();
   assert.equal(effortTag().textContent, 'High', 'and keeps it once the fresh defaults arrive');
   assert.equal(writes.length, 0);
   $('.btn-bulk-apply').click();
   await until(() => bar.hidden, 'the bar to close');
-  assert.deepEqual(writes, [{ id: 'A', patch: { agent_assignee: 'codex', codex_model: 'gpt-6-luna', effort: 'high' } }],
+  assert.deepEqual(writes, [{ id: 'A', patch: { agent_assignee: 'codex', codex_model: 'gpt-6.1-sol', effort: 'high' } }],
     'Apply writes the agent, the model and the remembered effort');
 
-  // An agent row stages the agent alone, whatever was picked last: the project's default model
-  // and no effort. Its flyout then checks the staged model, not the remembered one.
+  // A bare agent row stages the remembered model and effort from its flyouts.
   paint();
   writes.length = 0;
   select('B');
   pickAgent('codex');
   await settle();
-  assert.equal(shownModel(), 'gpt-6.1-sol', 'an agent row keeps to the default model');
-  assert.equal(effortTag(), null, 'and stages no effort');
+  assert.equal(shownModel(), 'gpt-6.1-sol', 'an agent row brings the checked model');
+  assert.equal(effortTag().textContent, 'High', 'the trigger shows the remembered effort');
   openMenu();
   assert.equal(checkedModel('codex'), 'gpt-6.1-sol', 'the staged agent checks the model Apply saves');
-  assert.equal(checkedLevel('codex'), null, 'no effort staged, none remembered for that model');
+  assert.equal(checkedLevel('codex'), 'high', 'the flyout and trigger show the staged effort');
   clickChevron(rowOf('codex'));
   clickChevron(modelOf('codex', 'gpt-6-luna'));
-  assert.equal(checkedLevel('codex'), 'high', 'another model keeps the effort last picked for it');
-  // A level staged under the default model. Under the staged model the staged effort is checked;
-  // under a model with a remembered effort, that one; under any other, the staged one, which a
-  // model pick keeps.
+  assert.equal(checkedLevel('codex'), 'high', 'Luna shares the remembered effort');
+  // The staged default model keeps its Low effort when memory is updated elsewhere.
   clickChevron(modelOf('codex', 'gpt-6.1-sol'));
   levelOf('codex', 'low').click();
   assert.equal(shownModel(), 'gpt-6.1-sol');
   assert.equal(effortTag().textContent, 'Low');
   // A pick made elsewhere meanwhile (the Task Edit modal, another window of the project) does
   // not move the staged model's check: the staged effort wins.
-  localStorage.setItem(PICKS_KEY, JSON.stringify({ codex: { model: 'gpt-6-luna', efforts: { 'gpt-6-luna': 'high', 'gpt-6.1-sol': 'max' } } }));
+  localStorage.setItem(PICKS_KEY, JSON.stringify({ codex: { model: 'gpt-6-luna', effort: 'high' } }));
   board.updateBulkActionBar();
   openMenu();
   assert.equal(checkedModel('codex'), 'gpt-6.1-sol', 'the staged model, not the one remembered since');
@@ -1298,34 +1300,28 @@ try {
   clickChevron(modelOf('codex', 'gpt-6-luna'));
   assert.equal(checkedLevel('codex'), 'high');
   clickChevron(modelOf('codex', 'gpt-5.6-sol'));
-  assert.equal(checkedLevel('codex'), 'low', 'nothing remembered for this model: the staged effort, kept by a pick of its row');
+  assert.equal(checkedLevel('codex'), 'high', 'the agent effort applies to every other model');
   modelOf('codex', 'gpt-5.6-sol').click();
   assert.equal(shownModel(), 'gpt-5.6-sol');
-  assert.equal(effortTag().textContent, 'Low', 'the model pick kept the staged effort');
-  assert.deepEqual(rememberedPicks().codex, { model: 'gpt-5.6-sol', efforts: { 'gpt-6-luna': 'high', 'gpt-6.1-sol': 'max' } },
-    'the model is remembered; the effort it merely kept is not remembered as its own');
+  assert.equal(effortTag().textContent, 'High', 'the model pick uses the remembered effort');
+  assert.deepEqual(rememberedPicks().codex, { model: 'gpt-5.6-sol', effort: 'high' },
+    'the model is remembered and the agent effort stays the same');
   $('.btn-bulk-apply').click();
   await until(() => bar.hidden, 'the bar to close');
-  assert.deepEqual(writes, [{ id: 'B', patch: { agent_assignee: 'codex', codex_model: 'gpt-5.6-sol', effort: 'low' } }]);
+  assert.deepEqual(writes, [{ id: 'B', patch: { agent_assignee: 'codex', codex_model: 'gpt-5.6-sol', effort: 'high' } }]);
 
-  // Agent default is a pick of its own: remembered, checked and staged like a level.
   paint();
   writes.length = 0;
-  select('D');
-  pickEffort('claude', '', 'claude-sonnet-5-5');
-  $('.btn-bulk-reset').click();
+  select('B');
   openMenu();
-  assert.equal(checkedModel('claude'), 'claude-sonnet-5-5');
-  assert.equal(modelOf('claude', 'claude-sonnet-5-5').dataset.checkedEffort, '', 'the row carries Agent default');
-  assert.equal(modelOf('claude', 'opusplan').hasAttribute('data-checked-effort'), false, 'a row with nothing to check carries none');
-  assert.equal(checkedLevel('claude'), '', 'Agent default is checked');
-  closeMenu();
-  pickModel('claude', 'claude-sonnet-5-5');
-  assert.equal(effortTag().textContent, 'Agent default');
+  assert.equal(checkedModel('codex'), 'gpt-5.6-sol');
+  assert.equal(checkedLevel('codex'), 'high');
+  rowOf('codex').click();
+  assert.equal(shownModel(), 'gpt-5.6-sol');
+  assert.equal(effortTag().textContent, 'High');
   $('.btn-bulk-apply').click();
-  await until(() => bar.hidden, 'the bar to close');
-  assert.deepEqual(writes, [{ id: 'D', patch: { agent_assignee: 'claude', claude_model: 'claude-sonnet-5-5', claude_design_mode: false, effort: null } }],
-    'Apply clears the saved effort');
+  await until(() => bar.hidden, 'the remembered agent pick applied');
+  assert.deepEqual(writes, [{ id: 'B', patch: { agent_assignee: 'codex', codex_model: 'gpt-5.6-sol', effort: 'high' } }]);
 
   // Keyboard: beside an agent that is not staged, ArrowRight lands on the remembered model and
   // ArrowRight again on its remembered effort, so Enter repeats the last pick.
@@ -1349,23 +1345,26 @@ try {
 
   // A remembered "Project default" (the Task Edit menu's row) is, in this menu, the model a pick
   // without one saves: the project's default model for the agent.
-  localStorage.setItem(PICKS_KEY, JSON.stringify({ claude: { model: '', efforts: { 'claude-opus-5-5': 'medium' } } }));
+  localStorage.setItem(PICKS_KEY, JSON.stringify({ claude: { model: '', effort: 'medium' } }));
   board.updateBulkActionBar();
   openMenu();
   assert.equal(checkedModel('claude'), 'claude-opus-5-5', 'CLAUDE_MODEL, the project default');
   assert.equal(checkedLevel('claude'), 'medium');
   closeMenu();
-  // A remembered model the agent no longer offers checks nothing, and a damaged entry reads as
-  // nothing remembered; the next pick starts it over.
+  // An unavailable remembered model falls back to the project's default.
   localStorage.setItem(PICKS_KEY, JSON.stringify({ codex: { model: 'gpt-5.5', efforts: { 'gpt-5.5': 'max' } } }));
   board.updateBulkActionBar();
   openMenu();
-  assert.equal(menu().querySelectorAll('[aria-checked="true"]').length, 0, 'gpt-5.5 is not offered');
+  assert.equal(checkedModel('codex'), 'gpt-6.1-sol', 'gpt-5.5 is no longer offered');
+  clickChevron(rowOf('codex'));
+  clickChevron(modelOf('codex', 'gpt-6-luna'));
+  assert.equal(checkedLevel('codex'), 'max', 'the migrated effort applies to an available model');
   closeMenu();
   localStorage.setItem(PICKS_KEY, '{"codex":');
   board.updateBulkActionBar();
   openMenu();
-  assert.equal(menu().querySelectorAll('[aria-checked="true"]').length, 0);
+  assert.equal(checkedModel('codex'), 'gpt-6.1-sol', 'unreadable memory falls back to the default model');
+  assert.equal(checkedLevel('codex'), 'medium', 'unreadable memory falls back to Medium');
   closeMenu();
   pickModel('pi', piRows[0]);
   assert.deepEqual(rememberedPicks(), { pi: { model: piRows[0] } }, 'a Pi row is remembered too, without an effort');
@@ -1379,10 +1378,10 @@ try {
 
   // The Effort caption, levels, trigger tag and hint follow the project language.
   const effortLabels = {
-    en: ['Effort', ['Agent default', 'Low', 'Medium', 'High', 'Max']],
-    uk: ['Рівень міркування', ['Типове для агента', 'Низький', 'Середній', 'Високий', 'Максимальний']],
-    zh: ['推理强度', ['智能体默认值', '低', '中', '高', '最高']],
-    es: ['Nivel de razonamiento', ['Predeterminado del agente', 'Bajo', 'Medio', 'Alto', 'Máximo']],
+    en: ['Effort', ['Low', 'Medium', 'High', 'Max']],
+    uk: ['Рівень міркування', ['Низький', 'Середній', 'Високий', 'Максимальний']],
+    zh: ['推理强度', ['低', '中', '高', '最高']],
+    es: ['Nivel de razonamiento', ['Bajo', 'Medio', 'Alto', 'Máximo']],
   };
   const agentHints = new Set();
   for (const [lang, [heading, labels]] of Object.entries(effortLabels)) {
@@ -1396,8 +1395,8 @@ try {
     }
     assert.doesNotMatch(menu().outerHTML, /\b(?:bulk|effort|field|badge)\.[a-zA-Z]/, `${lang}: no raw keys in the menu`);
     pickEffort('claude', 'high');
-    assert.equal(effortTag().textContent, labels[3], `${lang}: the trigger names the level`);
-    assert.ok(effortTag().title.includes(labels[3]));
+    assert.equal(effortTag().textContent, labels[2], `${lang}: the trigger names the level`);
+    assert.ok(effortTag().title.includes(labels[2]));
     const hint = $('#bulk-agent-hint').textContent;
     assert.ok(trigger().title.includes(hint), `${lang}: the hint is the trigger's title`);
     agentHints.add(hint);
@@ -1605,6 +1604,73 @@ try {
   }
   setLocale('en');
   console.log('TPT9212_BULK_MODEL_LOCALES_PASS');
+
+  // A bare agent change must save what the trigger shows, including defaults
+  // outside the public catalog and native efforts outside the writable enum.
+  forgetPicks();
+  stub.config = {};
+  for (const [agent, model, native, shown, stored] of [
+    ['claude', 'claude-sonnet-5-5', 'high', 'High', 'high'],
+    ['codex', 'private/coder', 'xhigh', 'Max', 'max'],
+    ['codex', 'private/coder', 'max', 'Default (max)', null],
+  ]) {
+    stub.agentModels.agents[agent].defaults = { model, effort: native };
+    writes.length = 0;
+    tasks.get('A').effort = 'low';
+    paint();
+    select('A');
+    await until(() => bareModel(agent) === model
+      && $(`.agent-picker-option[data-value="${agent}"]`).dataset.checkedEffort === (stored ?? 'inherit'),
+    'CLI defaults checked in the menu');
+    pickAgent(agent);
+    await until(() => shownModel() === model && effortTag()?.textContent === shown, 'CLI defaults in the bulk trigger');
+    $('.btn-bulk-apply').click();
+    await until(() => bar.hidden, 'bulk defaults applied');
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].patch[`${agent}_model`], model);
+    assert.equal(writes[0].patch.effort, stored);
+    const row = task('TIP123', { agentAssignee: agent });
+    const host = document.createElement('div');
+    host.innerHTML = cards.renderCard(row);
+    const title = host.querySelector('.agent-badge').title;
+    assert.ok(title.includes(model), title);
+    assert.ok(title.toLowerCase().includes(`effort: ${native}`), title);
+  }
+
+  const astra = 'gpt-6.2-astra';
+  stub.agentModels.agents.codex.models.push({ id: astra, label: 'GPT Astra' });
+  Object.assign(tasks.get('A'), { agentAssignee: 'codex', codexModel: astra, effort: 'max', agentPermissionMode: 'auto' });
+  tasks.get('B').agentPermissionMode = null;
+  paint();
+  select('A');
+  await until(() => $(`.agent-picker-model[data-model="${astra}"]`), 'Astra in the agent picker');
+  const noticeTitle = () => document.querySelector('.frontier-effort-modal h2')?.textContent;
+  const acknowledge = button => document.querySelector(`.frontier-effort-modal .btn-${button}`).click();
+  pickEffort('codex', 'max', astra);
+  assert.equal(noticeTitle(), t('frontierEffort.title'), 'task Auto overrides project Bypass');
+  acknowledge('cancel');
+  pickPermissionMode('bypass');
+  assert.equal(noticeTitle(), t('frontierBypass.title'), 'staged agent and permission are used together');
+  acknowledge('confirm');
+  assert.equal(effortTag().textContent, 'Max');
+  board.clearBulkSelection();
+
+  select('A', 'B');
+  pickEffort('codex', 'max', astra);
+  assert.equal(document.querySelectorAll('.frontier-effort-modal').length, 1);
+  assert.equal(noticeTitle(), t('frontierBypass.title'), 'one task inherits project Bypass');
+  acknowledge('confirm');
+  await until(() => effortTag()?.textContent === 'High', 'High staged from the Bypass notice');
+  board.clearBulkSelection();
+
+  select('A');
+  pickPermissionMode(null);
+  assert.equal(noticeTitle(), t('frontierBypass.title'), 'permission-only edit uses the saved Astra pick');
+  acknowledge('confirm');
+  writes.length = 0;
+  $('.btn-bulk-apply').click();
+  await until(() => bar.hidden, 'permission-only Bypass applied');
+  assert.deepEqual(writes, [{ id: 'A', patch: { agent_permission_mode: null } }]);
 } catch (err) {
   console.error(err);
   exitCode = 1;

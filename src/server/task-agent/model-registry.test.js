@@ -11,6 +11,7 @@ const {
   parseClaudeModelTable,
   buildClaudeModelList,
   parseCodexCatalog,
+  codexCatalogEntry,
   fallbackModels,
   versionTuple,
   compareVersions,
@@ -147,4 +148,59 @@ test('pickServedModel: no live catalog → no override', () => {
   assert.equal(pickServedModel(null, 'gpt-5.5'), '');
   assert.equal(pickServedModel({ source: 'fallback', models: [{ id: 'gpt-6.1-sol', isLatest: true }] }, 'gpt-5.5'), '');
   assert.equal(pickServedModel({ source: 'probe', models: [] }, 'gpt-5.5'), '');
+});
+
+test('Claude defaults use only applied settings from the matching control reply', async t => {
+  const ClaudeAgent = require('./claude-agent');
+  const BaseTaskAgent = require('./base-agent');
+  t.mock.method(BaseTaskAgent, 'runCliProbe', async (_bin, args, options) => {
+    assert.equal(JSON.parse(options.input).request.subtype, 'get_settings');
+    assert.ok(!args.includes('--model') && !args.includes('--effort'));
+    return { status: 0, output: JSON.stringify({ type: 'control_response', response: {
+      request_id: 'defaults', subtype: 'success', response: {
+        effective: { model: 'opus', effortLevel: 'high' },
+        applied: { model: 'resolved-opus', effort: 'medium', other: 'excluded' },
+      },
+    } }) };
+  });
+  assert.deepEqual(await ClaudeAgent._readDefaults(process.execPath), { model: 'resolved-opus', effort: 'medium' });
+});
+
+test('Codex defaults follow effective config, then the selected model in the CLI picker', async () => {
+  const CodexAgent = require('./codex-agent');
+  const config = {};
+  let closed = false;
+  const openRpc = () => ({
+    initialized() {}, close() { closed = true; },
+    async request(method, params) {
+      if (method === 'initialize') return {};
+      if (method === 'config/read') return { config };
+      assert.equal(method, 'model/list');
+      if (params.cursor) return { data: [{ id: 'other', defaultReasoningEffort: 'medium' }] };
+      return { nextCursor: 'next', data: [{ id: 'recommended', isDefault: true, defaultReasoningEffort: 'low' }] };
+    },
+  });
+  async function defaults() {
+    closed = false;
+    const result = await CodexAgent._readModelSettings('codex', {}, openRpc);
+    assert.equal(closed, true);
+    return result.defaults;
+  }
+  assert.deepEqual(await defaults(), { model: 'recommended', effort: 'low' });
+  config.model = 'other';
+  assert.deepEqual(await defaults(), { model: 'other', effort: 'medium' });
+  config.model_reasoning_effort = 'xhigh';
+  assert.deepEqual(await defaults(), { model: 'other', effort: 'xhigh' });
+});
+
+test('older Codex catalog uses the configured model and its native default effort', () => {
+  const catalog = { models: [
+    { slug: 'first', visibility: 'list', priority: 1, default_reasoning_level: 'low' },
+    { slug: 'other', visibility: 'list', priority: 2, default_reasoning_level: 'medium' },
+  ] };
+  assert.deepEqual(codexCatalogEntry(catalog, {}).defaults, { model: 'first', effort: 'low' });
+  assert.deepEqual(codexCatalogEntry(catalog, { model: 'other' }).defaults, { model: 'other', effort: 'medium' });
+  assert.deepEqual(codexCatalogEntry(catalog, { model_provider: 'private', model: 'custom', model_reasoning_effort: 'max' }).defaults,
+    { model: 'custom', effort: 'max' });
+  assert.deepEqual(codexCatalogEntry(catalog, null).defaults, { model: null, effort: null });
 });

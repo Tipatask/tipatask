@@ -1,3 +1,4 @@
+import { piTaskPickError } from './pi-task-models.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -865,7 +866,7 @@ function createModalPage(tabs, { onWrite = () => {} } = {}) {
   const preview = vm.createContext({
     ...shared, ...originTask, attachOriginalSpecPayload, getOriginalSpec, missingSourceRefsBlock, attachNewTagsPayload,
     shouldCreateObjectiveParent, buildUsedIds, upsertTaskEntry, normalizeSingleItemList, reconcileModifiedCards,
-    getObjectiveGroupingEnabled: () => false, getLocale: () => 'en', translate: key => key, projectHeader: () => ({}),
+    getObjectiveGroupingEnabled: () => false, getLocale: () => 'en', piTaskPickError, translate: key => key, projectHeader: () => ({}),
     isStartName: status => status === 'pending', startName: () => 'pending', loadStatuses: async () => [],
     captureCardEdits() {}, syncObjectiveStage() {}, noteObjectiveSaved() {}, showSavingIndicator() {}, hideSavingIndicator() {},
     showSaveToast() {}, saveChatState() {}, discardUnsavedProposals() {}, showToast: (text, type) => log.toasts.push(text),

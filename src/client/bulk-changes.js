@@ -11,13 +11,11 @@
 //                     Absent = the agent's resolved default (resolveBulkAgentModel()). Never
 //                     beside Human; dropped when another agent is staged
 //   effort            (TPT9323) the agent picker's Effort pick for the staged agent — (TPT9497) a
-//                     level in a model row's flyout, staged together with that model, or
-//                     (TPT9498) the level a picked model row checks, the one last picked for
-//                     that model (bulkAgentChecks()): an EFFORT_LEVELS entry ('low' | 'medium' |
-//                     'high' | 'max'), or null for Agent default, which clears each task's saved
-//                     level (tasks.effort, the field the Task Edit modal's Agent menu saves).
-//                     Absent = every task keeps its own effort. Only beside 'claude' or 'codex'
-//                     (BULK_EFFORT_AGENTS); dropped when another agent, Human or none is staged
+//                     level in a model row's flyout, or the checked level carried by an agent
+//                     or model row (bulkAgentChecks()). It is staged with the model: an
+//                     EFFORT_LEVELS entry ('low' | 'medium' | 'high' | 'max').
+//                     Absent = resolve from picker memory or the system when applying. Only beside
+//                     Claude, Codex or Pi (BULK_EFFORT_AGENTS).
 //   claudeDesignMode  boolean, only beside agent 'claude'
 //   assignee          member user id; assigneeName is its display text for the picker input
 //   permissionMode    'plan' | 'auto' | 'bypass' | null (Project Default clears the override)
@@ -31,17 +29,16 @@
 import { normalizeCowboyScope, effectivePermissionMode } from './permission-mode.js';
 import { EFFORT_LEVELS } from './constants.js';
 import { taskEditLocked } from './task-edit-rule.js';
-import { agentPickChecks } from './agent-pick-memory.js';
+import { piPickMissing } from './pi-task-models.js';
+import { AGENT_PICK_EFFORT_AGENTS, agentPickChecks } from './agent-pick-memory.js';
+import { isFrontierMaxPick } from './frontier-effort-notice.js';
 
 export const BULK_CHANGE_FIELDS = Object.freeze(['priority', 'status', 'agent', 'assignee', 'permissionMode', 'cowboyScope']);
 
 // (TPT9212) The task field each agent's model is saved in. Human runs no model.
 export const BULK_MODEL_FIELDS = Object.freeze({ claude: 'claude_model', codex: 'codex_model', pi: 'pi_model' });
 
-// (TPT9323) The agents whose launch reads a task's effort: Claude (CLAUDE_CODE_EFFORT_LEVEL and
-// --effort) and Codex (model_reasoning_effort). Pi has no effort setting and Human runs no agent,
-// the same Claude/Codex gate as the Task Edit modal's Effort row.
-export const BULK_EFFORT_AGENTS = Object.freeze(['claude', 'codex']);
+export const BULK_EFFORT_AGENTS = AGENT_PICK_EFFORT_AGENTS;
 
 function agentHasModels(agent) {
   return typeof agent === 'string' && Object.hasOwn(BULK_MODEL_FIELDS, agent);
@@ -49,11 +46,6 @@ function agentHasModels(agent) {
 
 export function agentHasEffort(agent) {
   return BULK_EFFORT_AGENTS.includes(agent);
-}
-
-// An effort a PATCH may carry: a known level, or null (Agent default).
-function isEffortValue(effort) {
-  return effort === null || EFFORT_LEVELS.includes(effort);
 }
 
 // An agent's available models — `{ value, isLatest? }` rows or plain ids — as { id, isLatest }.
@@ -72,10 +64,11 @@ function modelEntries(models) {
 //   2. `configuredDefault`, the project's own default for the agent (CLAUDE_MODEL, CODEX_MODEL,
 //      or for Pi the row a start without a model runs), skipped when the agent no longer
 //      offers it, so a stale setting is never written;
-//   3. the agent's recommended model: the first entry flagged isLatest, else the first entry.
+//   3. the system default reported by the CLI registry;
+//   4. when discovery has no default, the recommended model: the first entry flagged isLatest, else the first entry.
 // Saving the answer gives every launch an explicit model: a Codex task with none falls back to
 // the model in its Codex config, which the CLI may no longer serve.
-export function resolveBulkAgentModel(agent, { picked = null, models = [], configuredDefault = null } = {}) {
+export function resolveBulkAgentModel(agent, { picked = null, models = [], configuredDefault = null, defaults } = {}) {
   if (!agentHasModels(agent)) return null;
   const entries = modelEntries(models);
   if (!entries.length) return null;
@@ -83,7 +76,8 @@ export function resolveBulkAgentModel(agent, { picked = null, models = [], confi
     const id = String(value ?? '').trim();
     return id ? (entries.find(m => m.id === id)?.id ?? null) : null;
   };
-  return offered(picked) ?? offered(configuredDefault) ?? (entries.find(m => m.isLatest) ?? entries[0]).id;
+  if (agent === 'pi') return offered(picked);
+  return offered(picked) ?? offered(configuredDefault) ?? offered(defaults?.model) ?? (entries.find(m => m.isLatest) ?? entries[0]).id;
 }
 
 export function hasBulkChanges(changes) {
@@ -121,7 +115,7 @@ export function stageBulkField(changes, key, value, extra = {}) {
 // starts on its own resolved default. `model` stages a pick together with the agent, for a
 // picker option that carries one (a Pi row). (TPT9323) So does an Effort pick: picking the same
 // agent's row again keeps it, another agent, Human or none drops it, and every task then keeps
-// its own effort.
+// its resolved effort.
 export function stageBulkAgent(changes, agent, model = null) {
   const next = { ...changes };
   if (!agent) {
@@ -142,9 +136,8 @@ export function stageBulkAgent(changes, agent, model = null) {
 }
 
 // (TPT9323) The Effort flyout's pick for the staged agent — stage the agent first
-// (stageBulkAgent()), so one flyout pick records both. A level stages that level; null stages
-// Agent default, which Apply saves as a cleared effort; '' or undefined removes the pick, so
-// every task keeps its own effort. Nothing stages without a staged Claude or Codex, and an
+// (stageBulkAgent()), so one flyout pick records both. An empty value removes the pick, so
+// the picker resolves the effort again. Nothing stages without a staged Claude or Codex, and an
 // unknown level leaves the record as it was.
 export function stageBulkEffort(changes, effort) {
   const next = { ...changes };
@@ -152,12 +145,12 @@ export function stageBulkEffort(changes, effort) {
     delete next.effort;
     return next;
   }
-  if (effort === undefined || effort === '') {
+  if (effort == null || effort === '') {
     delete next.effort;
     return next;
   }
   const level = typeof effort === 'string' ? effort.trim().toLowerCase() : effort;
-  if (isEffortValue(level)) next.effort = level;
+  if (level === 'inherit' || EFFORT_LEVELS.includes(level)) next.effort = level;
   return next;
 }
 
@@ -178,14 +171,8 @@ export function stageBulkModel(changes, model) {
   return next;
 }
 
-// (TPT9456) One pick in the bulk agent menu: a row picks `agent` alone; a flyout model row adds
-// `model`; (TPT9497) an effort level of a model row adds that `model` and `effort` (a level, or
-// null for Agent default), so one pick stages all three. (TPT9498) A model row carries an
-// `effort` too when its levels check one — the effort last picked for that model, else the staged
-// one (bulkAgentChecks()) — and stages it with the model, so Apply writes it. The agent is staged
-// first (stageBulkAgent()), so a model pick without an effort in the staged agent's own flyout
-// keeps its staged effort, while one in another agent's flyout starts that agent afresh, dropping
-// both. `effort` alone (no `model`) stages the level and keeps the model pick.
+// Stage the agent and the model and effort supplied by the menu row. An undefined field leaves
+// the choice to stageBulkAgent(); null effort drops a previously staged level.
 export function stageBulkMenuPick(changes, agent, { model, effort } = {}) {
   let next = stageBulkAgent(changes, agent);
   if (model !== undefined) next = stageBulkModel(next, model);
@@ -193,30 +180,21 @@ export function stageBulkMenuPick(changes, agent, { model, effort } = {}) {
   return next;
 }
 
-// (TPT9498) What one agent's flyouts check in the bulk agent menu (renderAgentPicker()
-// `menu.saved[agent]`): the staged values win and the remembered picks fill in the rest
-// (agentPickChecks()).
-//   - The staged agent checks the model Apply saves (resolveBulkAgentModel()) and, under it, the
-//     staged effort; with no effort staged, the effort last picked for that model. Under its
-//     other models: the effort last picked for each, else the staged one, which a model pick
-//     keeps.
-//   - Another agent checks the model last picked for it — a remembered "Project default" (the
-//     Task Edit menu's row, '') is the model a pick without one saves here — and under each of
-//     its models the effort last picked for it.
-// With nothing staged and nothing remembered, nothing is checked. A model row is staged with the
-// effort it checks (stageBulkMenuPick()), so every check names what a click on its row stages.
-// `models` and `configuredDefault` are the agent's model source, as resolveBulkAgentModel()
-// takes them; `remembered` its remembered picks, { model, efforts } (lastAgentPick()).
-export function bulkAgentChecks(changes, agent, { models = [], configuredDefault = null, remembered } = {}) {
+// The staged model and effort win under that model. Other rows use the agent's remembered effort
+// or its system default. The agent row uses an offered remembered model or the model Apply
+// would save by default. A remembered Project default ('') also resolves to that default.
+export function bulkAgentChecks(changes, agent, { models = [], configuredDefault = null, remembered, defaults } = {}) {
   const current = !!agent && changes?.agent === agent;
   const hasEffort = agentHasEffort(agent);
-  const resolve = (picked) => resolveBulkAgentModel(agent, { picked, models, configuredDefault }) ?? undefined;
+  const resolve = (picked) => resolveBulkAgentModel(agent, { picked, models, configuredDefault, defaults }) ?? undefined;
   return agentPickChecks({
+    agent,
     rows: modelEntries(models).map(m => m.id),
     current,
-    model: current ? resolve(changes.model) : undefined,
+    model: resolve(current ? changes.model : undefined),
     effort: current && hasEffort ? changes.effort : undefined,
-    remembered: { model: remembered?.model === '' ? resolve(null) : remembered?.model, efforts: remembered?.efforts },
+    remembered: { model: remembered?.model === '' ? resolve(null) : remembered?.model, effort: remembered?.effort },
+    defaults,
     effortAgent: hasEffort,
   });
 }
@@ -226,6 +204,21 @@ export function stageBulkDesignMode(changes, on) {
   return { ...changes, claudeDesignMode: !!on };
 }
 
+function bulkTaskPermission(changes, task) {
+  return changes.permissionMode === undefined ? task : { agentPermissionMode: changes.permissionMode };
+}
+
+// A mixed selection needs one notice if any of its resulting picks runs in Bypass.
+export function bulkFrontierBypassPick(changes, tasks, projectDefault, pickForTask) {
+  for (const task of tasks) {
+    const permission = bulkTaskPermission(changes, task);
+    if (effectivePermissionMode(permission, projectDefault).mode !== 'bypass') continue;
+    const { agent, model, effort } = pickForTask(task);
+    if (isFrontierMaxPick(agent, model, effort)) return { agent, model, effort, task: permission };
+  }
+  return null;
+}
+
 // Enabling Cowboy requires every selected task's effectivePermissionMode(), including the
 // project default it inherits, to be Bypass. A staged permissionMode replaces the saved
 // override (null clears it), so permissions and scope can be applied together. Apply runs it
@@ -233,8 +226,7 @@ export function stageBulkDesignMode(changes, on) {
 // beside a scope (TPT9322), which passes. Disabling needs no permission change.
 export function bulkCowboyBlockedTaskIds(changes, tasks, projectDefault) {
   if (changes?.cowboyScope === undefined || normalizeCowboyScope(changes.cowboyScope) === 'disabled') return [];
-  return tasks.filter(task => effectivePermissionMode(changes.permissionMode !== undefined
-    ? { agentPermissionMode: changes.permissionMode } : task, projectDefault).mode !== 'bypass').map(task => task.id);
+  return tasks.filter(task => effectivePermissionMode(bulkTaskPermission(changes, task), projectDefault).mode !== 'bypass').map(task => task.id);
 }
 
 // One PATCH body for one selected task. `priority` is the resolved sprint number (0 = Backlog,
@@ -242,8 +234,8 @@ export function bulkCowboyBlockedTaskIds(changes, tasks, projectDefault) {
 // translate; the HTTP route rejects a literal priority 0). `model` is the model the staged agent
 // is saved with — Apply passes resolveBulkAgentModel()'s answer; left out, it is the record's
 // explicit pick. It goes in that agent's own field (BULK_MODEL_FIELDS); the other agents' model
-// fields are left as they are. (TPT9323) A staged effort goes in `effort` (null = Agent
-// default), beside Claude or Codex only. `reassign` is false for a task whose agent is locked (in
+// fields are left as they are. (TPT9323) A staged level goes in `effort`, beside Claude or Codex
+// only. `reassign` is false for a task whose agent is locked (in
 // progress, canceled): it gets every staged field except the agent, and the model, effort and
 // Design mode ride only with the agent.
 export function bulkPatchBody(changes, { priority, reassign = true, model = changes?.model } = {}) {
@@ -260,7 +252,10 @@ export function bulkPatchBody(changes, { priority, reassign = true, model = chan
   if (changes.agent && reassign) {
     body.agent_assignee = changes.agent;
     if (agentHasModels(changes.agent) && model) body[BULK_MODEL_FIELDS[changes.agent]] = model;
-    if (agentHasEffort(changes.agent) && isEffortValue(changes.effort)) body.effort = changes.effort;
+    if (agentHasEffort(changes.agent)) {
+      if (changes.effort === 'inherit') body.effort = null;
+      else if (EFFORT_LEVELS.includes(changes.effort)) body.effort = changes.effort;
+    }
     if (changes.agent === 'claude') body.claude_design_mode = changes.claudeDesignMode === true;
   }
   return body;
@@ -287,6 +282,10 @@ export function splitBulkEditable(tasks) {
 // without one, every task may.
 export function bulkApplyWrites(changes, tasks, { priority, reassignable = null, model = changes?.model } = {}) {
   const { editable, viewOnly } = splitBulkEditable(tasks);
+  if (changes?.agent === 'pi') {
+    const missing = piPickMissing({ piModel: model, effort: changes.effort });
+    if (missing) return { writes: [], skipped: viewOnly, missing };
+  }
   const writes = [];
   for (const id of editable) {
     const body = bulkPatchBody(changes, { priority, reassign: !reassignable || reassignable.has(id), model });

@@ -1938,6 +1938,89 @@ test('the board filter chevrons keep a system colour under forced colours', () =
   }
 });
 
+// (TPT9511) The Task Edit General tab's one field control (.modal-field-control, styles.css C1298
+// block): Sprint, Member Assignee, Agent, Permission mode, Cowboy-Coding mode, Tags and Dependencies
+// share its box, ground and chevron. The chevron is two --c-text strokes, not currentColor: the
+// closed member combobox's input text is transparent and the chevron must stay. The chip fields
+// (--chips) and a disabled or read-only control draw none.
+const FIELD_CONTROL = '.modal-fields .modal-field-control';
+const FIELD_CONTROL_CHIPS = '.modal-fields .modal-field-control--chips';
+const FIELD_CONTROL_DISABLED = [
+  '.modal-fields .modal-field-control:disabled',
+  '.modal-fields .agent-picker--disabled > .modal-field-control',
+  '.modal-fields .modal-field-control--chips:has(> input:disabled)',
+];
+
+test('Task Edit field controls share one box and a chevron that clears 3:1 on their ground in every palette', () => {
+  assert.equal(ruleValue(FIELD_CONTROL, 'height'), 'var(--modal-field-control-height)');
+  assert.equal(ruleValue(FIELD_CONTROL, 'border-radius'), 'var(--modal-field-control-radius)');
+  assert.equal(ruleValue(FIELD_CONTROL, 'border'), '1px solid var(--c-border-input)');
+  assert.equal(ruleValue(FIELD_CONTROL, 'background-color'), 'var(--c-bg-sub-nav)');
+  assert.equal(ruleValue(FIELD_CONTROL, 'width'), '100%');
+  assert.equal(ruleValue(FIELD_CONTROL, 'appearance'), 'none');
+  const image = ruleValue(FIELD_CONTROL, 'background-image');
+  const paints = imagePaints(image);
+  assert.equal(splitArgs(image).length, 2, 'two chevron strokes');
+  assert.equal(splitArgs(ruleValue(FIELD_CONTROL, 'background-position')).length, 2, 'a position per stroke');
+  assert.ok(paints.length && paints.every((p) => !p.image && p.color === 'var(--c-text)'), `the chevron must be drawn in var(--c-text); found ${paints.map((p) => p.color).join(', ')}`);
+  assert.equal(ruleValue(FIELD_CONTROL_CHIPS, 'background-image'), 'none', 'the chip fields draw no chevron');
+  for (const sel of FIELD_CONTROL_DISABLED) assert.equal(ruleValue(sel, 'background-image'), 'none', `${sel} must hide the chevron`);
+
+  const boardSet = /_DARK_THEMES\s*=\s*new Set\(\[([^\]]*)\]\)/.exec(BOARD);
+  const darkIds = new Set([...boardSet[1].matchAll(/'([^']+)'/g)].map((m) => m[1]));
+  for (const { id, values } of themePalettes()) {
+    const palette = layeredPalette(id, values, darkIds);
+    const ratio = contrastRatio(resolveColor('var(--c-text)', palette), resolveColor('var(--c-bg-sub-nav)', palette));
+    assert.ok(ratio >= 3, `${id} field chevron is ${ratio.toFixed(2)}:1 on --c-bg-sub-nav; expected at least 3:1`);
+  }
+});
+
+// A Task Edit-scoped rule that sets a background on one of these controls must not outrank the
+// shared rule, or it would repaint the ground or drop the chevron (a background shorthand resets
+// the image): the shared rules carry .modal-field-control themselves.
+test('no Task Edit rule outranks the shared field control ground and chevron', () => {
+  const scope = /\.(?:modal-fields|task-edit-panel|modal-field-row|modal-field-group)(?![\w-])/;
+  const control = /(?:^|[.\s>+~])(?:select|sprint-combo-input|agent-picker-trigger|member-combo-input|permission-mode-select-trigger|modal-tags|modal-deps)(?![\w-])/;
+  const base = specificity(FIELD_CONTROL);
+  let scanned = 0;
+  for (const { parts, body, forced } of sheetRules()) {
+    if (forced || !(declaredValue(body, 'background') || declaredValue(body, 'background-image') || declaredValue(body, 'background-color'))) continue;
+    for (const selector of parts) {
+      if (!scope.test(selector) || !control.test(lastCompound(selector)) || /\.modal-field-control/.test(selector)) continue;
+      scanned++;
+      assert.ok(compareSpecificity(specificity(selector), base) < 0, `${selector} sets a background at or above ${FIELD_CONTROL}`);
+    }
+  }
+  assert.ok(scanned >= 1, 'expected the C1298 select rule among the scanned rules');
+});
+
+// Forced colours drop the gradient strokes. The Cowboy-Coding select gets the native arrow back and
+// that rule wins the cascade; the Agent and Permission mode triggers show their own carets; the
+// comboboxes draw a FieldText arrow; the closed member display layer covers its forced-visible
+// input text with an opaque ground.
+test('Task Edit field controls keep an arrow under forced colours', () => {
+  const sel = '.modal-fields select.modal-field-control';
+  const own = forcedAppearance().get(sel);
+  assert.equal(own?.value, 'auto', `${sel} must set appearance: auto under @media (forced-colors: active)`);
+  let compared = 0;
+  for (const { offset, parts, body, forced } of sheetRules()) {
+    if (forced || !declaredValue(body, 'appearance')) continue;
+    for (const selector of parts) {
+      if (!/\.modal-field-control(?![\w-])/.test(lastCompound(selector))) continue;
+      compared++;
+      const order = compareSpecificity(specificity(selector), specificity(sel));
+      assert.ok(order < 0 || (order === 0 && offset < own.offset), `${selector} sets the appearance of ${sel} after or above its forced-colours rule`);
+    }
+  }
+  assert.ok(compared >= 1, 'expected the shared appearance: none rule');
+  const forcedRule = (selector, prop) => sheetRules().filter((r) => r.forced && r.parts.includes(selector)).map((r) => declaredValue(r.body, prop)).filter(Boolean).pop();
+  assert.equal(forcedRule(sel, 'padding-right'), 'var(--modal-field-control-pad-x)', 'the native arrow brings its own room');
+  assert.equal(forcedRule('.modal-fields .modal-field-control .agent-picker-caret', 'display'), 'block');
+  assert.equal(forcedRule('.modal-fields .modal-field-control .permission-mode-select-chevron', 'display'), 'block');
+  assert.equal(forcedRule('.modal-fields .member-combo:has(> .modal-field-control:not(:disabled))::after', 'border'), 'solid FieldText');
+  assert.equal(forcedRule('.modal-fields .member-combo:has(> .modal-field-control) > .assignee-combobox-selection', 'background-color'), 'var(--c-bg-sub-nav)');
+});
+
 // (TPT652) --c-mauve / --c-green / --c-red are Catppuccin names no theme defines, so their
 // Mocha fallbacks painted in every palette. (TPT675) Widened from the .setup-modal-* rules to
 // every rule in styles.css. (TPT679) Generalised from those three names to every token: a

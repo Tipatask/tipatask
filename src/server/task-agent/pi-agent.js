@@ -1,12 +1,13 @@
 'use strict';
 
 const path = require('node:path');
+const { piPickMissing } = require('../../client/pi-task-models.js');
 const BaseTaskAgent = require('./base-agent');
 const runtimeConfig = require('../config');
 const { getStaticBundle, getTaskStartupGrepBundle } = require('../static-context');
-const { augmentPathEnv, prependPathEnv, projectEnvExtras, resolveNvmBinDir, resolveSpawnModel, resolvePiLaunchAsync, cliSpawnSpec, writeSpawnArgFile } = require('../spawn-utils');
-const { readProjectConfig, piDefaultEntry, piEntryForModel, piKeyEnvVars } = require('../project-config');
-const { preparePiCustomEndpoint, piRowSupportsTools, piRowHost, toolCompatMessage, piTaskDefaultEntry } = require('../pi-custom-endpoint');
+const { augmentPathEnv, prependPathEnv, projectEnvExtras, resolveNvmBinDir, resolvePiLaunchAsync, cliSpawnSpec, writeSpawnArgFile } = require('../spawn-utils');
+const { readProjectConfig, piEntryForModel, piKeyEnvVars } = require('../project-config');
+const { preparePiCustomEndpoint, piRowSupportsTools, piRowHost, toolCompatMessage } = require('../pi-custom-endpoint');
 const { matchPromptLine, PI_PROMPT_PATTERNS } = require('./prompt-detect');
 const { LEGACY_STATUSES, LEGACY_ROLE_NAMES, sanitizeStatusName } = require('../status-roles');
 const { buildVcsDirective } = require('../vcs-settings');
@@ -310,7 +311,18 @@ class PiAgent extends BaseTaskAgent {
     return [...lines, BaseTaskAgent.prependParentTask(promptWithComments, { parentTaskBlock })].join('\n');
   }
 
+  requireTaskPicks(task) {
+    const missing = piPickMissing(task);
+    if (missing) {
+      const fields = { both: 'a model and an effort level', model: 'a model', effort: 'an effort level' };
+      throw Object.assign(new Error(`Choose ${fields[missing]} for Pi.`), { reasonCode: `pi_pick_${missing}` });
+    }
+  }
+
   async getSpawnSpec(config, prompt, taskId, opts = {}) {
+    this.requireTaskPicks(opts.task);
+    const piModel = (opts.task.piModel ?? opts.task.pi_model).trim();
+    const effort = opts.task.effort;
     const localized = await this.localizeSpawnPrompt(config, prompt, taskId, opts);
     prompt = localized.prompt;
     opts = localized.opts;
@@ -333,26 +345,13 @@ class PiAgent extends BaseTaskAgent {
       env.TIPATASK_TRACK_DIR = path.join(config.USER_DATA_ROOT, '.file-tracks');
     }
 
-    // C1101 — live per-project read (config.json > global default), same pattern as
-    // claude-agent/codex-agent (C953): a project's saved "Other Model" choice applies
-    // on the next spawn with no server restart.
-    // C1121 — PI_MODELS (array of {model,apiKey} rows) is now the sole source a
-    // wizard-created project writes; row 0's model wins over the legacy flat PI_MODEL
-    // config.json field resolveSpawnModel() falls back to (pre-C1121 projects only).
-    let piCfg;
-    try { piCfg = readProjectConfig(projectRoot); } catch { piCfg = null; }
-    // With no model named, a task runs the first tool-capable row (piTaskDefaultEntry), so a row 0
-    // declared `tools: false` — still the objective-chat default — does not block the start. Row 0
-    // stays the fallback when no row takes tools; the refusal below then names it.
-    const piEntry = piCfg && (piTaskDefaultEntry(piCfg) || piDefaultEntry(piCfg));
-    const piModel = (typeof opts.model === 'string' && opts.model.trim())
-      || piEntry?.model
-      || resolveSpawnModel(opts.model, projectRoot, 'PI_MODEL', config.PI_MODEL);
-    // C1122 — row 0's key arrived from projectEnvExtras() above under its provider's env var
-    // (piDefaultEntry). When the resolved model names a DIFFERENT row, that row's own
-    // key must win — else a non-default model authenticates against the default model's
-    // account. Self-healing for row 0 too (piEntryForModel(cfg, row0.model) === row 0), so
-    // this is a strict superset of the projectEnvExtras() default, never a regression.
+    const piCfg = readProjectConfig(projectRoot);
+    const selEntry = piEntryForModel(piCfg, piModel);
+    if (!selEntry && Array.isArray(piCfg?.PI_MODELS)) {
+      throw Object.assign(new Error(`Pi model "${piModel}" is unavailable. Choose a configured model.`), {
+        reasonCode: 'pi_model_unavailable', reasonParams: { model: piModel },
+      });
+    }
     // (TPT163/TPT188) The key goes under the row's own provider env var (DEEPSEEK_API_KEY for a
     // deepseek row, GEMINI_API_KEY for google, …; nothing at all for a keyless row —
     // piKeyEnvVars), and --provider below is always explicit — without it Pi infers a provider
@@ -361,7 +360,6 @@ class PiAgent extends BaseTaskAgent {
     // writes <projectRoot>/.pi/agent/models.json and returns the block id for --provider plus the
     // PI_CODING_AGENT_DIR/PI_CODING_AGENT_SESSION_DIR env Pi needs to find it. For every other row
     // it returns the row's own provider id and an empty env without touching disk.
-    const selEntry = (piCfg && piEntryForModel(piCfg, piModel)) || piEntry || null;
     // (TPT634) Task execution needs tools (file edits, shell, the Tipatask MCP/REST tools), so a
     // row declared `tools: false` is refused here, before models.json, the MCP bridge or a PTY.
     // The start handler shows this sentence in the terminal instead of a 404 mid-run; (TPT9008) its
@@ -391,13 +389,11 @@ class PiAgent extends BaseTaskAgent {
     // chat-template token on plan approval — see tt-pi-session.md § Plan approval PTY protocol)
     // doesn't require a follow-up round-trip just to find out which model was running.
     console.log(`[terminal:pi] spawning task ${taskId || '(objective)'} model=${piModel} provider=${piProvider} mcp-bridge=${bridge ? bridge.extensionPath : 'off'}`);
-    // TPT286 — Pi has no reasoning-effort setting; a task's effort is noted and otherwise ignored.
-    const effort = this.resolveEffort(opts.task);
-    if (effort) console.debug(`[terminal:pi] task ${taskId || '(objective)'} effort=${effort} ignored — Pi has no effort setting`);
     const args = [
       '--provider', piProvider,
       '--model', piModel,
       '--approve',
+      '--thinking', effort,
     ];
     // No --tools allowlist on purpose: the terminal keeps Pi's default built-ins (read, bash,
     // edit, write) and every tool the bridge registers in session_start. Pi activates a

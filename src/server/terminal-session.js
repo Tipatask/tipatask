@@ -1961,7 +1961,8 @@ async function _spawnTerminal(session, prompt, taskId, taskTags = [], opts = {})
   if (session.taskAgent === 'pi' && opts.task) {
     const projectRoot = session.projectPath || config.PROJECT_ROOT;
     const images = require('./image-task');
-    const entry = images.resolveImageEntry(projectRoot, opts.model, opts.task);
+    permissionAgent.requireTaskPicks(opts.task);
+    const entry = images.resolveImageEntry(projectRoot, opts.task.piModel, opts.task);
     if (entry) {
       if (opts.authorizeRemoteStart) throw Object.assign(new Error('Remote image start is not supported'), { code: 'task_not_startable' });
       if (session.permissionPolicy.enforced) throw permissionError('unsupported', { mode: resolved.mode, agent: 'pi', supportReason: 'images' });
@@ -2085,10 +2086,14 @@ async function _spawnTerminal(session, prompt, taskId, taskTags = [], opts = {})
   // C1575 — resolve this task's parent context alongside the other two: fail-open, degrades
   // to no parent block at all. opts.task is the already-fetched task row (ws-handlers.js) —
   // no second GET /tasks/:key round trip.
+  // A task that inherits effort may start before boot discovery finishes. Join the
+  // same cached probe the model endpoint uses before constructing its spawn spec.
+  const needsDefaultEffort = (agent.id === 'claude' || agent.id === 'codex') && !BaseTaskAgent.taskEffort(opts.task);
   const [vcsContext, tagDescriptions, parentTaskBlock] = await Promise.all([
     refreshSessionVcs(session, opts.backend),
     BaseTaskAgent.fetchTagDescriptions(opts.backend, taskTags),
     fetchParentTaskBlock(opts.backend, opts.task),
+    needsDefaultEffort ? agent.getAvailableModels(config) : null,
   ]);
   throwIfTerminated(session);
   // TPT286 — opts.task (the same fetched row) also rides into getSpawnSpec() so each agent

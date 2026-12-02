@@ -134,8 +134,14 @@ async function save() {
 const modalStart = () => modal().querySelector('.modal-actions-run [data-action="start"]');
 // (TPT9457) One row per agent; a Pi row's model is a Model row of its flyout.
 function pickAgent(agent, model) {
-  const row = modal().querySelector(`.agent-picker-option[data-value="${agent}"]`);
-  (model ? row.querySelector(`.agent-picker-model[data-model="${model}"]`) : row).click();
+  modal().querySelector('#modal-agent-trigger').click();
+  const row = document.querySelector(`.agent-picker-dropdown[data-portaled] .agent-picker-option[data-value="${agent}"]`);
+  if (!model) { row.click(); return; }
+  const expand = el => el.querySelector(':scope > .agent-picker-flyout-caret')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  expand(row);
+  expand(row.querySelector(`.agent-picker-model[data-model="${model}"]`));
+  row.querySelector('.agent-picker-effort[data-effort="high"]').click();
 }
 
 test('modal agent saves add and remove working Start controls in place for both task categories', async () => {
@@ -191,6 +197,14 @@ test('modal agent saves add and remove working Start controls in place for both 
   }
 });
 
+test('Start on a legacy Pi task opens its picker and waits for the missing effort', async () => {
+  mount([task('TPT1', { agentAssignee: 'pi', piModel: 'test/pi-model' })]);
+  await client.cards.startTaskById('TPT1');
+  assert.equal(launches.length, 0);
+  assert.match(document.querySelector('.tt-toast--error').textContent, /Choose an effort level for Pi/);
+  assert.ok(document.querySelector('.agent-picker-dropdown[data-portaled]'));
+});
+
 test('rejected assignment saves retain previous controls and launch selection', async () => {
   mount([task('TPT1', { category: 'HUMAN', agentAssignee: 'human' })]);
   await client.board.openTaskEditModal('TPT1');
@@ -227,7 +241,7 @@ test('saved assignment refresh retains dependency, member, discussion and sessio
     ...(id === 'LIVE' ? { status: 'Doing' } : {}),
   }));
   mount([task('DEP'), ...rows, task('CODING', { status: 'Shipped', agentAssignee: 'human' })]);
-  for (const row of rows) client.cards.refreshCard({ ...row, agentAssignee: 'pi', piModel: 'test/pi-model' });
+  for (const row of rows) client.cards.refreshCard({ ...row, agentAssignee: 'pi', piModel: 'test/pi-model', effort: 'high' });
   assert.equal(start('BLOCKED').disabled, true);
   start('BLOCKED').click();
   assert.equal(launches.length, 0);
@@ -236,7 +250,7 @@ test('saved assignment refresh retains dependency, member, discussion and sessio
   for (const id of ['LIVE', 'EXITED', 'QUEUED']) assert.equal(start(id).disabled, false, `${id} stays resumable`);
   start('EXITED').click();
   assert.deepEqual(launches.at(-1)[4], {}, 'existing session retains its own agent');
-  client.cards.refreshCard(task('CODING', { status: 'Shipped', agentAssignee: 'pi', piModel: 'test/pi-model' }));
+  client.cards.refreshCard(task('CODING', { status: 'Shipped', agentAssignee: 'pi', piModel: 'test/pi-model', effort: 'high' }));
   start('CODING').click();
   assert.deepEqual(confirmations.at(-1)[4], { agent: 'pi', model: 'test/pi-model' }, 'closed CODING still confirms');
 });

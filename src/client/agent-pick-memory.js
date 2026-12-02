@@ -1,22 +1,20 @@
-// (TPT9498) What the agent menu remembers between picks, kept per project in localStorage: the
-// model last picked for each agent, and the effort last picked for each of its models. The Task
+// What the agent menu remembers between picks, kept per project in localStorage: the
+// model and effort last picked for each agent. The Task
 // Edit modal's Agent field and the bulk action bar's agent menu (task-board.js taskAgentMenu(),
 // bulkEffortMenu()) open with their check marks on those picks, so the setup used last is one
-// click away: a model row saves its model with the effort its levels check.
+// click away: agent and model rows save the model and effort their flyouts check.
 //
 // Only an explicit pick is written (rememberAgentPick()): a model row or an effort level of a
-// menu, a Pi row of a plain picker, the New Task form's Model and Effort selects. A value a task
-// merely kept is never written, so a model nobody picked an effort for has none remembered.
+// menu, a Pi row of a plain picker, the New Task form's Model and Effort selects.
 //
 // Stored shape, one JSON object per project (agentPickStorageKey()):
-//   { claude: { model: 'claude-opus-5-5', efforts: { 'claude-opus-5-5': 'max', '': null } },
-//     codex:  { model: 'gpt-6-luna', efforts: { 'gpt-6-luna': 'high' } },
-//     pi:     { model: 'openrouter/qwen/qwen3-coder' } }
-// `model` '' is the Task Edit menu's "Project default" row, and so is the '' key of `efforts`; an
-// `efforts` value null is Agent default. A missing key means nothing was picked yet, which is
-// neither of the two.
+//   { claude: { model: 'claude-opus-5-5', effort: 'max' },
+//     codex:  { model: 'gpt-6-luna', effort: 'high' },
+//     pi:     { model: 'openrouter/qwen/qwen3-coder', effort: 'high' } }
+// `model` '' is the Task Edit menu's "Project default" row. A missing `effort` means there is
+// no remembered level.
 
-import { EFFORT_LEVELS } from './constants.js';
+import { EFFORT_LEVELS, systemEffortPick } from './constants.js';
 
 export const AGENT_PICK_STORAGE_KEY = 'tipatask-agent-picks';
 
@@ -24,11 +22,9 @@ export const AGENT_PICK_STORAGE_KEY = 'tipatask-agent-picks';
 // bulk-changes.js keeps as BULK_MODEL_FIELDS and BULK_EFFORT_AGENTS (agent-pick-memory.test.js
 // holds the two files together).
 export const AGENT_PICK_AGENTS = Object.freeze(['claude', 'codex', 'pi']);
-export const AGENT_PICK_EFFORT_AGENTS = Object.freeze(['claude', 'codex']);
+export const AGENT_PICK_EFFORT_AGENTS = AGENT_PICK_AGENTS;
 
 const MAX_MODEL_LENGTH = 200;
-// One agent's models with a remembered effort; the oldest picks give way past it.
-const MAX_EFFORT_MODELS = 64;
 
 const isRecord = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
 
@@ -39,10 +35,7 @@ function cleanModel(model) {
   return id.length <= MAX_MODEL_LENGTH && id !== '__proto__' ? id : undefined;
 }
 
-// An effort as it is stored: a level, or null for Agent default (also written ''). Undefined for
-// no effort at all and for a level nobody offers.
 function cleanEffort(effort) {
-  if (effort === null || effort === '') return null;
   if (typeof effort !== 'string') return undefined;
   const level = effort.trim().toLowerCase();
   return EFFORT_LEVELS.includes(level) ? level : undefined;
@@ -59,14 +52,13 @@ export function normalizeAgentPicks(raw) {
     const next = {};
     const model = cleanModel(entry.model);
     if (model !== undefined) next.model = model;
-    if (AGENT_PICK_EFFORT_AGENTS.includes(agent) && isRecord(entry.efforts)) {
-      const efforts = {};
-      for (const [id, value] of Object.entries(entry.efforts).slice(-MAX_EFFORT_MODELS)) {
-        const key = cleanModel(id);
-        const level = cleanEffort(value);
-        if (key !== undefined && level !== undefined) efforts[key] = level;
-      }
-      if (Object.keys(efforts).length) next.efforts = efforts;
+    if (AGENT_PICK_EFFORT_AGENTS.includes(agent)) {
+      // Legacy entries stored a map keyed by model. Migrate only the last picked model's level.
+      const legacy = entry.efforts;
+      const legacyEffort = model !== undefined && isRecord(legacy) && Object.hasOwn(legacy, model)
+        ? legacy[model] : undefined;
+      const level = cleanEffort(Object.hasOwn(entry, 'effort') ? entry.effort : legacyEffort);
+      if (level !== undefined) next.effort = level;
     }
     if (Object.keys(next).length) picks[agent] = next;
   }
@@ -74,39 +66,29 @@ export function normalizeAgentPicks(raw) {
 }
 
 // One pick recorded onto `picks`, as a new record: `model` (an id, or '' for Project default)
-// becomes the agent's last model, and `effort` (a level, or null for Agent default) the last
-// effort of that model — of the agent's default model ('') when the pick names none. An agent
-// without models, a pick that names neither, or values nobody offers return `picks` itself.
+// becomes the agent's last model, and a level becomes its last effort.
 export function recordAgentPick(picks, agent, { model, effort } = {}) {
   if (!AGENT_PICK_AGENTS.includes(agent)) return picks;
   const id = cleanModel(model);
-  const level = AGENT_PICK_EFFORT_AGENTS.includes(agent) && effort !== undefined ? cleanEffort(effort) : undefined;
-  if (id === undefined && level === undefined) return picks;
+  const level = AGENT_PICK_EFFORT_AGENTS.includes(agent) ? cleanEffort(effort) : undefined;
+  const inherit = effort === 'inherit' && AGENT_PICK_EFFORT_AGENTS.includes(agent);
+  if (id === undefined && level === undefined && !inherit) return picks;
   const next = normalizeAgentPicks(picks);
   const entry = { ...(next[agent] || {}) };
   if (id !== undefined) entry.model = id;
-  if (level !== undefined) {
-    const key = id ?? '';
-    const efforts = { ...(entry.efforts || {}) };
-    delete efforts[key]; // written again below: the latest pick is the last key
-    efforts[key] = level;
-    const keys = Object.keys(efforts);
-    for (const old of keys.slice(0, Math.max(0, keys.length - MAX_EFFORT_MODELS))) delete efforts[old];
-    entry.efforts = efforts;
-  }
+  if (inherit) delete entry.effort;
+  else if (level !== undefined) entry.effort = level;
   next[agent] = entry;
   return next;
 }
 
 // What `picks` (a normalized record) remembers for `agent`, as lastAgentPick() returns it:
-// `model` is its last picked model — undefined when none, '' for Project default — and `efforts`
-// maps each of its models to the effort last picked for it (null = Agent default); a model with
-// no key has none remembered.
+// `model` is its last picked model ('' for Project default) and `effort` its last picked level.
 export function agentPickOf(picks, agent) {
   const entry = isRecord(picks) ? picks[agent] : null;
   return {
     model: typeof entry?.model === 'string' ? entry.model : undefined,
-    efforts: { ...(isRecord(entry?.efforts) ? entry.efforts : {}) },
+    effort: entry?.effort,
   };
 }
 
@@ -117,26 +99,35 @@ export function agentPickOf(picks, agent) {
 //   model       the task's own model for the agent (null = Project default; undefined = none).
 //               It is the checked model of the current agent, and of another agent when nothing
 //               its flyout offers is remembered
-//   effort      the effort a model pick keeps: the task's, or the staged one (null = Agent
-//               default; undefined = none, every task keeps its own)
-//   remembered  the agent's remembered picks, { model, efforts } (lastAgentPick())
-//   effortAgent false for an agent without an effort setting (Pi)
-// Returns { model, effort, efforts }: `model` is the checked model, `efforts` maps a model value
-// to the level checked under it, and a model it leaves out checks `effort`. Under the current
-// agent's own model that is the own effort, when there is one; under every other model the
-// effort last picked for it. So each check names what a click on its row saves.
-export function agentPickChecks({ rows = [], current = false, model, effort, remembered, effortAgent = true } = {}) {
+//   effort      the task's or staged effort, if set
+//   remembered  the agent's remembered picks, { model, effort } (lastAgentPick())
+//   effortAgent false for an agent without an effort setting
+// Returns an agent row's `pick` and `modelPicks` keyed by the flyout's model values. Each pick
+// contains both model and effort. An explicit task or staged effort applies to its own model.
+// Without a remembered effort, use the reported system effort. Older registries omit defaults.
+export function agentPickChecks({ agent, rows = [], current = false, model, effort, remembered, defaults, effortAgent = true } = {}) {
   const offered = (Array.isArray(rows) ? rows : []).map(row => String(row ?? ''));
   const last = typeof remembered?.model === 'string' ? remembered.model : undefined;
-  const checked = !current && last !== undefined && offered.includes(last) ? (last || null) : model;
-  if (!effortAgent) return { model: checked };
-  const lastEfforts = isRecord(remembered?.efforts) ? remembered.efforts : {};
-  const own = current && model !== undefined && effort !== undefined ? (model || '') : null;
-  const efforts = {};
-  for (const row of offered) {
-    if (row !== own && Object.hasOwn(lastEfforts, row)) efforts[row] = lastEfforts[row];
-  }
-  return { model: checked, effort, efforts };
+  const useMemory = !current || (effortAgent && !model);
+  let checked = model;
+  if (useMemory && last !== undefined && offered.includes(last)) checked = last || null;
+  else if (!model && defaults?.model && offered.includes(defaults.model)) checked = defaults.model;
+  const ownEffort = effortAgent && current ? (effort === 'inherit' ? effort : cleanEffort(effort)) : undefined;
+  const fallbackEffort = effortAgent
+    ? cleanEffort(remembered?.effort) ?? systemEffortPick(agent, defaults?.effort)
+    : undefined;
+  const pickForModel = (pickedModel) => ({
+    model: pickedModel,
+    effort: (pickedModel === model ? ownEffort : undefined) ?? fallbackEffort,
+  });
+  const pick = pickForModel(checked);
+  return {
+    pick,
+    modelPicks: Object.fromEntries(offered.map(value => {
+      const rowModel = value || null;
+      return [value, rowModel === checked ? pick : pickForModel(rowModel)];
+    })),
+  };
 }
 
 // ── Window state ───────────────────────────────────────────────────────────────────────────
@@ -166,8 +157,8 @@ function readAgentPicks() {
   return {};
 }
 
-// lastAgentPick('codex') → { model, efforts }: the model last picked for the agent in this
-// project, and for each of its models the effort last picked for it (agentPickOf()). Read on
+// lastAgentPick('codex') → { model, effort }: the model and effort last picked for the agent in
+// this project (agentPickOf()). Read on
 // every menu render, so a pick made in another window of the project shows too.
 export function lastAgentPick(agent) {
   return agentPickOf(readAgentPicks(), agent);

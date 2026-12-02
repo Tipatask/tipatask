@@ -77,6 +77,33 @@ test('unknown/build-heavy floors and comparable complete lifetime p95 require tw
   assert.equal(estimatePeak(p, session, outlier).bytes, 3.75 * GiB);
 });
 
+test('unknown Codex runs default to a 2 GiB launch estimate and honor the configured floor', () => {
+  const codex = { taskAgent: 'codex' };
+  const defaults = resolve();
+  assert.equal(estimatePeak(defaults, codex).bytes, 2 * GiB);
+  assert.equal(estimatePeak(defaults, { ...codex, admissionClass: 'ordinary' }).bytes, 768 * MiB);
+  assert.equal(estimatePeak(defaults, { taskAgent: 'claude' }).bytes, GiB);
+  assert.equal(estimatePeak(resolve({ AGENT_ADMISSION_UNKNOWN_MIB: 1536 }), codex).bytes, 1536 * MiB);
+  const explicit = resolve({}, { AGENT_ADMISSION_UNKNOWN_MIB: '1024' });
+  assert.equal(estimatePeak(explicit, codex).bytes, GiB);
+  assert.notEqual(explicit.fingerprint, defaults.fingerprint);
+});
+
+test('default ramp budgets the ninth Codex start against live headroom and reservations on a 48 GiB host', () => {
+  const p = resolve({}, {}, host48);
+  const estimateBytes = estimatePeak(p, { taskAgent: 'codex' }).bytes;
+  const reserve = Math.ceil(48 * GiB * p.reserveFraction);
+  const required = reserve + 512 * MiB + GiB + 2 * GiB + estimateBytes;
+  const start = { running: 8, estimateBytes, reservedBytes: GiB, peakGapBytes: 2 * GiB };
+  const low = harness(p);
+  const refused = low.run(0, { reclaimableEstimateBytes: required - 1 }, start);
+  assert.deepEqual([refused.allowed, refused.reason, refused.cap, refused.requiredBytes], [false, 'headroom', 32, required]);
+  assert.equal(harness(p).run(0, { reclaimableEstimateBytes: required }, start).allowed, true);
+  const pressured = harness(p);
+  assert.equal(pressured.run(0, { pressure: 'critical' }, start).reason, 'pressure');
+  assert.equal(pressured.run(5000, { fresh: false }, start).reason, 'pressure');
+});
+
 test('fresh normal pressure needs a full swap window; allocated swap alone never blocks', () => {
   const h = harness();
   assert.equal(h.run(0, { swapOutBytes: 100 * GiB }).reason, 'swap-history');
@@ -263,7 +290,7 @@ test('ramp is the default: one-minute steps up to eight slots above static, at m
   for (const key of ['"rampStepMs":60000', '"rampCeiling":14', '"mode":"ramp"']) assert.ok(p.fingerprint.includes(key), key);
 });
 
-test('default memory budget: max(2 GiB, 8% RAM) reserve, 512 MiB burst, 1 GiB unknown and 768 MiB ordinary estimates, three-second spacing', () => {
+test('default memory budget: max(2 GiB, 8% RAM) reserve, 512 MiB burst and three-second spacing', () => {
   const p = resolve();
   const values = q => [q.reserveMiB, q.reserveFraction, q.burstMiB, q.ordinaryMiB, q.unknownMiB, q.startIntervalMs, q.rampStepMs, q.recoveryExtraMiB];
   assert.deepEqual(values(p), [2048, 0.08, 512, 768, 1024, 3000, 60000, 2048]);
@@ -276,9 +303,6 @@ test('default memory budget: max(2 GiB, 8% RAM) reserve, 512 MiB burst, 1 GiB un
   assert.deepEqual(values(low), values(p));
   assert.deepEqual(values(policy()), [6144, 0.125, 1024, 2048, 4096, 10000, 300000, 2048]);
   assert.deepEqual(policy().rejected, []);
-  // Unknown and build-heavy launches reserve 1 GiB, a comparable ordinary one 768 MiB.
-  assert.equal(estimatePeak(p, { taskAgent: 'codex' }).bytes, GiB);
-  assert.equal(estimatePeak(p, { taskAgent: 'codex', admissionClass: 'ordinary' }).bytes, 768 * MiB);
   // The reserve is the larger of 2 GiB and 8% of physical RAM, in whole bytes.
   const required = physicalBytes => decideAdmission({ policy: resolve({ AGENT_ADMISSION_MODE: 'pressure' }),
     state: initialPressureState(), now: 0, telemetry: telemetry(0, { physicalBytes }), running: 0, estimateBytes: GiB }).requiredBytes;
@@ -361,7 +385,7 @@ test('ramp swap burst drops straight back to the static cap and re-earns a slot 
   assert.equal(h.state.rampCap, 7);
   assert.equal(h.run(305000, { swapOutBytes: 512 * MiB }, { running: 6 }).reason, 'device-cap');
   assert.equal(h.state.alarm, 'swap'); assert.equal(h.state.rampCap, null);
-  assert.equal(h.run(305000, { swapOutBytes: 512 * MiB }, { running: 5 }).allowed, true);
+  assert.equal(h.run(305000, { swapOutBytes: 512 * MiB }, { running: 5 }).reason, 'swap');
   // Swap counter stays flat afterwards: the burst leaves the rolling minute at 365 s,
   // recovery then needs thirty quiet seconds, and the ramp a full step window.
   quiet(h, 310000, 400000, { swapOutBytes: 512 * MiB });
@@ -407,12 +431,14 @@ test('ramp never raises on stale host or process telemetry or without coordinati
   assert.equal(d.run(610000, {}, { running: 6 }).cap, 7);
 });
 
-test('ramp floor ignores alarms like static', () => {
+test('ramp floor honors alarms until memory recovers', () => {
   const h = harness(policy()); h.warm(); quiet(h, 65000, 300000);
   assert.equal(h.run(305000, { pressure: 'critical' }, { running: 6 }).reason, 'device-cap');
   assert.equal(h.state.alarm, 'pressure'); assert.equal(h.state.rampCap, null);
-  assert.equal(h.run(310000, { pressure: 'critical' }, { running: 5 }).allowed, true);
-  assert.equal(h.state.alarm, 'pressure');
+  assert.equal(h.run(310000, { pressure: 'critical' }, { running: 5 }).reason, 'pressure');
+  for (let at = 315000; at < 345000; at += 5000) assert.equal(h.run(at, {}, { running: 5 }).reason, 'pressure');
+  assert.equal(h.run(345000, {}, { running: 5 }).allowed, true);
+  assert.equal(h.state.alarm, null);
 });
 
 test('ramp decisions report the ceiling and the next step time; null when no step is pending or outside ramp', () => {
@@ -433,7 +459,9 @@ test('ramp decisions report the ceiling and the next step time; null when no ste
   assert.equal(blocked({ pressure: 'warning' }).rampNextStepAt, null);
   // Headroom short of the one-session threshold latches an alarm, hiding the next step.
   const tight = harness(policy()); tight.warm();
-  quiet(tight, 65000, 400000, { reclaimableEstimateBytes: 13 * GiB - 1 });
+  for (let at = 65000; at <= 400000; at += 5000) {
+    tight.run(at, { reclaimableEstimateBytes: 13 * GiB - 1 }, { running: 6 });
+  }
   assert.equal(tight.state.alarm, 'headroom');
   assert.equal(tight.run(400000, { reclaimableEstimateBytes: 13 * GiB - 1 }, { running: 6 }).rampNextStepAt, null);
   for (const p of [stat(), pressure()]) {
@@ -466,11 +494,11 @@ test('default ramp on a quiet 16 GiB host steps past the static cap one slot a m
   assert.deepEqual(nextSteps, [...Array.from({ length: 8 }, (_, n) => (n + 1) * 60000), null]); // null at the ceiling
   // At the ceiling the full budget applies: 2 GiB reserve + 512 MiB burst + 1 GiB estimate.
   assert.equal(run(600000, {}, { running: 22 }).requiredBytes, 3.5 * GiB);
-  // A warning sample drops straight back to the static cap; the floor below it never consults memory.
+  // A warning sample drops straight back to the static cap and closes starts within it.
   const warned = run(605000, { pressure: 'warning' });
   assert.deepEqual([warned.reason, warned.cap, warned.rampNextStepAt], ['device-cap', 14, null]);
   assert.deepEqual([h.state.alarm, h.state.rampCap, h.state.normalSince], ['pressure', null, null]);
-  assert.equal(run(605000, { pressure: 'warning' }, { running: 13 }).allowed, true);
+  assert.equal(run(605000, { pressure: 'warning' }, { running: 13 }).reason, 'pressure');
   // Normal again from 610 s: the alarm clears after thirty quiet seconds, the slot returns a
   // full minute after the window reopened, and starts above the floor are three seconds apart.
   for (let at = 610000; at < 670000; at += 5000) assert.equal(run(at).cap, 14, `cap at ${at}`);
@@ -509,17 +537,17 @@ test('an explicit project cap stands in for the static cap in static and ramp mo
   assert.deepEqual([pressured.reason, pressured.cap, pressured.deviceCap], ['device-cap', 8, 8]);
 });
 
-test('ramp: starts below a raised project cap skip memory checks and spacing; the shared ramp keeps the hardware cap', () => {
+test('ramp: a raised project cap honors memory alarms and skips spacing; the shared ramp keeps the hardware cap', () => {
   const h = harness(policy()); h.warm();
   h.state.lastStartAt = 60000;
   const raised = h.run(65000, { pressure: 'critical' }, { running: 9, projectCap: 10 });
-  assert.equal(raised.allowed, true);
+  assert.equal(raised.reason, 'pressure');
   assert.deepEqual([raised.cap, raised.deviceCap, raised.rampCap, raised.rampCeiling, raised.rampNextStepAt], [10, 6, 10, 10, null]);
   assert.deepEqual([h.state.alarm, h.state.rampCap], ['pressure', null]);
   assert.equal(h.run(65000, { pressure: 'critical' }, { running: 6 }).reason, 'device-cap');
   assert.equal(h.run(65000, { pressure: 'critical' }, { running: 10, projectCap: 10 }).reason, 'device-cap');
   // Raised requests never feed the shared ramp: it still steps 6→7 from the hardware cap.
-  const q = harness(policy()); q.warm();
+  const q = harness(policy()); q.warm(); q.state.lastStartAt = 65000;
   for (let at = 65000; at <= 300000; at += 5000) assert.equal(q.run(at, {}, { running: 9, projectCap: 10 }).allowed, true);
   assert.equal(q.state.rampCap, 7);
   const shared = q.run(300000, {}, { running: 7 });

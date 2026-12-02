@@ -85,7 +85,7 @@ async function fixture(t) {
   t.after(() => fs.rm(projectRoot, { recursive: true, force: true }));
   await fs.mkdir(path.join(projectRoot, '.tipatask'));
   await fs.writeFile(path.join(projectRoot, '.tipatask/config.json'), JSON.stringify({ PI_MODELS: [IMAGE] }));
-  const task = { id: 'IMG1', title: 'Image', description: 'Draw a teal circle', status: 'pending', assignee: 1 };
+  const task = { id: 'IMG1', piModel: IMAGE.model, effort: 'low', title: 'Image', description: 'Draw a teal circle', status: 'pending', assignee: 1 };
   const comments = [];
   const statuses = [{ name: 'working', is_in_progress: true }, { name: 'done', is_workflow_complete: true }, { name: 'on_fire' }];
   const backend = {

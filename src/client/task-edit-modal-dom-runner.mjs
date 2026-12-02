@@ -321,10 +321,31 @@ try {
   assert.equal(agentPicker().classList.contains('agent-picker--disabled'), true);
   assert.equal(modal().querySelector('.modal-agent-model-select'), null, 'the menu holds the model');
   const statusSelect = modal().querySelector('.modal-status-select');
+  // (TPT9511) Every General-tab field carries the one shared control class — the chip fields its
+  // --chips modifier — locked or not, and the Agent trigger keeps it through the re-render a
+  // status change runs.
+  const fieldControls = () => ({
+    sprint: modal().querySelector('.sprint-combo[data-id="modal-sprint-combo"] .sprint-combo-input'),
+    member: modal().querySelector('.member-combo[data-id="modal-member-combo"] .member-combo-input'),
+    agent: agentPicker()?.querySelector('.agent-picker-trigger'),
+    permission: permissionTrigger(),
+    cowboy: modal().querySelector('#modal-cowboy-mode'),
+    tags: modal().querySelector('.modal-tags'),
+    deps: modal().querySelector('.modal-deps'),
+  });
+  const assertFieldControls = label => {
+    for (const [name, el] of Object.entries(fieldControls())) {
+      assert.ok(el, `${label}: ${name} is rendered`);
+      assert.equal(el.classList.contains('modal-field-control'), true, `${label}: ${name} carries .modal-field-control`);
+      assert.equal(el.classList.contains('modal-field-control--chips'), name === 'tags' || name === 'deps', `${label}: ${name} chip modifier`);
+    }
+  };
+  assertFieldControls('locked');
   statusSelect.value = 'pending';
   statusSelect.dispatchEvent(new Event('change', { bubbles: true }));
   assert.equal(modal().querySelector('.modal-title-input').readOnly, false);
   assert.equal(agentPicker().classList.contains('agent-picker--disabled'), false);
+  assertFieldControls('unlocked');
   board.closeTaskEditModal(true);
 
   // Preview and dependency paths retain their distinct controls after extraction.
@@ -699,7 +720,15 @@ try {
   const kimi = 'openrouter/moonshotai/kimi-k3';
   state.objectiveProviders = [{ id: 'pi', configuredModels: ['image/model', kimi], toolLessModels: ['image/model'] }];
   // (TPT9457) Pi's rows are Model rows of its flyout in the Agent menu.
-  const piChoice = () => modal().querySelector(`.agent-picker-option[data-value="pi"] .agent-picker-model[data-model="${kimi}"]`);
+  function pickPi() {
+    modal().querySelector('#modal-agent-trigger').click();
+    const row = document.querySelector('.agent-picker-dropdown[data-portaled] [data-value="pi"]');
+    const expand = el => el.querySelector(':scope > .agent-picker-flyout-caret')
+      .dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    expand(row);
+    expand(row.querySelector(`[data-model="${kimi}"]`));
+    row.querySelector('[data-effort="high"]').click();
+  }
   const updateBeforePi = api.tasks.update;
   let releasePiSave;
   api.tasks.update = async (id, patch) => {
@@ -709,10 +738,10 @@ try {
   };
   await openBoardModal('TPT1');
   await tick();
-  piChoice().click();
+  pickPi();
   startBtn().click();
   await tick();
-  assert.deepEqual(writes.at(-1), { id: 'TPT1', patch: { agent_assignee: 'pi', pi_model: kimi } });
+  assert.deepEqual(writes.at(-1), { id: 'TPT1', patch: { agent_assignee: 'pi', pi_model: kimi, effort: 'high' } });
   assert.equal(launches.length, 0, 'Start waits for the selection save');
   releasePiSave();
   await tick();
@@ -726,7 +755,7 @@ try {
   api.tasks.update = async () => { throw new Error('Pi selection rejected'); };
   await openBoardModal('TPT1');
   await tick();
-  piChoice().click();
+  pickPi();
   startBtn().click();
   await tick();
   assert.equal(launches.length, 1, 'failed selection save starts no terminal');
@@ -737,7 +766,7 @@ try {
   api.tasks.update = updateBeforePi;
 
   const savedTask = tasks.get('TPT1');
-  tasks.set('TPT1', { ...savedTask, agentAssignee: 'pi', piModel: kimi });
+  tasks.set('TPT1', { ...savedTask, effort: 'high', agentAssignee: 'pi', piModel: kimi });
   const writesBeforeClean = writes.length;
   await openBoardModal('TPT1');
   await tick();
@@ -747,16 +776,16 @@ try {
   assert.deepEqual(launches.at(-1)[4], { agent: 'pi', model: kimi });
   assert.equal(selections.length, 0);
 
-  tasks.set('TPT1', { ...savedTask, agentAssignee: 'pi', piModel: 'previous/model' });
+  tasks.set('TPT1', { ...savedTask, effort: 'high', agentAssignee: 'pi', piModel: 'previous/model' });
   await openBoardModal('TPT1');
   await tick();
-  piChoice().click();
+  pickPi();
   startBtn().click();
   await tick();
   assert.deepEqual(writes.at(-1), { id: 'TPT1', patch: { pi_model: kimi } });
   assert.deepEqual(launches.at(-1)[4], { agent: 'pi', model: kimi }, 'changing only the Pi model also uses the saved choice');
 
-  tasks.set('TPT1', { ...savedTask, status: 'completed', agentAssignee: 'pi', piModel: kimi });
+  tasks.set('TPT1', { ...savedTask, status: 'completed', effort: 'high', agentAssignee: 'pi', piModel: kimi });
   await openBoardModal('TPT1');
   await tick();
   startBtn().click();
@@ -854,6 +883,130 @@ try {
   assert.equal(openErrorBanner(), null, 'a recovered open clears the banner');
   board.closeTaskEditModal(true);
   console.log('TPT665_OPEN_ERROR_LABEL_PASS');
+
+  // (TPT9512) A read-only Task Edit (edit-locked, opened read-only from a chat's discuss card, or
+  // under task-chat discussion) keeps its dependency chips without a remove button, also after the
+  // task list lands and the field rebuilds them (task-board.js refreshChips()). A click or Backspace
+  // changes nothing and Save stays off. An editable task and the New Task form still remove one.
+  const listAllBeforeDeps = api.tasks.listAll;
+  const pendingLists = [];
+  api.tasks.listAll = () => new Promise(resolve => { pendingLists.push(() => resolve([...tasks.values()])); });
+  const landTaskList = async () => {
+    while (pendingLists.length) pendingLists.shift()();
+    await tick();
+  };
+  const updateBeforeDeps = api.tasks.update;
+  const depWrites = [];
+  api.tasks.update = async (id, patch) => { depWrites.push({ id, patch }); return {}; };
+  const twoDeps = { dependencies: ['DEP1', 'DEP2'] };
+  for (const [key, overrides] of [
+    ['DEP1', {}], ['DEP2', {}],
+    ['LOCKDEPS', { ...twoDeps, assignee: 2, canEdit: false }],
+    ['VIEWDEPS', twoDeps], ['TALKDEPS', twoDeps], ['EDITDEPS', twoDeps],
+  ]) tasks.set(key, task(key, overrides));
+  const depChips = (host = modal()) => [...host.querySelectorAll('.modal-deps .modal-dep-chip')];
+  const depKeys = (host = modal()) => depChips(host).map(chip => chip.dataset.dep);
+  const removeStates = (host = modal()) => [...host.querySelectorAll('.modal-deps .chip-remove')]
+    .map(btn => `${btn.hidden ? 'hidden' : 'shown'} ${btn.disabled ? 'disabled' : 'enabled'}`);
+  const discussingBefore = state.discussingTaskKeys;
+  state.discussingTaskKeys = new Set(['TALKDEPS']);
+  const readOnlyOpens = [
+    ['edit-locked', 'LOCKDEPS', () => board.openTaskEditModal('LOCKDEPS')],
+    ['callbacks.readOnly', 'VIEWDEPS', () => board.openTaskEditModal('VIEWDEPS', { readOnly: true })],
+    // A task under discussion opens only on its chat (or terminal) pane; its Edit pane is read-only.
+    ['discussion-locked', 'TALKDEPS', async () => {
+      await board.openTaskWorkspace('TALKDEPS', { pane: 'chat' });
+      await board.openTaskWorkspace('TALKDEPS', { pane: 'edit' });
+    }],
+  ];
+  for (const [label, key, open] of readOnlyOpens) {
+    await open();
+    assert.equal(modal().hidden, false, `${label}: the modal opens`);
+    assert.equal(modal().dataset.taskId, key, `${label}: on its task`);
+    assert.ok(modal().querySelector('.modal-readonly-banner'), `${label}: the modal is read-only`);
+    assert.deepEqual(depKeys(), ['DEP1', 'DEP2'], `${label}: both chips render`);
+    assert.equal(depChips()[0].title, '', `${label}: the task list has not landed yet`);
+    assert.deepEqual(removeStates(), ['hidden disabled', 'hidden disabled'], `${label}: first paint`);
+    await landTaskList();
+    assert.equal(depChips()[0].title, 'Title DEP1', `${label}: the landed list rebuilt the chips`);
+    assert.deepEqual(removeStates(), ['hidden disabled', 'hidden disabled'], `${label}: after the rebuild`);
+    // A plain Event reaches the field's click handler even on a disabled button (happy-dom drops
+    // only a MouseEvent click there), so this drives the handler's own read-only check.
+    for (const btn of modal().querySelectorAll('.modal-deps .chip-remove')) btn.dispatchEvent(new window.Event('click', { bubbles: true }));
+    const depInput = modal().querySelector('.modal-dep-input');
+    assert.equal(depInput.disabled, true, `${label}: the dependency input is disabled`);
+    depInput.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }));
+    assert.deepEqual(depKeys(), ['DEP1', 'DEP2'], `${label}: a click or Backspace removes nothing`);
+    // Nor does a typeahead pick (dispatched events reach the disabled input all the same).
+    depInput.value = 'TPT1';
+    depInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await tick();
+    assert.ok(document.querySelector('.dep-typeahead-option'), `${label}: probe setup — an option to pick`);
+    depInput.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    assert.deepEqual(depKeys(), ['DEP1', 'DEP2'], `${label}: a pick adds nothing`);
+    depInput.value = '';
+    depInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await tick();
+    assert.equal(modal().querySelector('.btn-modal-save').disabled, true, `${label}: Save stays disabled`);
+    assert.equal(modal().querySelector('.btn-modal-reset').disabled, true, `${label}: Reset stays disabled`);
+    // The draft still holds both dependencies: it closes without the discard confirm.
+    const closing = board.requestCloseTaskEditModal();
+    await tick();
+    assert.equal(document.querySelectorAll('.modal-overlay--over-modal').length, 0, `${label}: the draft is unchanged`);
+    assert.equal(await closing, true);
+    // Save and Reset stay off whatever the draft holds — e.g. after a save that gave the task away,
+    // the open modal keeps its editable render. Here an input event the read-only title never sends.
+    await open();
+    const lockedTitle = modal().querySelector('.modal-title-input');
+    lockedTitle.value = 'Changed anyway';
+    lockedTitle.dispatchEvent(new Event('input', { bubbles: true }));
+    assert.equal(modal().querySelector('.btn-modal-save').disabled, true, `${label}: Save stays disabled on a changed draft`);
+    assert.equal(modal().querySelector('.btn-modal-reset').disabled, true, `${label}: Reset stays disabled on a changed draft`);
+    board.closeTaskEditModal(true);
+    await landTaskList();
+  }
+  state.discussingTaskKeys = discussingBefore;
+  assert.deepEqual(depWrites, [], 'no read-only case writes anything');
+
+  // An editable task: × removes a dependency, Save turns on and sends the list.
+  await board.openTaskEditModal('EDITDEPS');
+  await landTaskList();
+  assert.equal(depChips()[0].title, 'Title DEP1');
+  assert.deepEqual(removeStates(), ['shown enabled', 'shown enabled']);
+  depChips()[0].querySelector('.chip-remove').click();
+  assert.deepEqual(depKeys(), ['DEP2']);
+  assert.equal(modal().querySelector('.btn-modal-save').disabled, false, 'Save turns on');
+  modal().querySelector('.btn-modal-save').click();
+  await tick();
+  assert.deepEqual(depWrites, [{ id: 'EDITDEPS', patch: { dependencies: ['DEP2'] } }]);
+  board.closeTaskEditModal(true);
+
+  // The New Task form shares the field with no read-only predicate: its chips stay removable.
+  state.manualTaskState = null;
+  sessionStorage.removeItem('todo-draft-task');
+  board.ensureManualTaskState().dependencies = ['DEP1', 'DEP2'];
+  const newTaskHost = document.createElement('div');
+  newTaskHost.innerHTML = board.renderNewTaskForm([], []);
+  document.body.appendChild(newTaskHost);
+  board.attachNewTaskFormHandlers(newTaskHost.querySelector('#new-task-form'), {});
+  assert.deepEqual(depKeys(newTaskHost), ['DEP1', 'DEP2']);
+  assert.deepEqual(removeStates(newTaskHost), ['shown enabled', 'shown enabled'], 'New Task first paint');
+  await landTaskList();
+  assert.equal(depChips(newTaskHost)[0].title, 'Title DEP1', 'the landed list rebuilt the New Task chips');
+  assert.deepEqual(removeStates(newTaskHost), ['shown enabled', 'shown enabled'], 'New Task after the rebuild');
+  depChips(newTaskHost)[1].querySelector('.chip-remove').click();
+  assert.deepEqual(state.manualTaskState.dependencies, ['DEP1']);
+  assert.deepEqual(depKeys(newTaskHost), ['DEP1']);
+  newTaskHost.querySelector('.modal-dep-input').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }));
+  assert.deepEqual(state.manualTaskState.dependencies, []);
+  assert.deepEqual(depKeys(newTaskHost), []);
+  board.attachNewTaskFormHandlers(null); // destroys the field's listeners
+  newTaskHost.remove();
+  state.manualTaskState = null;
+  sessionStorage.removeItem('todo-draft-task');
+  api.tasks.listAll = listAllBeforeDeps;
+  api.tasks.update = updateBeforeDeps;
+  console.log('TPT9512_READONLY_DEPS_PASS');
 } catch (err) {
   console.error(err);
   exitCode = 1;

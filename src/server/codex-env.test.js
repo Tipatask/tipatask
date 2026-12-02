@@ -264,7 +264,7 @@ test('terminal agent and objective provider both delegate Codex environment setu
   assert.match(objectiveSource, /buildCodexEnv\(\{ projectRoot: session\.projectPath \|\| config\.PROJECT_ROOT, taskId[:, }]/);
 });
 
-test('Codex terminal spawn pins high effort ahead of inherited config', async () => {
+test('Codex terminal inherits configured effort when discovery is unavailable', async () => {
   const dir = makeTempDir();
   const previousCodexHome = process.env.CODEX_HOME;
   try {
@@ -288,7 +288,7 @@ test('Codex terminal spawn pins high effort ahead of inherited config', async ()
     }, 'Work on task TPT99.', '', { projectPath: projectRoot });
 
     assert.ok(!spec.args.includes('-c'));
-    assert.equal(toml.parse(fs.readFileSync(path.join(spec.env.CODEX_HOME, 'config.toml'), 'utf8')).model_reasoning_effort, 'high');
+    assert.equal(toml.parse(fs.readFileSync(path.join(spec.env.CODEX_HOME, 'config.toml'), 'utf8')).model_reasoning_effort, 'xhigh');
     assert.match(
       fs.readFileSync(path.join(projectRoot, '.codex', 'tipatask-terminal.toml'), 'utf8'),
       /model_reasoning_effort = "xhigh"/,
@@ -343,7 +343,7 @@ test('normal and SIMPLE_MODE terminal launches share config effort without shari
     }
     const content = fs.readFileSync(path.join(normal.env.CODEX_HOME, 'config.toml'), 'utf8');
     const parsed = toml.parse(content);
-    assert.equal(parsed.model_reasoning_effort, 'high');
+    assert.equal(parsed.model_reasoning_effort, undefined);
     assert.deepEqual(parsed.notify, ['custom-notify', 'argument']);
     assert.equal(parsed.approval_policy, 'on-request');
     assert.equal(parsed.sandbox_mode, 'workspace-write');

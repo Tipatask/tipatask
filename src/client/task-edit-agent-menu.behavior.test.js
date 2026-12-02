@@ -31,7 +31,7 @@ test('Task Edit Agent field: one pass through agent, model and effort sets all t
 
 // (TPT9498) The checks are pre-loaded: the task's own values beside its agent, the remembered picks
 // everywhere else.
-test('Task Edit Agent field: a saved model and effort are checked, another agent opens on the model last picked for it and a model on its last effort, and a model row saves that effort', () => {
+test('Task Edit Agent field: a saved model and effort are checked, another agent opens on the model last picked for it and its models on the agent\'s last effort, and a model row saves that effort', () => {
   assert.match(runDomRunner().stdout, /TPT9498_TASK_EDIT_REMEMBERED_PASS/);
 });
 

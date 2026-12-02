@@ -13,13 +13,16 @@ import { objectiveTag, clearDebounce, dismissTaskNotifications } from './notific
 import { forgetTaskAttention } from './attention-notifications.js';
 import { createVoiceRecorder, voiceShortcutLabel, MIC_SVG } from './audio-recorder.js';
 import { t } from './i18n.js';
+import { piEffortFieldHtml } from './task-edit-modal.js';
+import { lastAgentPick, rememberAgentPick } from './agent-pick-memory.js';
+import { api } from './api-client.js';
 import { queueReasonText } from './queue-reason.js';
 import { forgetQueuedStart } from './queued-start-rollback.js';
 import { errorFrameText, pasteErrorText, isRefusedStart } from './terminal-frame-text.js';
 import { isInProgressName, isClosedName, isCompleteName, inProgressName, loadStatuses } from './status-registry.js';
 import { replayProgressLog, progressStatusLine } from './objective-progress-log.js';
 import { getAgentDisplayLabel } from './agent-select.js';
-import { piTaskModelIds, piOnlyToolLess } from './pi-task-models.js';
+import { piTaskModelIds, piOnlyToolLess, piTaskPickError } from './pi-task-models.js';
 import { renderTerminalPermissions } from './terminal-permissions.js';
 import { createSessionModeControl } from './session-mode-control.js';
 import { liveModeState } from './permission-mode.js';
@@ -148,7 +151,7 @@ function _piConfiguredModels() {
 
 // The configured rows a task can start on: _piConfiguredModels() minus the rows whose
 // PI_MODELS entry sets `tools: false` (objective planning only — a task terminal refuses them).
-// Row order is kept, so the first id is what a start with no named model runs.
+// The launch dialog keeps the configured row order.
 function _piTaskModels() {
   return piTaskModelIds(state.objectiveProviders);
 }
@@ -2046,7 +2049,7 @@ export function mountTaskTerminal(host, taskId, title, desc, taskStatus, opts = 
 // project's last-used AGENT was actually pi (state.taskAgent === 'pi'), else row 0 is just
 // the configured default with no bearing on what last ran.
 // Rows that set `tools: false` are left out (_piTaskModels()), so the first button — and the
-// current marker — is the first tool-capable row, the one a start with no named model runs.
+// current marker — is the first task-capable row in display order.
 function _buildAgentSelectorButtons() {
   const ids = [...state.availableAgents].filter((id) => id !== 'pi' || _isPiProviderUsable());
   const currentIndex = ids.indexOf(state.taskAgent);
@@ -2075,7 +2078,7 @@ function _buildAgentSelectorButtons() {
       const label = piModel
         ? escapeAttr(_shortModelName(piModel))
         : escapeAttr(getAgentDisplayLabel('pi', state.agentLabels, state.agentStatuses));
-      const titleAttr = piModel ? ` title="${escapeAttr(piModel)}"` : '';
+      const titleAttr = piModel ? ` data-model="${escapeAttr(piModel)}" title="${escapeAttr(piModel)}"` : '';
       const cls = piIsCurrent ? ' agent-selector-btn--current' : '';
       const ariaAttr = piIsCurrent ? ' aria-current="true"' : '';
       return `<button class="agent-selector-btn${cls}" data-agent="pi"${titleAttr}${ariaAttr}>${_agentSelectorIcon('pi')}<span class="agent-btn-label">${label}</span></button>`;
@@ -2097,6 +2100,7 @@ export function openAgentSelectorModal(taskId, title, desc, taskStatus, baseOpts
   overlay.innerHTML = `
     <div class="agent-selector-card">
       <div class="agent-selector-title">${escapeAttr(t('agentSelector.title'))}</div>
+      ${state.availableAgents.includes('pi') ? piEffortFieldHtml(lastAgentPick('pi').effort) : ''}
       <div class="agent-selector-buttons">${_buildAgentSelectorButtons()}</div>
       <div class="agent-selector-remember">
         <label><input type="checkbox" class="agent-selector-remember-cb"> ${escapeAttr(t('agentSelector.remember'))}</label>
@@ -2109,12 +2113,25 @@ export function openAgentSelectorModal(taskId, title, desc, taskStatus, baseOpts
     overlay.remove();
   }
 
+  let saving = false;
   function wireButtons() {
     overlay.querySelectorAll('.agent-selector-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', async () => {
+        if (saving) return;
         const agentId = btn.dataset.agent;
         const model = btn.dataset.model || null;
         const remember = overlay.querySelector('.agent-selector-remember-cb').checked;
+        if (agentId === 'pi') {
+          const effort = overlay.querySelector('.pi-effort-select').value;
+          const missing = piTaskPickError({ agentAssignee: agentId, piModel: model, effort }, t);
+          if (missing) { showToast(missing, 'error'); return; }
+          saving = true;
+          try { await api.tasks.update(taskId, { pi_model: model, effort }); }
+          catch (err) { showToast(t('modal.errSave', { msg: err.message }), 'error'); return; }
+          finally { saving = false; }
+          if (!overlay.isConnected) return;
+          rememberAgentPick('pi', { model, effort });
+        }
         if (remember) { state.sessionAgent = agentId; state.sessionAgentModel = model; }
         overlay.remove();
         openTerminal(taskId, title, desc, taskStatus, { ...baseOpts, agent: agentId, ...(model ? { model } : {}) });

@@ -124,6 +124,8 @@ try {
   reset(7);
   document.body.innerHTML = board.renderNewTaskForm([], []);
   const form = document.querySelector('#new-task-form');
+  // (TPT9511) The Task Edit modal's shared field control is its own: New Task keeps its look.
+  assert.equal(form.querySelectorAll('.modal-field-control').length, 0, 'New Task renders no .modal-field-control');
   board.attachNewTaskFormHandlers(form, {});
   await tick();
   await tick();
@@ -194,7 +196,7 @@ try {
     if (state.activeTab === 'board') return;
     const scope = {
       app: document.body, state, tasks: [], tierKeys: [], _parentTaskKey: null,
-      ...sprint, normalizeAgentAssignee, getSprintsEnabled: group.getSprintsEnabled,
+      piTaskPickError: board.piTaskPickError, ...sprint, normalizeAgentAssignee, getSprintsEnabled: group.getSprintsEnabled,
       currentActiveSprintPriority: () => 1, sprintRecordMax: () => 0, startName: () => 'pending',
       nextTaskKeyGuess: () => 'TST999', fetchNextTaskKey: async () => null,
       loadAndRender: renderManual, saveTaskChange, _currentUser: { id: 7 },
@@ -231,6 +233,11 @@ try {
       option.click();
       assert.equal(state.manualTaskState.agentAssignee, choice.value);
     }
+    if (choice.piModel) {
+      const effort = document.querySelector('.modal-effort-select');
+      effort.value = 'high';
+      effort.dispatchEvent(new window.Event('change', { bubbles: true }));
+    }
     for (const key of ['claudeModel', 'codexModel']) {
       if (choice[key]) board.ensureManualTaskState()[key] = choice[key];
     }
@@ -244,6 +251,7 @@ try {
     for (let attempt = 0; state.activeTab !== 'board' && !errors.length && attempt < 50; attempt++) await tick();
     assert.deepEqual(errors, [], choice.name);
     assert.equal(state.activeTab, 'board', choice.name);
+    if (choice.piModel) assert.equal(savedRows[0].effort, 'high');
     assert.equal(savedRows[0].agentAssignee, choice.expected, choice.name);
     for (const key of ['claudeModel', 'codexModel', 'piModel']) {
       assert.equal(savedRows[0][key], choice[key] || null, `${choice.name} keeps ${key}`);

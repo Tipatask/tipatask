@@ -166,7 +166,10 @@ async function main() {
       return finish(3);
     }
     const spec = await agent.getSpawnSpec(config, `Probe: call ${TOOL} for ${taskKey}.`, taskKey, {
-      projectPath: scratch, model: opts.model || undefined,
+      projectPath: scratch, task: {
+        piModel: opts.model || require('../src/server/pi-custom-endpoint').piTaskDefaultEntry(sourceCfg)?.model,
+        effort: 'low',
+      },
     });
     const eAt = spec.args.indexOf('-e');
     if (!spec.env.TIPATASK_PI_MCP_CONFIG || eAt === -1) {

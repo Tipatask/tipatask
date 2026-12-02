@@ -210,12 +210,12 @@ test('ClaudeAgent.getSpawnSpec: --model reflects live config.json over the start
   }
 });
 
-test('ClaudeAgent.getSpawnSpec: blank config.json model falls back to opusplan, never fable', async () => {
+test('ClaudeAgent.getSpawnSpec: blank config.json model delegates to the installed CLI', async () => {
   const dir = makeProjectDir({});
   try {
     const agent = new ClaudeAgent();
     const spec = await agent.getSpawnSpec(FAKE_CONFIG, 'do thing', 'C4', { projectPath: dir });
-    assert.strictEqual(modelArg(spec.args), 'opusplan');
+    assert.strictEqual(modelArg(spec.args), null);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

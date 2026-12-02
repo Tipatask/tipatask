@@ -398,9 +398,9 @@ test('bulk agent start: Tab on a row closes the list and moves on from the picke
 // ── (TPT9497) The 2-in-1 agent menu (renderAgentPicker() `menu`: the bulk bar's and the Task Edit
 // modal's Agent field), two levels deep: agent › model › effort ──
 // The menu shape agentFlyoutMenu() builds: three Claude Code models and two Codex models, every
-// one of which opens the five effort levels, and two Pi rows that open nothing.
-const LEVELS = [['', 'Agent default'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['max', 'Max']];
-function mountMenu({ agent = 'claude', model = 'claude-opus-5-5', effort = 'max', saved } = {}) {
+// one of which opens four effort levels, and two Pi rows that open nothing.
+const LEVELS = [['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['max', 'Max']];
+function mountMenu({ agent = 'claude', model = 'claude-opus-5-5', effort = 'max', saved, modelEfforts = {} } = {}) {
   const picks = [];
   const menu = {
     models: {
@@ -415,8 +415,18 @@ function mountMenu({ agent = 'claude', model = 'claude-opus-5-5', effort = 'max'
     levels: LEVELS.map(([value, label]) => ({ value, label })),
     effort,
     effortTagTitle: (level) => `Effort: ${level}`,
-    ...(saved ? { saved } : {}),
   };
+  menu.saved = Object.fromEntries(Object.entries(menu.models).map(([id, rows]) => [
+    id,
+    api.picks.agentPickChecks({
+      rows: rows.map(row => row.value),
+      effortAgent: menu.effortAgents.includes(id),
+      remembered: saved?.[id] ?? (id === agent ? { model, effort } : undefined),
+    }),
+  ]));
+  for (const [id, efforts] of Object.entries(modelEfforts)) {
+    for (const [modelId, level] of Object.entries(efforts)) menu.saved[id].modelPicks[modelId].effort = level;
+  }
   document.body.innerHTML = `<main><button id="before">Before</button>${
     api.board.renderAgentPicker('menuAgent', agent, false, ['human', 'claude', 'codex', 'pi'], null, { menu })
   }<button id="after">After</button></main>`;
@@ -434,7 +444,7 @@ const modelsOf = (agent) => [...agentRow(agent).children]
 const levelsOf = (agent) => [...agentRow(agent).children].find((el) => el.classList.contains('agent-picker-submenu--effort')) || null;
 const modelRow = (agent, id) => modelsOf(agent).querySelector(`.agent-picker-model[data-model="${id}"]`);
 // Where the focus is: 'trigger', an agent row ('claude'), one of its models ('claude>claude-opus-5-5')
-// or one of a model's effort levels ('claude>>max'; Agent default is 'claude>>').
+// or one of a model's effort levels ('claude>>max').
 function where() {
   const el = document.activeElement;
   if (el?.classList?.contains('agent-picker-trigger')) return 'trigger';
@@ -471,7 +481,7 @@ test('agent menu: the effort levels are a second flyout beside the model list, o
   }
   // The current agent's flyouts check its model and, under every model, its effort.
   assert.deepEqual([...modelsOf('claude').querySelectorAll('.agent-picker-model')].map((el) => el.getAttribute('aria-checked')), ['false', 'true', 'false']);
-  assert.deepEqual([...levelsOf('claude').querySelectorAll('.agent-picker-effort')].map((el) => el.getAttribute('aria-checked')), ['false', 'false', 'false', 'false', 'true']);
+  assert.deepEqual([...levelsOf('claude').querySelectorAll('.agent-picker-effort')].map((el) => el.getAttribute('aria-checked')), ['false', 'false', 'false', 'true']);
   assert.equal(agentRow('codex').querySelector('[aria-checked="true"]'), null, 'nothing is checked beside another agent without `saved`');
   // Pi: models only, and its rows open nothing.
   assert.equal(levelsOf('pi'), null);
@@ -508,13 +518,13 @@ test('agent menu: ArrowRight opens an agent\'s models and a model\'s effort leve
     assert.equal(where(), 'claude>>max', 'focus lands on the checked level');
     assert.equal(modelsOf('claude').hidden, false, 'the models stay open behind the levels');
 
-    // The levels are a list of their own: the arrows wrap among the five, Home and End jump.
+    // The levels are a list of their own: the arrows wrap among the four, Home and End jump.
     key('ArrowDown');
-    assert.equal(where(), 'claude>>', 'ArrowDown on Max wraps to Agent default');
+    assert.equal(where(), 'claude>>low', 'ArrowDown on Max wraps to Low');
     key('ArrowUp');
-    assert.equal(where(), 'claude>>max', 'ArrowUp on Agent default wraps to Max');
+    assert.equal(where(), 'claude>>max', 'ArrowUp on Low wraps to Max');
     key('Home');
-    assert.equal(where(), 'claude>>');
+    assert.equal(where(), 'claude>>low');
     key('End');
     assert.equal(where(), 'claude>>max');
     key('ArrowUp');
@@ -588,15 +598,15 @@ test('agent menu: Enter on a model picks agent and model; Enter or Space on a le
   assert.equal(where(), 'trigger');
   assert.deepEqual(picks.pop(), { value: 'claude', piModel: null, model: 'claude-opus-5-5', effort: 'max' }, 'one pick, three values');
 
-  // Space picks too. Agent default is a null effort, Project default an empty model.
+  // Space picks Low under Project default (empty model).
   key('ArrowDown');
   key('ArrowRight');
   key('Home');
   key('ArrowRight');
   key('Home');
-  assert.equal(where(), 'claude>>');
+  assert.equal(where(), 'claude>>low');
   assert.equal(key(' ').defaultPrevented, true);
-  assert.deepEqual(picks.pop(), { value: 'claude', piModel: null, model: '', effort: null });
+  assert.deepEqual(picks.pop(), { value: 'claude', piModel: null, model: '', effort: 'low' });
 
   // Another agent: Codex › GPT B › High. Nothing is checked beside it, so each list opens on its
   // first row.
@@ -607,7 +617,7 @@ test('agent menu: Enter on a model picks agent and model; Enter or Space on a le
   assert.equal(where(), 'codex>gpt-a');
   key('ArrowDown');
   key('ArrowRight');
-  assert.equal(where(), 'codex>>');
+  assert.equal(where(), 'codex>>low');
   key('ArrowUp');
   key('ArrowUp');
   assert.equal(where(), 'codex>>high');
@@ -616,9 +626,7 @@ test('agent menu: Enter on a model picks agent and model; Enter or Space on a le
   assert.deepEqual(picks, []);
 });
 
-// (TPT9498) `saved[agent].efforts` names a level per model; a model it leaves out takes
-// `saved[agent].effort`. One effort flyout serves all the model rows of an agent, so its check
-// moves to the level of the row that opens it.
+// One effort flyout serves all model rows of an agent. Its check follows the open row's pick.
 const modelRows = (agent) => [...modelsOf(agent).querySelectorAll('.agent-picker-model')];
 const levelRows = (agent) => [...levelsOf(agent).querySelectorAll('.agent-picker-effort')];
 const checkedLevels = (agent) => levelRows(agent).filter((el) => el.getAttribute('aria-checked') === 'true').map((el) => el.dataset.effort);
@@ -626,15 +634,17 @@ const markedLevels = (agent) => levelRows(agent).filter((el) => el.querySelector
 
 test('agent menu: each model row checks a level of its own, the effort flyout moves its check to the row that opens it, and a model row is picked with that level', () => {
   const { picks } = mountMenu({ saved: {
-    claude: { model: 'claude-opus-5-5', effort: 'max', efforts: { 'claude-sonnet-5-5': 'low', '': null } },
-    codex: { model: 'gpt-b', efforts: { 'gpt-b': 'high' } },
+    claude: { model: 'claude-opus-5-5', effort: 'max' },
+    codex: { model: 'gpt-b', effort: 'high' },
     pi: { model: 'pi/two' },
+  }, modelEfforts: {
+    claude: { 'claude-sonnet-5-5': 'low', '': 'medium' },
+    codex: { 'gpt-a': 'medium' },
   } });
   key('ArrowDown');
-  // Each model row names the level its flyout checks: '' is Agent default, no attribute none.
-  assert.deepEqual(modelRows('claude').map((el) => el.getAttribute('data-checked-effort')), ['', 'max', 'low']);
-  assert.deepEqual(modelRows('codex').map((el) => el.getAttribute('data-checked-effort')), [null, 'high'],
-    'no level for GPT A: nothing names one for it and there is no effort to keep');
+  // Each model row names the level its flyout checks.
+  assert.deepEqual(modelRows('claude').map((el) => el.getAttribute('data-checked-effort')), ['medium', 'max', 'low']);
+  assert.deepEqual(modelRows('codex').map((el) => el.getAttribute('data-checked-effort')), ['medium', 'high']);
   assert.equal(modelRows('pi').some((el) => el.hasAttribute('data-checked-effort')), false, 'Pi has no effort');
   // Closed, the shared flyout is rendered with the level of the checked model checked.
   assert.deepEqual(checkedLevels('claude'), ['max']);
@@ -652,13 +662,13 @@ test('agent menu: each model row checks a level of its own, the effort flyout mo
   assert.deepEqual(checkedLevels('claude'), ['low']);
   assert.deepEqual(markedLevels('claude'), ['low'], 'one check mark, on that level');
   assert.deepEqual(levelRows('claude').filter((el) => el.classList.contains('active')).map((el) => el.dataset.effort), ['low']);
-  // Project default: Agent default.
+  // Project default: Medium.
   key('ArrowLeft');
   key('Home');
   key('ArrowRight');
-  assert.equal(where(), 'claude>>');
-  assert.deepEqual(checkedLevels('claude'), ['']);
-  assert.deepEqual(markedLevels('claude'), ['']);
+  assert.equal(where(), 'claude>>medium');
+  assert.deepEqual(checkedLevels('claude'), ['medium']);
+  assert.deepEqual(markedLevels('claude'), ['medium']);
   // Back on Opus 5.5 the check is on Max again.
   key('ArrowLeft');
   key('ArrowDown');
@@ -676,9 +686,9 @@ test('agent menu: each model row checks a level of its own, the effort flyout mo
   key('ArrowRight');
   key('Home');
   key(' ');
-  assert.deepEqual(picks.pop(), { value: 'claude', piModel: null, model: '', effort: null }, 'Agent default is a null effort');
+  assert.deepEqual(picks.pop(), { value: 'claude', piModel: null, model: '', effort: 'medium' });
 
-  // Codex: GPT B opens on its High; GPT A checks no level, so its row picks the model alone.
+  // Codex: GPT B opens on High and GPT A on the agent's Medium.
   key('ArrowDown');
   key('ArrowDown');
   assert.equal(where(), 'codex');
@@ -689,12 +699,12 @@ test('agent menu: each model row checks a level of its own, the effort flyout mo
   key('ArrowLeft');
   key('ArrowUp');
   key('ArrowRight');
-  assert.equal(where(), 'codex>>', 'nothing checked: the first level');
-  assert.deepEqual(checkedLevels('codex'), []);
-  assert.deepEqual(markedLevels('codex'), [], 'and no check mark left behind from the other row');
+  assert.equal(where(), 'codex>>medium');
+  assert.deepEqual(checkedLevels('codex'), ['medium']);
+  assert.deepEqual(markedLevels('codex'), ['medium'], 'the check mark moved from the other row');
   key('ArrowLeft');
   key('Enter');
-  assert.deepEqual(picks.pop(), { value: 'codex', piModel: null, model: 'gpt-a' }, 'no level rides with a row that checks none');
+  assert.deepEqual(picks.pop(), { value: 'codex', piModel: null, model: 'gpt-a', effort: 'medium' });
   // A level picked under a row still names that row's model and the level itself.
   key('ArrowDown');
   key('ArrowRight');
@@ -718,12 +728,12 @@ test('agent menu: each model row checks a level of its own, the effort flyout mo
 
 test('agent menu: a model pick and a level pick are remembered for the project; an agent row pick and the level a model row merely brought are not', () => {
   const { lastAgentPick, AGENT_PICK_STORAGE_KEY } = api.picks;
-  assert.deepEqual(lastAgentPick('claude'), { model: undefined, efforts: {} }, 'nothing remembered yet');
+  assert.deepEqual(lastAgentPick('claude'), { model: undefined, effort: undefined }, 'nothing remembered yet');
   const { picks } = mountMenu();
-  // An agent row names neither a model nor an effort.
+  // The agent row carries its checked model and effort without updating picker memory.
   key('ArrowDown');
   key('Enter');
-  assert.deepEqual(picks.pop(), { value: 'claude', piModel: null });
+  assert.deepEqual(picks.pop(), { value: 'claude', piModel: null, model: 'claude-opus-5-5', effort: 'max' });
   assert.equal(localStorage.getItem(AGENT_PICK_STORAGE_KEY), null, 'an agent row pick writes nothing');
   // A model row: its model is remembered. The level it brought (Max, the current effort) was not
   // picked for it.
@@ -732,7 +742,7 @@ test('agent menu: a model pick and a level pick are remembered for the project; 
   key('ArrowDown');
   key('Enter');
   assert.deepEqual(picks.pop(), { value: 'claude', piModel: null, model: 'claude-sonnet-5-5', effort: 'max' });
-  assert.deepEqual(lastAgentPick('claude'), { model: 'claude-sonnet-5-5', efforts: {} });
+  assert.deepEqual(lastAgentPick('claude'), { model: 'claude-sonnet-5-5', effort: undefined });
   // A level: remembered with the model row it was opened from.
   key('ArrowDown');
   key('ArrowRight');
@@ -740,25 +750,25 @@ test('agent menu: a model pick and a level pick are remembered for the project; 
   key('ArrowUp');
   assert.equal(where(), 'claude>>high');
   key('Enter');
-  assert.deepEqual(lastAgentPick('claude'), { model: 'claude-opus-5-5', efforts: { 'claude-opus-5-5': 'high' } });
-  // Agent default under Project default: a null effort under the '' model.
+  assert.deepEqual(lastAgentPick('claude'), { model: 'claude-opus-5-5', effort: 'high' });
+  // Low replaces the remembered effort when picked under Project default.
   key('ArrowDown');
   key('ArrowRight');
   key('Home');
   key('ArrowRight');
   key('Home');
   key(' ');
-  assert.deepEqual(lastAgentPick('claude'), { model: '', efforts: { 'claude-opus-5-5': 'high', '': null } });
+  assert.deepEqual(lastAgentPick('claude'), { model: '', effort: 'low' });
   // The pointer writes the same: Codex › GPT B › High, then the GPT A row.
   mouseClick($('.agent-picker-trigger'));
   agentRow('codex').dispatchEvent(new MouseEvent('mouseenter'));
   [...modelRow('codex', 'gpt-b').children].find((el) => el.classList.contains('agent-picker-flyout-caret'))
     .dispatchEvent(new MouseEvent('click', { bubbles: true }));
   mouseClick(levelsOf('codex').querySelector('.agent-picker-effort[data-effort="high"]'));
-  assert.deepEqual(lastAgentPick('codex'), { model: 'gpt-b', efforts: { 'gpt-b': 'high' } });
+  assert.deepEqual(lastAgentPick('codex'), { model: 'gpt-b', effort: 'high' });
   mouseClick($('.agent-picker-trigger'));
   mouseClick(modelRow('codex', 'gpt-a'));
-  assert.deepEqual(lastAgentPick('codex'), { model: 'gpt-a', efforts: { 'gpt-b': 'high' } }, 'another model keeps the first one\'s effort');
+  assert.deepEqual(lastAgentPick('codex'), { model: 'gpt-a', effort: 'high' }, 'a model pick retains the agent effort');
   // Pi: its row is remembered as its model; it has no effort.
   key('ArrowUp');
   assert.equal(where(), 'pi');
@@ -766,11 +776,11 @@ test('agent menu: a model pick and a level pick are remembered for the project; 
   key('ArrowDown');
   key('Enter');
   assert.deepEqual(picks.pop(), { value: 'pi', piModel: null, model: 'pi/two' });
-  assert.deepEqual(lastAgentPick('pi'), { model: 'pi/two', efforts: {} });
+  assert.deepEqual(lastAgentPick('pi'), { model: 'pi/two', effort: undefined });
   // One entry for the project (this window has no project path).
   assert.deepEqual(JSON.parse(localStorage.getItem(AGENT_PICK_STORAGE_KEY)), {
-    claude: { model: '', efforts: { 'claude-opus-5-5': 'high', '': null } },
-    codex: { model: 'gpt-a', efforts: { 'gpt-b': 'high' } },
+    claude: { model: '', effort: 'low' },
+    codex: { model: 'gpt-a', effort: 'high' },
     pi: { model: 'pi/two' },
   });
 });
@@ -795,42 +805,62 @@ test('New Task form and the agent assign dialog: a Pi row, the Model select and 
   // A plain picker lists one Pi row per model: picking one is a model pick.
   pickRow(`.agent-picker-option[data-value="pi"][data-pi-model="${piRows[1]}"]`);
   assert.equal(api.state.manualTaskState.piModel, piRows[1]);
-  assert.deepEqual(lastAgentPick('pi'), { model: piRows[1], efforts: {} });
+  assert.deepEqual(lastAgentPick('pi'), { model: piRows[1], effort: undefined });
   // An agent row of a plain picker names no model.
   pickRow('.agent-picker-option[data-value="claude"]');
-  assert.deepEqual(lastAgentPick('claude'), { model: undefined, efforts: {} });
-  // The form's Model select, then its Effort select: the effort belongs to the model beside it.
+  assert.deepEqual(lastAgentPick('claude'), { model: undefined, effort: undefined });
+  // The form's Model select, then its Effort select: both picks are stored for the agent.
   const model = form.querySelector('.modal-agent-model-select');
   const effort = form.querySelector('.modal-effort-select');
   assert.equal(model.dataset.agent, 'claude');
+  assert.deepEqual([...effort.options].map(option => [option.value, option.textContent]), LEVELS);
+  assert.equal(effort.value, 'medium');
+  assert.equal(api.state.manualTaskState.effort, 'medium');
   change(model, 'claude-opus-5');
   assert.equal(api.state.manualTaskState.claudeModel, 'claude-opus-5');
-  assert.deepEqual(lastAgentPick('claude'), { model: 'claude-opus-5', efforts: {} });
+  assert.deepEqual(lastAgentPick('claude'), { model: 'claude-opus-5', effort: undefined });
   change(effort, 'high');
   assert.equal(api.state.manualTaskState.effort, 'high');
-  assert.deepEqual(lastAgentPick('claude'), { model: 'claude-opus-5', efforts: { 'claude-opus-5': 'high' } });
-  // Project default and Agent default are picks too.
+  assert.deepEqual(lastAgentPick('claude'), { model: 'claude-opus-5', effort: 'high' });
   change(model, '');
-  change(effort, '');
   assert.equal(api.state.manualTaskState.claudeModel, null);
-  assert.equal(api.state.manualTaskState.effort, null);
-  assert.deepEqual(lastAgentPick('claude'), { model: '', efforts: { 'claude-opus-5': 'high', '': null } });
-  assert.deepEqual(lastAgentPick('codex'), { model: undefined, efforts: {} }, 'nothing was picked for Codex');
+  assert.equal(effort.value, 'high', 'changing models keeps the agent effort');
+  assert.deepEqual(lastAgentPick('claude'), { model: '', effort: 'high' });
+
+  pickRow('.agent-picker-option[data-value="codex"]');
+  assert.equal(effort.value, 'medium', 'Codex starts at Medium with no memory');
+  change(effort, 'max');
+  pickRow('.agent-picker-option[data-value="claude"]');
+  assert.equal(effort.value, 'high', 'Claude restores its remembered level');
+  assert.equal(api.state.manualTaskState.effort, 'high');
+  pickRow('.agent-picker-option[data-value="codex"]');
+  assert.equal(effort.value, 'max', 'Codex restores its own remembered level');
+  assert.equal(api.state.manualTaskState.effort, 'max');
+  api.objectiveModal.closeObjectiveModal({ restoreFocus: false });
+
+  // A restored draft keeps its chosen level even if a later pick changed agent memory.
+  api.picks.rememberAgentPick('codex', { effort: 'low' });
+  api.state.manualTaskState = null;
+  renderNewTaskForm();
+  await flush();
+  assert.equal($('#new-task-form .modal-effort-select').value, 'max');
+  assert.equal(api.state.manualTaskState.effort, 'max');
   api.objectiveModal.closeObjectiveModal({ restoreFocus: false });
 
   // The card's agent assign dialog lists the same Pi rows.
   document.body.innerHTML = '<button id="opener">Agent</button>';
   $('#opener').focus();
   api.board.openAgentAssignModal('T-1', 'claude', 'pending', null);
+  change($('.pi-effort-select'), 'high');
   mouseClick($(`.agent-assign-option[data-value="pi"][data-pi-model="${piRows[0]}"]`));
   await flush();
   assert.equal($('.agent-assign-overlay'), null);
-  assert.deepEqual(lastAgentPick('pi'), { model: piRows[0], efforts: {} });
+  assert.deepEqual(lastAgentPick('pi'), { model: piRows[0], effort: 'high' });
 });
 
 test('agent menu: Pi stays one level deep, Human has no flyout, and `saved` opens every agent\'s flyouts on what is kept for it', () => {
   const { picks } = mountMenu({ agent: 'human', model: undefined, effort: undefined, saved: {
-    claude: { model: null, effort: 'high' }, codex: { model: 'gpt-b', effort: 'high' }, pi: { model: 'pi/two' },
+    claude: { model: '', effort: 'high' }, codex: { model: 'gpt-b', effort: 'high' }, pi: { model: 'pi/two' },
   } });
   key('ArrowDown');
   assert.equal(where(), 'human');
@@ -921,7 +951,7 @@ test('agent menu: the effort flyout is placed beside its model row, on the list\
     key('ArrowRight');
     assert.deepEqual(placed(), { left: '855px', top: '232px', flipped: false });
 
-    // The list's last row: the five levels are held inside the window's bottom edge (700 - 8 - 199).
+    // The list's last row: the effort levels are held inside the window's bottom edge (700 - 8 - 199).
     key('ArrowLeft');
     box(row, 636, 660, 215, 32);
     key('ArrowRight');

@@ -24,7 +24,7 @@ import { errorFrameText } from './terminal-frame-text.js';
 import { saveRecipe } from './recipe-sidebar.js';
 import { renderCardHtml, ensureExistingSnapshot, renderDiscussPreviewHtml, getLockedCardTarget } from './chat-task-preview.js';
 import { countPendingSubtaskCards, hasProposalCards } from './subtask-preview.js';
-import { attachImagePaste } from './task-board.js';
+import { attachImagePaste, _ensureProjectConfig } from './task-board.js';
 import { embedMenuHtml, attachEmbedMenu, closeOpenEmbedMenu, renderAttachmentStrip } from './embed-menu.js';
 import { importMenuHtml } from './import-menu.js'; // (TPT9484) the Import… button; template.html attaches its menu
 import { openTaskEditModal } from './task-edit-modal.js';
@@ -1265,8 +1265,9 @@ export function invalidateObjectiveProviders() {
 // already do), so the objective composer only ever showed live labels by luck, if one of
 // those other surfaces happened to warm the shared cache first in the same page session.
 // Never blocks the composer — options render with raw-id/static-label fallback text in the
-// meantime (modelLabel()'s existing behavior) and repaint once this resolves.
-ensureAgentModels().then(() => reload()).catch(() => {});
+// meantime. Repaint the board after both the registry and the project model overrides
+// have arrived so a cold-start card tooltip names its effective model.
+ensureAgentModels().then(() => _ensureProjectConfig()).then(() => reload()).catch(() => {});
 
 // ── Persist / restore unsaved objective cards ──
 export function saveChatState() {

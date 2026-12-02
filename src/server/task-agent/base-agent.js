@@ -10,7 +10,7 @@ const { localizeAttachments } = require('./attachments');
 const { fetchStatusRoles, fetchStatusNames, LEGACY_STATUSES, LEGACY_ROLE_NAMES } = require('../status-roles');
 const { fetchVcsSettings, buildVcsDirective } = require('../vcs-settings');
 const { fetchTagDescriptions, buildTagDescriptionDirective } = require('../tag-descriptions');
-const { resolveModels } = require('./model-registry');
+const { resolveModels, peekModelEntry } = require('./model-registry');
 const { projectHarness, taskHarness, presetDirective } = require('../project-seeder');
 const { winExecSpec } = require('../spawn-utils');
 
@@ -251,14 +251,17 @@ class BaseTaskAgent {
   }
 
   // ── Per-task effort (TPT286) ──
-  // The one place every agent reads task.effort (threaded into getSpawnSpec() as opts.task by
-  // terminal-session.js). Returns a canonical EFFORT_LEVELS entry, or null when the task, the
-  // field, or its value is absent/unknown — null means "inherit the agent's own default".
-  // Unknown values are dropped rather than passed on: the result lands in argv/env.
-  // Each agent maps the level onto its own CLI setting (see claude-agent.js/codex-agent.js).
-  resolveEffort(task) {
-    const raw = task && typeof task.effort === 'string' ? task.effort.trim().toLowerCase() : '';
-    return EFFORT_LEVELS.includes(raw) ? raw : null;
+  static taskEffort(task) {
+    const level = typeof task?.effort === 'string' ? task.effort.trim().toLowerCase() : '';
+    return EFFORT_LEVELS.includes(level) ? level : null;
+  }
+
+  // Task values use the API vocabulary; discovered defaults already use the CLI's.
+  resolveEffort(task, config = require('../config'), nativeTaskLevel = level => level) {
+    const level = BaseTaskAgent.taskEffort(task);
+    if (level) return nativeTaskLevel(level);
+    if (this.id !== 'claude' && this.id !== 'codex') return null;
+    return config?.USER_DATA_ROOT ? peekModelEntry(this.id, config)?.defaults?.effort ?? null : null;
   }
 
   // Full ordered status-name list for this project (used where a prompt enumerates every
@@ -1032,7 +1035,7 @@ class BaseTaskAgent {
   static runCliProbe(command, args, opts = {}) {
     const {
       signal, timeout = CLI_PROBE_TIMEOUT_MS, maxOutputBytes = CLI_PROBE_OUTPUT_BYTES,
-      spawnImpl = spawn, isWin, ...spawnOpts
+      spawnImpl = spawn, isWin, input, ...spawnOpts
     } = opts;
     return new Promise((resolve) => {
       let child;
@@ -1066,7 +1069,7 @@ class BaseTaskAgent {
       try {
         const spec = winExecSpec(command, args, isWin === undefined ? {} : { isWin });
         child = spawnImpl(spec.command, spec.args, {
-          stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+          stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], windowsHide: true,
           detached: process.platform !== 'win32',
           ...spec.options,
           ...spawnOpts,
@@ -1075,6 +1078,10 @@ class BaseTaskAgent {
         error = err;
         finish(null);
         return;
+      }
+      if (input !== undefined) {
+        child.stdin.on('error', err => { if (!error) error = err; });
+        child.stdin.end(input);
       }
       const collect = (parts, chunk) => {
         bytes += chunk.length;

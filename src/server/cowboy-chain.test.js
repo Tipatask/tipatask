@@ -316,6 +316,7 @@ test('spawnTerminal: bypass with the task flag or a chain launch makes a cowboy 
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   const agent = getTaskAgent('claude');
+  t.mock.method(agent, 'getAvailableModels', async () => ({}));
   t.mock.method(agent, 'cachedDetect', async () => ({ id: 'claude', available: true }));
   t.mock.method(agent, 'getPermissionVersion', async () => '2.1.311');
   t.mock.method(agent, 'detectComputerUse', async () => null); // (TPT9225) never the real CLI bundle probe

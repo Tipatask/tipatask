@@ -2476,6 +2476,7 @@ async function startKickoff(t, agentId, { initialPrompt = 'Work on task TPT364',
   };
   t.mock.method(nodePty, 'spawn', () => fakePty);
   const agent = getTaskAgent(agentId);
+  t.mock.method(agent, 'getAvailableModels', async () => ({}));
   t.mock.method(agent, 'cachedDetect', async () => {
     onDetect?.(sent);
     return { id: agentId, label: agent.label, available: true, detail: { version: version || { claude: '2.1.306', codex: '0.163.0', pi: '0.84.1' }[agentId] } };
@@ -2497,6 +2498,7 @@ async function startKickoff(t, agentId, { initialPrompt = 'Work on task TPT364',
   const session = createSession(null, false, 'TPT364-tab', '');
   session.taskAgent = agentId;
   session.ws = { OPEN: 1, readyState: 1, send: (m) => sent.push(JSON.parse(m)) };
+  if (agentId === 'pi') task = { piModel: 'test/model', effort: 'low', ...task };
   await spawnTerminal(session, 'raw prompt', 'TPT364', [], { sessions, backend, task, designMode });
   assert.equal(session.alive, true, 'the fake spawn must have gone live');
   assert.equal(typeof dataCb, 'function', 'onData handler must be registered');
@@ -3498,6 +3500,8 @@ test('maybeNudgeIdleSession: a reachable <KEY>: commit (real Git fixture) gets t
     async getTask(id) { return { id, status: 'in_progress' }; },
   };
   const deps = { fetchStatusRoles: async () => NUDGE_ROLES };
+  // Keep the first paste's scheduled Enter from entering the second assertion during Git I/O.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const { session, writes } = makeNudgeSession({ projectPath: f.root });
   t.after(() => { session.alive = false; });
   const first = await maybeNudgeIdleSession(session, { backend, deps });

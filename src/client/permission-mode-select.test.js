@@ -202,3 +202,28 @@ test('rebinding a root cleans up the prior handler', tc => {
   assert.deepEqual(changes, []);
   assert.deepEqual(latest, ['plan']);
 });
+
+// (TPT9511) A host's own trigger class rides on the trigger only — the Task Edit modal passes its
+// shared field control there — and a pick repaints the value inside it without dropping it.
+// Without one (Settings, the session header) the trigger keeps exactly this widget's class.
+test('triggerClass adds a host class to the trigger and survives a pick', tc => {
+  const plain = new Window();
+  tc.after(() => plain.happyDOM.abort());
+  plain.document.body.innerHTML = renderPermissionModeSelect({ name: 'plain', options: buildProjectModeOptions('auto', t), t });
+  assert.equal(plain.document.querySelector('button').className, 'permission-mode-select-trigger');
+
+  const window = new Window();
+  tc.after(() => window.happyDOM.abort());
+  window.document.body.innerHTML = `<div id="host">${renderPermissionModeSelect({ name: 'mode', options: buildTaskModeOptions(null, 'auto', t), t, triggerClass: 'modal-field-control' })}</div>`;
+  const host = window.document.getElementById('host');
+  const control = bindPermissionModeSelect(host);
+  tc.after(() => control.destroy());
+  const trigger = host.querySelector('button');
+  assert.equal(trigger.className, 'permission-mode-select-trigger modal-field-control');
+  assert.equal(host.querySelector('.permission-mode-select').className, 'permission-mode-select', 'the wrapper keeps its own class');
+  trigger.click();
+  window.document.querySelector('[role="option"][data-value="plan"]').click();
+  assert.equal(control.value, 'plan');
+  assert.equal(trigger.className, 'permission-mode-select-trigger modal-field-control');
+  assert.ok(trigger.querySelector('svg.permission-mode-icon--plan'), 'the icon still repaints');
+});

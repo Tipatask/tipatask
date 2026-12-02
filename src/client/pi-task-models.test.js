@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { piTaskModelIds, piOnlyToolLess, piTaskPinHint } from './pi-task-models.js';
+import { piPickMissing, piTaskModelIds, piOnlyToolLess, piTaskPinHint } from './pi-task-models.js';
 import { t } from './i18n.js';
 
 // Which configured Pi rows the task-start pickers may offer. Entries mirror the server's
@@ -41,13 +41,13 @@ test('Pi task choices retain full model identity and match tool flags case-insen
   assert.equal(piOnlyToolLess([pi(['Provider/Image'], ['provider/image'])]), true);
 });
 
-test('piTaskPinHint: removed and tool-less pins name the first task-capable row', () => {
+test('piTaskPinHint: removed and tool-less pins require a new selection', () => {
   const providers = [pi(['image', 'provider/first', 'provider/second'], ['image'])];
   for (const pin of ['removed', 'image']) {
-    assert.equal(piTaskPinHint(providers, pin, t), 'Can’t run tasks — starts on provider/first');
+    assert.equal(piTaskPinHint(providers, pin, t), 'Choose an available Pi task model.');
   }
   assert.equal(piTaskPinHint([pi(['provider/second', 'provider/first'])], 'removed', t),
-    'Can’t run tasks — starts on provider/second');
+    'Choose an available Pi task model.');
 });
 
 test('piTaskPinHint: no warning for a runnable pin, an unset pin, or unknown rows', () => {
@@ -62,7 +62,7 @@ test('piTaskPinHint: no warning for a runnable pin, an unset pin, or unknown row
 test('piTaskPinHint: no task-capable rows asks for a compatible model without claiming a fallback', () => {
   for (const pin of ['image', 'removed']) {
     assert.equal(piTaskPinHint([pi(['image'], ['image'])], pin, t),
-      'Can’t run tasks — choose a model with tool support');
+      'Choose an available Pi task model.');
   }
 });
 
@@ -105,4 +105,11 @@ test('task-edit-modal.js: every Agent picker render uses the shared agent-menu r
   assert.equal((editor.match(/commands\.renderAgentPicker\(/g) || []).length, 1, 'one builder for the render and every re-render');
   assert.match(fnBody(board, 'function _taskAgentMenuIds() {'), /\.\.\.\(piOnlyToolLess\(state\.objectiveProviders\) \? \[\] : \['pi'\]\)/);
   assert.match(fnBody(board, 'function taskAgentMenu('), /_bulkModelSource\(agent, /);
+});
+
+test('piPickMissing distinguishes absent picks in both task field formats', () => {
+  assert.equal(piPickMissing(null), 'both');
+  assert.equal(piPickMissing({ pi_model: ' ', effort: 'max' }), 'model');
+  assert.equal(piPickMissing({ piModel: 'p/m', effort: 'inherit' }), 'effort');
+  assert.equal(piPickMissing({ pi_model: 'p/m', effort: 'low' }), null);
 });

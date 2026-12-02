@@ -48,6 +48,10 @@ const FAKE_CONFIG = {
   USER_DATA_ROOT: os.tmpdir(),
 };
 
+function piTask(piModel) {
+  return { piModel, effort: 'medium' };
+}
+
 function expectedLaunch() {
   return resolvePiLaunch() || { command: 'pi', argsPrefix: [] };
 }
@@ -62,7 +66,7 @@ test('Pi loads the permission gate in every mode, Plan and legacy included, and 
   const permissionGate = { url: 'http://127.0.0.1:1/check', token: 'b'.repeat(64) };
   for (const mode of [null, 'plan', 'auto', 'bypass']) {
     const permissionPolicy = agent.buildPermissionPolicy({ mode });
-    const spec = await agent.getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', '', { projectPath: dir, permissionPolicy, permissionGate });
+    const spec = await agent.getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', '', { task: piTask(FAKE_CONFIG.PI_MODEL), projectPath: dir, permissionPolicy, permissionGate });
     const at = spec.args.indexOf(staged);
     assert.ok(at > 0 && spec.args[at - 1] === '-e', `${mode}: gate loaded with -e`);
     assert.ok(spec.args.indexOf('--no-extensions') < at, `${mode}: discovery off before the gate`);
@@ -77,7 +81,7 @@ test('Pi loads the permission gate in every mode, Plan and legacy included, and 
   }
   // Without a gate (an older Pi, the probes) the planning kickoff still goes through argv.
   const spec = await agent.getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', '', {
-    projectPath: dir, permissionPolicy: agent.buildPermissionPolicy({ mode: 'plan' }) });
+    task: piTask(FAKE_CONFIG.PI_MODEL), projectPath: dir, permissionPolicy: agent.buildPermissionPolicy({ mode: 'plan' }) });
   assert.ok(!spec.args.includes('--no-extensions'));
   assert.equal(spec.initialPrompt, undefined);
   assert.equal(spec.env.TIPATASK_PERMISSION_URL, undefined);
@@ -135,7 +139,7 @@ test('PiAgent.getSpawnSpec: uses OpenRouter interactive args and project env', a
   const dir = makeProjectDir({ API_PROJECT_ID: '42', OPENROUTER_API_KEY: 'sk-or-test' });
   try {
     const agent = new PiAgent();
-    const spec = await agent.getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { projectPath: dir });
+    const spec = await agent.getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { task: piTask(FAKE_CONFIG.PI_MODEL), projectPath: dir });
     const launch = expectedLaunch();
 
     assert.strictEqual(spec.command, launch.command);
@@ -158,13 +162,13 @@ test('PiAgent.getSpawnSpec: uses OpenRouter interactive args and project env', a
 // C1101 — live per-project --model read (same pattern as C953's CLAUDE_MODEL/CODEX_MODEL
 // coverage in spawn-project-path.test.js): a project's saved "Other Model" choice must
 // win over whatever getSpawnSpec's config param carries, and apply with no restart.
-test('PiAgent.getSpawnSpec: --model reflects live config.json PI_MODEL over the startup snapshot', async () => {
+test('PiAgent.getSpawnSpec: the task pin overrides the startup model', async () => {
   const dir = makeProjectDir({ PI_MODEL: 'openrouter/x-ai/grok-4' });
   try {
     const agent = new PiAgent();
     // FAKE_CONFIG.PI_MODEL is 'openrouter/test-model' — stands in for a stale/poisoned
     // global startup snapshot. The project's config.json must win.
-    const spec = await agent.getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { projectPath: dir });
+    const spec = await agent.getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { task: piTask('openrouter/x-ai/grok-4'), projectPath: dir });
     const argsAfterPrefix = spec.args.slice(expectedLaunch().argsPrefix.length);
     assert.deepStrictEqual(argsAfterPrefix.slice(0, 5), ['--provider', 'openrouter', '--model', 'openrouter/x-ai/grok-4', '--approve']);
     assert.strictEqual(spec.model, 'openrouter/x-ai/grok-4'); // (C1118) resolved model, for the terminal header caption
@@ -173,11 +177,11 @@ test('PiAgent.getSpawnSpec: --model reflects live config.json PI_MODEL over the 
   }
 });
 
-test('PiAgent.getSpawnSpec: blank/absent config.json PI_MODEL falls back to the passed config default', async () => {
+test('PiAgent.getSpawnSpec: a task pin works with a blank project model', async () => {
   const dir = makeProjectDir({ PI_MODEL: '  ' });
   try {
     const agent = new PiAgent();
-    const spec = await agent.getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { projectPath: dir });
+    const spec = await agent.getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { task: piTask(FAKE_CONFIG.PI_MODEL), projectPath: dir });
     const argsAfterPrefix = spec.args.slice(expectedLaunch().argsPrefix.length);
     assert.deepStrictEqual(argsAfterPrefix.slice(0, 5), ['--provider', 'openrouter', '--model', 'openrouter/test-model', '--approve']);
     assert.strictEqual(spec.model, 'openrouter/test-model'); // (C1118) resolved model, for the terminal header caption
@@ -198,7 +202,7 @@ test('PiAgent.getSpawnSpec: PI_MODELS-only config.json (no legacy PI_MODEL) driv
   });
   try {
     const agent = new PiAgent();
-    const spec = await agent.getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { projectPath: dir });
+    const spec = await agent.getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { task: piTask('openrouter/anthropic/claude-sonnet-4.5'), projectPath: dir });
     const argsAfterPrefix = spec.args.slice(expectedLaunch().argsPrefix.length);
     assert.deepStrictEqual(argsAfterPrefix.slice(0, 5), ['--provider', 'openrouter', '--model', 'openrouter/anthropic/claude-sonnet-4.5', '--approve']);
     assert.strictEqual(spec.model, 'openrouter/anthropic/claude-sonnet-4.5');
@@ -208,10 +212,10 @@ test('PiAgent.getSpawnSpec: PI_MODELS-only config.json (no legacy PI_MODEL) driv
   }
 });
 
-// C1122 — opts.model naming a NON-default PI_MODELS row must drive --model AND that
+// C1122 — a task pin naming a NON-default PI_MODELS row must drive --model AND that
 // row's own OPENROUTER_API_KEY, not row 0's (projectEnvExtras() alone would still inject
 // row 0's key — pi-agent.js's own override, added in getSpawnSpec, must win).
-test('PiAgent.getSpawnSpec: opts.model naming row 1 uses --model row1 and env.OPENROUTER_API_KEY row1', async () => {
+test('PiAgent.getSpawnSpec: a task pin naming row 1 uses --model row1 and env.OPENROUTER_API_KEY row1', async () => {
   const dir = makeProjectDir({
     PI_MODELS: [
       { model: 'openrouter/anthropic/claude-sonnet-4.5', apiKey: 'sk-or-row0' },
@@ -220,7 +224,7 @@ test('PiAgent.getSpawnSpec: opts.model naming row 1 uses --model row1 and env.OP
   });
   try {
     const agent = new PiAgent();
-    const spec = await agent.getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { projectPath: dir, model: 'openrouter/openai/gpt-4o' });
+    const spec = await agent.getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { task: piTask('openrouter/openai/gpt-4o'), projectPath: dir });
     const argsAfterPrefix = spec.args.slice(expectedLaunch().argsPrefix.length);
     assert.deepStrictEqual(argsAfterPrefix.slice(0, 5), ['--provider', 'openrouter', '--model', 'openrouter/openai/gpt-4o', '--approve']);
     assert.strictEqual(spec.model, 'openrouter/openai/gpt-4o');
@@ -231,7 +235,7 @@ test('PiAgent.getSpawnSpec: opts.model naming row 1 uses --model row1 and env.OP
 });
 
 // (TPT163) A row naming a non-OpenRouter provider drives --provider and the key's env var,
-// whether it is reached by opts.model or as row 0 through projectEnvExtras().
+// whether it is the first configured row or a later task pick.
 test('PiAgent.getSpawnSpec: a deepseek row uses --provider deepseek and env.DEEPSEEK_API_KEY', async () => {
   const dir = makeProjectDir({
     PI_MODELS: [
@@ -242,13 +246,13 @@ test('PiAgent.getSpawnSpec: a deepseek row uses --provider deepseek and env.DEEP
   const dirRow0 = makeProjectDir({ PI_MODELS: [{ model: 'deepseek-v4-flash', apiKey: 'sk-ds-row0', provider: 'deepseek' }] });
   try {
     const agent = new PiAgent();
-    const spec = await agent.getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { projectPath: dir, model: 'deepseek-flash' });
+    const spec = await agent.getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { task: piTask('deepseek-flash'), projectPath: dir });
     const argsAfterPrefix = spec.args.slice(expectedLaunch().argsPrefix.length);
     assert.deepStrictEqual(argsAfterPrefix.slice(0, 5), ['--provider', 'deepseek', '--model', 'deepseek-flash', '--approve']);
     assert.strictEqual(spec.env.DEEPSEEK_API_KEY, 'sk-ds-row1');
     assert.strictEqual(spec.env.OPENROUTER_API_KEY, 'sk-or-row0', 'row 0 key stays under its own provider var');
 
-    const spec0 = await agent.getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { projectPath: dirRow0 });
+    const spec0 = await agent.getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { task: piTask('deepseek-v4-flash'), projectPath: dirRow0 });
     const args0 = spec0.args.slice(expectedLaunch().argsPrefix.length);
     assert.deepStrictEqual(args0.slice(0, 4), ['--provider', 'deepseek', '--model', 'deepseek-v4-flash']);
     assert.strictEqual(spec0.env.DEEPSEEK_API_KEY, 'sk-ds-row0');
@@ -265,7 +269,7 @@ test('PiAgent.getSpawnSpec: spawn log line names the resolved provider', async (
   const lines = [];
   t.mock.method(console, 'log', (...args) => { lines.push(args.join(' ')); });
   try {
-    await new PiAgent().getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { projectPath: dir });
+    await new PiAgent().getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { task: piTask('deepseek-v4-flash'), projectPath: dir });
     assert.ok(
       lines.some((l) => /\[terminal:pi\] spawning task C1 model=deepseek-v4-flash provider=deepseek/.test(l)),
       `no provider=deepseek spawn line in: ${JSON.stringify(lines)}`,
@@ -276,11 +280,11 @@ test('PiAgent.getSpawnSpec: spawn log line names the resolved provider', async (
 });
 
 // (TPT188) The full Pi provider catalog: any registry provider drives --provider and puts the
-// key under ITS env var — as row 0 (projectEnvExtras) and as a non-default row (opts.model).
+// key under ITS env var — as row 0 (projectEnvExtras) and as a non-default task pick.
 test('PiAgent.getSpawnSpec: a google row uses --provider google and env.GEMINI_API_KEY', async () => {
   const dir = makeProjectDir({ PI_MODELS: [{ model: 'gemini-2.5-pro', apiKey: 'sk-g-row0', provider: 'google' }] });
   try {
-    const spec = await new PiAgent().getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { projectPath: dir });
+    const spec = await new PiAgent().getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { task: piTask('gemini-2.5-pro'), projectPath: dir });
     const argsAfterPrefix = spec.args.slice(expectedLaunch().argsPrefix.length);
     assert.deepStrictEqual(argsAfterPrefix.slice(0, 5), ['--provider', 'google', '--model', 'gemini-2.5-pro', '--approve']);
     assert.strictEqual(spec.model, 'gemini-2.5-pro');
@@ -292,7 +296,7 @@ test('PiAgent.getSpawnSpec: a google row uses --provider google and env.GEMINI_A
   }
 });
 
-test('PiAgent.getSpawnSpec: opts.model naming a google row 1 keeps row 0 under its own provider env var', async () => {
+test('PiAgent.getSpawnSpec: a task pin naming a google row 1 keeps row 0 under its own provider env var', async () => {
   const dir = makeProjectDir({
     PI_MODELS: [
       { model: 'claude-sonnet-4-5', apiKey: 'sk-ant-row0', provider: 'anthropic' },
@@ -300,7 +304,7 @@ test('PiAgent.getSpawnSpec: opts.model naming a google row 1 keeps row 0 under i
     ],
   });
   try {
-    const spec = await new PiAgent().getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { projectPath: dir, model: 'gemini-2.5-pro' });
+    const spec = await new PiAgent().getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { task: piTask('gemini-2.5-pro'), projectPath: dir });
     const argsAfterPrefix = spec.args.slice(expectedLaunch().argsPrefix.length);
     assert.deepStrictEqual(argsAfterPrefix.slice(0, 5), ['--provider', 'google', '--model', 'gemini-2.5-pro', '--approve']);
     assert.strictEqual(spec.env.GEMINI_API_KEY, 'sk-g-row1');
@@ -313,7 +317,7 @@ test('PiAgent.getSpawnSpec: opts.model naming a google row 1 keeps row 0 under i
 test('PiAgent.getSpawnSpec: a keyless Bedrock row passes --provider amazon-bedrock and injects no key', async () => {
   const dir = makeProjectDir({ PI_MODELS: [{ model: 'us.anthropic.claude-sonnet-4', apiKey: '', provider: 'amazon-bedrock' }] });
   try {
-    const spec = await new PiAgent().getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { projectPath: dir });
+    const spec = await new PiAgent().getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { task: piTask('us.anthropic.claude-sonnet-4'), projectPath: dir });
     const argsAfterPrefix = spec.args.slice(expectedLaunch().argsPrefix.length);
     assert.deepStrictEqual(argsAfterPrefix.slice(0, 5), ['--provider', 'amazon-bedrock', '--model', 'us.anthropic.claude-sonnet-4', '--approve']);
     // Whatever the ambient environment holds passes through untouched — an empty row key must
@@ -333,7 +337,7 @@ test('PiAgent.getSpawnSpec: a keyed custom row passes the generated --provider, 
   const row = { model: 'gpt-4o-mini', apiKey: SECRET, provider: 'custom', baseUrl: 'https://gw.example.com/v1' };
   const dir = makeProjectDir({ PI_MODELS: [row] });
   try {
-    const spec = await new PiAgent().getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { projectPath: dir });
+    const spec = await new PiAgent().getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { task: piTask(row.model), projectPath: dir });
     const providerId = piCustomProviderId(row);
     const argsAfterPrefix = spec.args.slice(expectedLaunch().argsPrefix.length);
     assert.deepStrictEqual(argsAfterPrefix.slice(0, 5), ['--provider', providerId, '--model', 'gpt-4o-mini', '--approve']);
@@ -367,7 +371,7 @@ test('PiAgent.getSpawnSpec: a keyless custom row gets the placeholder apiKey and
   const row = { model: 'llama3.1:8b', apiKey: '', provider: 'custom', baseUrl: 'http://localhost:11434/v1', api: 'openai-responses' };
   const dir = makeProjectDir({ PI_MODELS: [row] });
   try {
-    const spec = await new PiAgent().getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { projectPath: dir });
+    const spec = await new PiAgent().getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { task: piTask(row.model), projectPath: dir });
     const providerId = piCustomProviderId(row);
     const argsAfterPrefix = spec.args.slice(expectedLaunch().argsPrefix.length);
     assert.deepStrictEqual(argsAfterPrefix.slice(0, 5), ['--provider', providerId, '--model', 'llama3.1:8b', '--approve']);
@@ -382,11 +386,11 @@ test('PiAgent.getSpawnSpec: a keyless custom row gets the placeholder apiKey and
   }
 });
 
-test('PiAgent.getSpawnSpec: opts.model naming a custom row 1 keeps row 0 under its own provider env var', async () => {
+test('PiAgent.getSpawnSpec: a task pin naming a custom row 1 keeps row 0 under its own provider env var', async () => {
   const custom = { model: 'qwen3-coder', apiKey: 'sk-custom-row1', provider: 'custom', baseUrl: 'http://127.0.0.1:1234/v1' };
   const dir = makeProjectDir({ PI_MODELS: [{ model: 'a/b', apiKey: 'sk-or-row0' }, custom] });
   try {
-    const spec = await new PiAgent().getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { projectPath: dir, model: 'qwen3-coder' });
+    const spec = await new PiAgent().getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { task: piTask('qwen3-coder'), projectPath: dir });
     const argsAfterPrefix = spec.args.slice(expectedLaunch().argsPrefix.length);
     assert.deepStrictEqual(argsAfterPrefix.slice(0, 5), ['--provider', piCustomProviderId(custom), '--model', 'qwen3-coder', '--approve']);
     assert.strictEqual(spec.env.TIPATASK_PI_CUSTOM_API_KEY, 'sk-custom-row1');
@@ -401,7 +405,7 @@ test('PiAgent.getSpawnSpec: a non-custom row leaves Pi\'s agent dir alone and cr
   const dir = makeProjectDir({ PI_MODELS: [{ model: 'a/b', apiKey: 'sk-or-row0' }, { model: 'gemini-2.5-pro', apiKey: 'k', provider: 'google' }] });
   try {
     for (const model of [undefined, 'gemini-2.5-pro']) {
-      const spec = await new PiAgent().getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { projectPath: dir, model });
+      const spec = await new PiAgent().getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { task: piTask(model || 'a/b'), projectPath: dir });
       assert.strictEqual(spec.env.PI_CODING_AGENT_DIR, process.env.PI_CODING_AGENT_DIR, 'ambient value passes through untouched');
       assert.strictEqual(spec.env.PI_CODING_AGENT_SESSION_DIR, process.env.PI_CODING_AGENT_SESSION_DIR);
     }
@@ -417,7 +421,7 @@ test('PiAgent.getSpawnSpec: a models.json write failure is logged and the spawn 
   try {
     fs.writeFileSync(path.join(dir, '.pi'), 'i am a file, so .pi/agent cannot be created');
     const warn = t.mock.method(console, 'warn', () => {});
-    const spec = await new PiAgent().getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { projectPath: dir });
+    const spec = await new PiAgent().getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { task: piTask(row.model), projectPath: dir });
     const argsAfterPrefix = spec.args.slice(expectedLaunch().argsPrefix.length);
     assert.deepStrictEqual(argsAfterPrefix.slice(0, 5), ['--provider', piCustomProviderId(row), '--model', 'llama3.1:8b', '--approve']);
     assert.ok(warn.mock.calls.some((c) => /could not write models\.json/.test(String(c.arguments[0]))));
@@ -436,7 +440,7 @@ test('PiAgent.getSpawnSpec: a tools:false row is refused with a clear reason and
   const dir = makeProjectDir({ PI_MODELS: [TOOLLESS_ROW] });
   try {
     await assert.rejects(
-      new PiAgent().getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { projectPath: dir }),
+      new PiAgent().getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { task: piTask(TOOLLESS_ROW.model), projectPath: dir }),
       { message: TOOLLESS_MESSAGE },
     );
     assert.strictEqual(fs.existsSync(path.join(dir, '.pi')), false, 'refused before models.json is written');
@@ -445,14 +449,14 @@ test('PiAgent.getSpawnSpec: a tools:false row is refused with a clear reason and
   }
 });
 
-test('PiAgent.getSpawnSpec: opts.model naming a tool-capable row spawns while row 0 is tools:false', async () => {
+test('PiAgent.getSpawnSpec: a task pin naming a tool-capable row spawns while row 0 is tools:false', async () => {
   const dir = makeProjectDir({ PI_MODELS: [TOOLLESS_ROW, { model: 'a/b', apiKey: 'sk-or-row1' }] });
   try {
-    const spec = await new PiAgent().getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { projectPath: dir, model: 'a/b' });
+    const spec = await new PiAgent().getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { task: piTask('a/b'), projectPath: dir });
     const argsAfterPrefix = spec.args.slice(expectedLaunch().argsPrefix.length);
     assert.deepStrictEqual(argsAfterPrefix.slice(0, 5), ['--provider', 'openrouter', '--model', 'a/b', '--approve']);
     await assert.rejects(
-      new PiAgent().getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { projectPath: dir, model: 'recraft-v3' }),
+      new PiAgent().getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { task: piTask('recraft-v3'), projectPath: dir }),
       { message: TOOLLESS_MESSAGE },
     );
   } finally {
@@ -460,13 +464,11 @@ test('PiAgent.getSpawnSpec: opts.model naming a tool-capable row spawns while ro
   }
 });
 
-// (TPT695) A start that names no model (bulk start, a pinned agent without a model, a single-agent
-// board) runs the first tool-capable row, so a tools:false row 0 — still the objective-chat default —
-// no longer blocks it.
-test('PiAgent.getSpawnSpec: with no opts.model a tools:false row 0 gives way to the first tool-capable row', async () => {
+// A task can select a text model even when the first project row serves tool-less chats.
+test('PiAgent.getSpawnSpec: a pinned tool-capable row keeps its own credentials with a tools:false row 0', async () => {
   const dir = makeProjectDir({ PI_MODELS: [TOOLLESS_ROW, { model: 'a/b', apiKey: 'sk-or-row1' }] });
   try {
-    const spec = await new PiAgent().getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { projectPath: dir });
+    const spec = await new PiAgent().getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { task: piTask('a/b'), projectPath: dir });
     const argsAfterPrefix = spec.args.slice(expectedLaunch().argsPrefix.length);
     assert.deepStrictEqual(argsAfterPrefix.slice(0, 5), ['--provider', 'openrouter', '--model', 'a/b', '--approve']);
     assert.strictEqual(spec.model, 'a/b');
@@ -492,7 +494,7 @@ test('spawnTerminal: a Pi task on a tools:false row fails to start with that sen
   session.taskAgent = 'pi';
   session.projectPath = dir;
   await assert.rejects(
-    spawnTerminal(session, 'Work on task C1.', 'C1', [], { sessions: new Map(), task: { id: 'C1' },
+    spawnTerminal(session, 'Work on task C1.', 'C1', [], { sessions: new Map(), task: { id: 'C1', ...piTask(TOOLLESS_ROW.model) },
       backend: { getEffectiveProjectSettings: async () => ({ settings: { agent_permission_mode: null } }) } }),
     // (TPT9008) Coded, so the ESTART frame carries `reason` + params the terminal translates.
     {
@@ -554,8 +556,8 @@ if (process.platform === 'win32') {
   });
 }
 
-// No opts.model → row 0 for both --model and the key (unchanged C1121 default behavior).
-test('PiAgent.getSpawnSpec: no opts.model falls back to row 0 for both --model and OPENROUTER_API_KEY', async () => {
+// A task can explicitly select the first row.
+test('PiAgent.getSpawnSpec: a pin on row 0 uses that row for both --model and OPENROUTER_API_KEY', async () => {
   const dir = makeProjectDir({
     PI_MODELS: [
       { model: 'openrouter/anthropic/claude-sonnet-4.5', apiKey: 'sk-or-row0' },
@@ -564,7 +566,7 @@ test('PiAgent.getSpawnSpec: no opts.model falls back to row 0 for both --model a
   });
   try {
     const agent = new PiAgent();
-    const spec = await agent.getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { projectPath: dir });
+    const spec = await agent.getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { task: piTask('openrouter/anthropic/claude-sonnet-4.5'), projectPath: dir });
     assert.strictEqual(spec.model, 'openrouter/anthropic/claude-sonnet-4.5');
     assert.strictEqual(spec.env.OPENROUTER_API_KEY, 'sk-or-row0');
   } finally {
@@ -578,7 +580,7 @@ test('PiAgent.getSpawnSpec: legacy flat-key project (no PI_MODELS) is unaffected
   const dir = makeProjectDir({ OPENROUTER_API_KEY: 'sk-or-legacy', PI_MODEL: 'openrouter/anthropic/claude-3.5-sonnet' });
   try {
     const agent = new PiAgent();
-    const spec = await agent.getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { projectPath: dir });
+    const spec = await agent.getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { task: piTask('openrouter/anthropic/claude-3.5-sonnet'), projectPath: dir });
     assert.strictEqual(spec.model, 'openrouter/anthropic/claude-3.5-sonnet');
     assert.strictEqual(spec.env.OPENROUTER_API_KEY, 'sk-or-legacy');
   } finally {
@@ -595,7 +597,7 @@ test('PiAgent.getSpawnSpec: PI_MODELS row 0 wins over a stale legacy OPENROUTER_
   });
   try {
     const agent = new PiAgent();
-    const spec = await agent.getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { projectPath: dir });
+    const spec = await agent.getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { task: piTask('openrouter/anthropic/claude-sonnet-4.5'), projectPath: dir });
     assert.strictEqual(spec.env.OPENROUTER_API_KEY, 'sk-or-fresh');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -1138,7 +1140,7 @@ test('PiAgent.getSpawnSpec: loads the MCP bridge with -e and its derived config,
   // These projects carry an API target, so attachment localization would try the network.
   t.mock.method(PiAgent.prototype, 'localizeSpawnPrompt', async (_c, prompt, _id, opts) => ({ prompt, opts }));
   try {
-    const spec = await new PiAgent().getSpawnSpec({ ...FAKE_CONFIG, SIMPLE_MODE: false, USER_DATA_ROOT: userData }, 'Work on task C1.', 'C1', { projectPath: dir });
+    const spec = await new PiAgent().getSpawnSpec({ ...FAKE_CONFIG, SIMPLE_MODE: false, USER_DATA_ROOT: userData }, 'Work on task C1.', 'C1', { task: piTask(FAKE_CONFIG.PI_MODEL), projectPath: dir });
     const eAt = spec.args.indexOf('-e');
     assert.ok(eAt > 0, 'expected -e <bridge>');
     assert.equal(spec.args[eAt + 1], staged);
@@ -1179,7 +1181,7 @@ test('Pi computer use reaches the written bridge config, prompt and gate in ever
   const permissionGate = { url: 'http://127.0.0.1:1/check', token: 'a'.repeat(64) };
   for (const mode of [null, 'plan', 'auto', 'bypass']) {
     const spec = await agent.getSpawnSpec(config, 'Check changed app.', 'C1', {
-      projectPath: dir, computerUse, permissionGate, permissionPolicy: agent.buildPermissionPolicy({ mode }),
+      task: piTask(FAKE_CONFIG.PI_MODEL), projectPath: dir, computerUse, permissionGate, permissionPolicy: agent.buildPermissionPolicy({ mode }),
     });
     assert.deepEqual(JSON.parse(fs.readFileSync(spec.env.TIPATASK_PI_MCP_CONFIG, 'utf8')).mcpServers['computer-use'], computerUse.server);
     assert.ok(spec.args.includes(staged));
@@ -1195,7 +1197,7 @@ test('Pi computer use reaches the written bridge config, prompt and gate in ever
   }
   for (const mode of [null, 'plan', 'auto', 'bypass']) {
     const spec = await agent.getSpawnSpec(config, 'Check changed app.', 'C1', {
-      projectPath: dir, computerUse, permissionPolicy: agent.buildPermissionPolicy({ mode }),
+      task: piTask(FAKE_CONFIG.PI_MODEL), projectPath: dir, computerUse, permissionPolicy: agent.buildPermissionPolicy({ mode }),
     });
     const expected = false;
     assert.equal(!!JSON.parse(fs.readFileSync(spec.env.TIPATASK_PI_MCP_CONFIG, 'utf8')).mcpServers['computer-use'], expected,
@@ -1205,7 +1207,7 @@ test('Pi computer use reaches the written bridge config, prompt and gate in ever
   }
   t.mock.method(agent, '_resolveMcpBridge', () => null);
   const fallback = await agent.getSpawnSpec(config, 'Check changed app.', 'C1', {
-    projectPath: dir, computerUse, permissionGate, permissionPolicy: agent.buildPermissionPolicy({ mode: 'bypass' }),
+    task: piTask(FAKE_CONFIG.PI_MODEL), projectPath: dir, computerUse, permissionGate, permissionPolicy: agent.buildPermissionPolicy({ mode: 'bypass' }),
   });
   assert.equal(fallback.env.TIPATASK_PI_MCP_CONFIG, '');
   assert.doesNotMatch(fallback.initialPrompt, /Computer use:|computer-use__/);
@@ -1231,7 +1233,7 @@ test('PiAgent.getSpawnSpec: bridge argv order and the derived Pi MCP config', as
   t.mock.method(console, 'log', () => {});
   t.mock.method(PiAgent.prototype, 'localizeSpawnPrompt', async (_c, prompt, _id, opts) => ({ prompt, opts }));
   try {
-    const spec = await new PiAgent().getSpawnSpec({ ...FAKE_CONFIG, SIMPLE_MODE: false, USER_DATA_ROOT: userData }, 'Work on task C1.', 'C1', { projectPath: dir });
+    const spec = await new PiAgent().getSpawnSpec({ ...FAKE_CONFIG, SIMPLE_MODE: false, USER_DATA_ROOT: userData }, 'Work on task C1.', 'C1', { task: piTask(FAKE_CONFIG.PI_MODEL), projectPath: dir });
     const args = spec.args.slice(expectedLaunch().argsPrefix.length);
     assert.equal(args.filter((a) => a === '-e').length, 1, 'exactly one extension');
     const at = (flag) => args.indexOf(flag);
@@ -1266,7 +1268,7 @@ test('PiAgent.getSpawnSpec: .mcp.json without an API target fails closed to the 
   const lines = [];
   t.mock.method(console, 'log', (...args) => { lines.push(args.join(' ')); });
   try {
-    const spec = await new PiAgent().getSpawnSpec({ ...FAKE_CONFIG, SIMPLE_MODE: false, USER_DATA_ROOT: userData }, 'Work on task C1.', 'C1', { projectPath: dir });
+    const spec = await new PiAgent().getSpawnSpec({ ...FAKE_CONFIG, SIMPLE_MODE: false, USER_DATA_ROOT: userData }, 'Work on task C1.', 'C1', { task: piTask(FAKE_CONFIG.PI_MODEL), projectPath: dir });
     assert.ok(!spec.args.includes('-e'));
     assert.equal(spec.env.TIPATASK_PI_MCP_CONFIG, '');
     assert.match(kickoffText(spec), /tt complete "\$TIPATASK_TASK_ID"/);
@@ -1289,9 +1291,9 @@ test('PiAgent.getSpawnSpec: an inherited TIPATASK_PI_MCP_CONFIG never survives i
   process.env.TIPATASK_PI_MCP_CONFIG = '/stale/inherited.pi.json';
   try {
     const cfg = { ...FAKE_CONFIG, SIMPLE_MODE: false, USER_DATA_ROOT: userData };
-    const off = await new PiAgent().getSpawnSpec(cfg, 'Work on task C1.', 'C1', { projectPath: without });
+    const off = await new PiAgent().getSpawnSpec(cfg, 'Work on task C1.', 'C1', { task: piTask(FAKE_CONFIG.PI_MODEL), projectPath: without });
     assert.equal(off.env.TIPATASK_PI_MCP_CONFIG, '');
-    const on = await new PiAgent().getSpawnSpec(cfg, 'Work on task C1.', 'C1', { projectPath: withBridge });
+    const on = await new PiAgent().getSpawnSpec(cfg, 'Work on task C1.', 'C1', { task: piTask(FAKE_CONFIG.PI_MODEL), projectPath: withBridge });
     assert.equal(path.dirname(on.env.TIPATASK_PI_MCP_CONFIG), path.join(userData, 'mcp-spawn'));
   } finally {
     if (previous === undefined) delete process.env.TIPATASK_PI_MCP_CONFIG;
@@ -1310,7 +1312,7 @@ test('PiAgent.getSpawnSpec: no .mcp.json means no bridge, REST fallback prompt a
   // These projects carry an API target, so attachment localization would try the network.
   t.mock.method(PiAgent.prototype, 'localizeSpawnPrompt', async (_c, prompt, _id, opts) => ({ prompt, opts }));
   try {
-    const spec = await new PiAgent().getSpawnSpec({ ...FAKE_CONFIG, SIMPLE_MODE: false, USER_DATA_ROOT: userData }, 'Work on task C1.', 'C1', { projectPath: dir });
+    const spec = await new PiAgent().getSpawnSpec({ ...FAKE_CONFIG, SIMPLE_MODE: false, USER_DATA_ROOT: userData }, 'Work on task C1.', 'C1', { task: piTask(FAKE_CONFIG.PI_MODEL), projectPath: dir });
     assert.ok(!spec.args.includes('-e'));
     assert.equal(spec.env.TIPATASK_PI_MCP_CONFIG, '');
     assert.match(kickoffText(spec), /tt complete "\$TIPATASK_TASK_ID"/);

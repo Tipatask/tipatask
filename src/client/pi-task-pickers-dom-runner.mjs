@@ -179,11 +179,11 @@ try {
     return picker;
   };
 
-  const fallbackHint = `Can’t run tasks — starts on ${CAPABLE}`;
+  const fallbackHint = `Choose an available Pi task model.`;
   assertPinDisplays(ROW0_TOOLLESS, TOOLLESS, fallbackHint);
   assertPinDisplays([claude, pi([CAPABLE], [])], 'removed/model', fallbackHint);
-  assertPinDisplays([pi(['provider/first', CAPABLE], [])], TOOLLESS, 'Can’t run tasks — starts on provider/first');
-  assertPinDisplays(ALL_TOOLLESS, TOOLLESS, 'Can’t run tasks — choose a model with tool support');
+  assertPinDisplays([pi(['provider/first', CAPABLE], [])], TOOLLESS, 'Choose an available Pi task model.');
+  assertPinDisplays(ALL_TOOLLESS, TOOLLESS, 'Choose an available Pi task model.');
   assertPinDisplays(ROW0_TOOLLESS, CAPABLE, '');
   assertPinDisplays(ROW0_TOOLLESS, ` ${CAPABLE.toUpperCase()} `, '');
   assertPinDisplays(ROW0_TOOLLESS, null, '');
@@ -191,7 +191,7 @@ try {
     assertPinDisplays(providers, TOOLLESS, '');
   }
   // Both the saved id and fallback id are endpoint-defined text, never HTML attributes.
-  assertPinDisplays([pi(['provider/"<&model'], [])], 'removed/"<&pin', 'Can’t run tasks — starts on provider/"<&model');
+  assertPinDisplays([pi(['provider/"<&model'], [])], 'removed/"<&pin', 'Choose an available Pi task model.');
   // (TPT9493) Besides its title, the trigger announces the listbox it opens.
   assert.deepEqual([...document.querySelector('.agent-picker-trigger').attributes].map((a) => a.name),
     ['type', 'class', 'aria-haspopup', 'aria-expanded', 'title']);
@@ -222,8 +222,8 @@ try {
   }
 
   setLocale('uk');
-  assertPinDisplays(ROW0_TOOLLESS, TOOLLESS, `Не може виконувати завдання — запуск на ${CAPABLE}`);
-  assertPinDisplays(ALL_TOOLLESS, TOOLLESS, 'Не може виконувати завдання — виберіть модель із підтримкою інструментів');
+  assertPinDisplays(ROW0_TOOLLESS, TOOLLESS, `Виберіть доступну модель Pi для завдань.`);
+  assertPinDisplays(ALL_TOOLLESS, TOOLLESS, 'Виберіть доступну модель Pi для завдань.');
   setLocale('en');
   document.body.innerHTML = '';
 

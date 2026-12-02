@@ -4944,6 +4944,24 @@
   }
   .modal-buttons .btn-confirm--danger:hover { filter: brightness(0.9); }
   .modal-buttons .btn-cancel:hover { background: var(--c-bg-sub-nav); }
+
+  .frontier-effort-modal {
+    max-width: 440px;
+    text-align: start;
+  }
+  .frontier-effort-modal h2 {
+    margin: 0 0 0.65rem;
+    font-size: 1.15rem;
+  }
+  .frontier-effort-modal label {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    margin-bottom: 1.25rem;
+    font-size: 0.85rem;
+  }
+  .frontier-effort-modal .modal-buttons { justify-content: flex-end; flex-wrap: wrap; }
+
   /* (TPT20) showActionConfirm({danger:true}) composes class="btn-confirm settings-row-btn-danger"
      — without this compound rule, .modal-buttons .btn-confirm above (higher specificity) wins
      and every "danger" confirm in the app (bulk delete, Terminate process/session, task-edit
@@ -14049,10 +14067,8 @@ img.agent-picker-icon {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* Agent default clears the level, so a rule sets it apart from the levels themselves; (TPT9457)
-   the Task Edit menu's Project default row is set apart from the models the same way. */
-.agent-picker-model--default,
-.agent-picker-effort--default {
+/* A rule sets the Task Edit menu's Project default row apart from named models. */
+.agent-picker-model--default {
   margin-bottom: 3px;
   border-bottom: 1px solid var(--c-border-input);
 }
@@ -14608,6 +14624,11 @@ body.left-nav-collapsed .task-edit-overlay--rail { left: 56px; }
 .modal-fields {
   --modal-field-control-height: 29px;
   --modal-field-control-radius: 4px;
+  /* (TPT9511) .modal-field-control's inline padding, and its chevron: the right stroke's distance
+     from the right edge and the room the right padding keeps free for both strokes. */
+  --modal-field-control-pad-x: 8px;
+  --modal-field-control-chevron-x: 10px;
+  --modal-field-control-chevron-room: 26px;
   display: flex; flex-direction: column; gap: 0;
 }
 .modal-field-row {
@@ -14637,6 +14658,114 @@ body.left-nav-collapsed .task-edit-overlay--rail { left: 56px; }
 .modal-fields .member-combo-input {
   height: var(--modal-field-control-height);
   border-radius: var(--modal-field-control-radius);
+}
+/* (TPT9511) One control for the Task Edit General tab. Every select, input, combobox and chip field
+   there — Sprint, Member Assignee, Agent, Permission mode, Cowboy-Coding mode, Tags, Dependencies —
+   carries .modal-field-control (task-edit-modal.js FIELD_CONTROL) and takes its whole box from it:
+   the height and radius above, the input border, the recessed --c-bg-sub-nav ground of the group
+   cards, one inline padding, the populated-value type size, and one chevron — the status select's
+   two diagonal strokes (TPT9120), drawn in --c-text rather than currentColor because the closed
+   member combo's input text is transparent. Each control fills its field column (width rule below),
+   so the controls of a group column share their left and right edges. A control keeps its own
+   content: Agent its icon, model and effort; Permission mode its shield; Member Assignee its avatar
+   layer. The chip fields (--chips) grow a line at a time when chips wrap and draw no chevron.
+   Hover, the keyboard focus ring and the disabled look are one rule each. Only Task Edit renders
+   the class: New Task, Settings, the session header and the bulk bar keep their own looks. */
+.modal-fields .modal-field-control {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  height: var(--modal-field-control-height);
+  margin: 0;
+  padding: 0 var(--modal-field-control-chevron-room) 0 var(--modal-field-control-pad-x);
+  overflow: hidden;
+  border: 1px solid var(--c-border-input);
+  border-radius: var(--modal-field-control-radius);
+  background-color: var(--c-bg-sub-nav);
+  background-image:
+    linear-gradient(to top right, transparent calc(50% - 1px), var(--c-text) calc(50% - 0.4px) calc(50% + 0.4px), transparent calc(50% + 1px)),
+    linear-gradient(to bottom right, transparent calc(50% - 1px), var(--c-text) calc(50% - 0.4px) calc(50% + 0.4px), transparent calc(50% + 1px));
+  background-size: 4px 4px;
+  background-repeat: no-repeat;
+  background-position: right calc(var(--modal-field-control-chevron-x) + 4px) center, right var(--modal-field-control-chevron-x) center;
+  color: var(--c-text);
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 400;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+  outline: none;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+.modal-fields .modal-field-control--chips {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px;
+  height: auto;
+  min-height: var(--modal-field-control-height);
+  padding: 3px var(--modal-field-control-pad-x);
+  overflow: visible;
+  background-image: none;
+  white-space: normal;
+  cursor: auto;
+}
+/* The chip field's own text input starts at the padding edge, where the others' text starts. */
+.modal-fields .modal-field-control--chips > input { padding-inline: 0; }
+/* Width rule: a control fills its field column — the row's second track — and so does the wrapper
+   a combobox, the Agent picker or the Permission mode listbox renders around it. */
+.task-edit-panel .modal-field-row > .sprint-combo,
+.task-edit-panel .modal-field-row > .member-combo,
+.task-edit-panel .modal-field-row > .agent-picker,
+.task-edit-panel .modal-field-row > .permission-mode-select {
+  display: block; width: 100%; max-width: 100%; min-width: 0; justify-self: stretch;
+}
+/* The keyboard ring of a picker (Agent, Permission mode, Cowboy-Coding mode); a text field shows
+   it while it has focus (Chrome matches :focus-visible on any focus of a text input, the read-only
+   Sprint input included), a chip field while its input has. A picker opened with the pointer shows
+   none: the Agent trigger's own :focus ring is cancelled here, and hover (next rule, later) still
+   lights its border. */
+.modal-fields .modal-field-control:focus:not(:focus-visible) { border-color: var(--c-border-input); box-shadow: none; }
+.modal-fields .modal-field-control:hover:not(:disabled) { border-color: var(--c-text-muted); }
+.modal-fields .modal-field-control:focus-visible:not(:disabled),
+.modal-fields .modal-field-control.modal-field-control--chips:focus-within {
+  outline: none; border-color: var(--c-primary-border); box-shadow: 0 0 0 3px var(--c-primary-light);
+}
+/* Disabled or read-only (a locked Agent picker has no disabled attribute; a read-only chip field
+   has a disabled input): half opacity, no chevron, no pointer. The member combo's display layer
+   fades the same way through .assignee-combobox--disabled. */
+.modal-fields .modal-field-control:disabled,
+.modal-fields .agent-picker--disabled > .modal-field-control,
+.modal-fields .modal-field-control--chips:has(> input:disabled) {
+  opacity: 0.5;
+  background-image: none;
+  cursor: not-allowed;
+}
+/* Agent: icon, agent, model and effort from the start edge (the model gives way first, TPT9457);
+   the shared chevron replaces the picker's caret. */
+.modal-fields .agent-picker-trigger.modal-field-control { display: flex; align-items: center; gap: 6px; }
+.modal-fields .modal-field-control .agent-picker-label { flex: 0 1 auto; }
+/* Permission mode: shield and label from the start edge, on one line; the shared chevron replaces
+   the listbox's own. */
+.modal-fields .permission-mode-select-trigger.modal-field-control { justify-content: flex-start; gap: 6px; }
+.modal-fields .modal-field-control .permission-mode-select-value { gap: 6px; overflow: hidden; }
+.modal-fields .modal-field-control .permission-mode-select-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
+.modal-fields .modal-field-control .agent-picker-caret,
+.modal-fields .modal-field-control .permission-mode-select-chevron { display: none; }
+/* One icon size in every control: the shield and the member avatar as the agent's 16px logo. */
+.modal-fields .modal-field-control .permission-mode-icon,
+.modal-fields .member-combo:has(> .modal-field-control) .member-avatar { width: 16px; height: 16px; }
+/* Member Assignee: the closed display layer sits inside the input's border, so it takes the
+   input's padding (avatar where the others' text starts, room for the chevron) and no ground of
+   its own — the input's ground and chevron show through it, and a disabled combo fades once. */
+.modal-fields .member-combo:has(> .modal-field-control) > .assignee-combobox-selection {
+  gap: 6px;
+  min-height: 0;
+  padding: 0 var(--modal-field-control-chevron-room) 0 var(--modal-field-control-pad-x);
+  border-radius: calc(var(--modal-field-control-radius) - 1px);
+  background: transparent;
 }
 /* C1207 — per-task /design mode checkbox, same row grid as the model selects above;
    justify-self keeps it from stretching across the 1fr column like a block element would. */
@@ -14946,43 +15075,9 @@ body.left-nav-collapsed .task-edit-overlay--rail { left: 56px; }
 
 .task-edit-panel .modal-field-row { grid-template-columns: 92px minmax(0, 1fr); gap: 8px; margin-bottom: 0; }
 .task-edit-panel .modal-field-row label { font-size: 0.78rem; line-height: 1.3; }
-.task-edit-panel .modal-field-row > select,
-.task-edit-panel .modal-field-row > .member-combo,
-.task-edit-panel .modal-field-row > .modal-tags,
-.task-edit-panel .modal-field-row > .modal-deps { width: 100%; box-sizing: border-box; }
-.task-edit-panel .modal-field-row > .sprint-combo,
-.task-edit-panel .modal-field-row > .agent-picker { justify-self: start; max-width: 100%; }
-/* (TPT9457) The Agent trigger names agent, model and effort; in a narrow panel it stops at the
-   field's width and the model's name gives way first (.agent-picker-model-tag ellipsis). */
-.task-edit-panel .modal-field-row > .agent-picker .agent-picker-trigger { max-width: 100%; }
-
-/* Controls sit on the group card in the recessed --c-bg-sub-nav fill (as in the New Task
-   composer). The assignee display layer overlays its input, so both must share the fill. */
-.task-edit-panel .modal-field-group select,
-.task-edit-panel .modal-field-group .sprint-combo-input,
-.task-edit-panel .modal-field-group .agent-picker-trigger,
-.task-edit-panel .modal-field-group .member-combo-input,
-.task-edit-panel .modal-field-group .assignee-combobox-selection,
-.task-edit-panel .modal-field-group .modal-tags,
-.task-edit-panel .modal-field-group .modal-deps { background: var(--c-bg-sub-nav); }
-.task-edit-panel .modal-field-group .modal-tags,
-.task-edit-panel .modal-field-group .modal-deps {
-  min-height: var(--modal-field-control-height, 29px); padding: 3px 6px;
-}
-.task-edit-panel .modal-field-group select:hover:not(:disabled),
-.task-edit-panel .modal-field-group .sprint-combo-input:hover:not(:disabled),
-.task-edit-panel .modal-field-group .agent-picker-trigger:hover,
-.task-edit-panel .modal-field-group .member-combo-input:hover:not(:disabled),
-.task-edit-panel .modal-field-group .modal-tags:hover,
-.task-edit-panel .modal-field-group .modal-deps:hover { border-color: var(--c-text-muted); }
-.task-edit-panel .modal-field-group select:focus-visible,
-.task-edit-panel .modal-field-group .sprint-combo-input:focus,
-.task-edit-panel .modal-field-group .agent-picker-trigger:focus-visible,
-.task-edit-panel .modal-field-group .member-combo-input:focus,
-.task-edit-panel .modal-field-group .modal-tags:focus-within,
-.task-edit-panel .modal-field-group .modal-deps:focus-within {
-  outline: none; border-color: var(--c-primary-border); box-shadow: 0 0 0 3px var(--c-primary-light);
-}
+/* (TPT9511) The controls' box, ground, hover, focus ring, disabled look and full-column width are
+   .modal-field-control's (C1298 block above). (TPT9457) The Agent trigger names agent, model and
+   effort; in a narrow column the model's name gives way first (.agent-picker-model-tag ellipsis). */
 
 /* Chips match the card: tags = .tag-badge, dependency keys = .id-badge. */
 .task-edit-panel .modal-tag-chip { padding: 1px 4px 1px 8px; font-size: 0.72rem; }
@@ -14992,6 +15087,10 @@ body.left-nav-collapsed .task-edit-overlay--rail { left: 56px; }
 }
 .task-edit-panel .modal-dep-chip .chip-remove { color: var(--c-text-muted); }
 .task-edit-panel .modal-dep-chip .chip-remove:hover { color: var(--c-primary-text); }
+/* (TPT9512) A read-only task's chips keep their remove button hidden: the end padding it needed
+   goes too, so the tag or key sits centred, as on the card's badges. */
+.task-edit-panel .modal-tag-chip:has(> .chip-remove[hidden]),
+.task-edit-panel .modal-dep-chip:has(> .chip-remove[hidden]) { padding-right: 8px; }
 
 @media (max-width: 720px) {
   .task-edit-overlay { padding: 10px; }
@@ -15025,10 +15124,6 @@ body.left-nav-collapsed .task-edit-overlay--rail { left: 56px; }
   .modal-scroll-body { padding: 0 12px 12px; }
   .modal-context-btns { padding: 8px 12px 10px; }
   .task-edit-panel .modal-field-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
-  .task-edit-panel .modal-field-row > .sprint-combo,
-  .task-edit-panel .modal-field-row > .agent-picker,
-  .task-edit-panel .modal-field-row .sprint-combo-input,
-  .task-edit-panel .modal-field-row .agent-picker-trigger { width: 100%; justify-self: stretch; }
   /* Manage actions collapse to icon-only pills (their title tooltips already name them);
      Start/Stop keep their labels since they are the primary run action. */
   .modal-actions-manage button { width: var(--modal-ctrl-h); padding: 0; }
@@ -15081,6 +15176,42 @@ body.left-nav-collapsed .task-edit-overlay--rail { left: 56px; }
   .people-filter-wrap::after,
   .people-filter-wrap.active::after,
   .people-filter-wrap:hover::after { background-color: ButtonText; }
+}
+
+/* (TPT9511) Forced colours compute the Task Edit field controls' gradient chevron (.modal-field-control)
+   to none, as they do the status selects' (TPT9127). The Cowboy-Coding select hands the arrow back to
+   the native control, which reserves its own room for it, so its right padding drops to the left
+   padding's value. The Agent and Permission mode triggers show their own carets again, drawn in
+   currentColor (the system button text), at the end edge. The Sprint and Member Assignee comboboxes
+   are text inputs with no native arrow, so their wrapper draws one with two FieldText border strokes.
+   A disabled control shows none, as outside forced colours. This block follows every rule it
+   overrides and wins at the same specificity or above. */
+@media (forced-colors: active) {
+  .modal-fields select.modal-field-control { appearance: auto; -webkit-appearance: auto; padding-right: var(--modal-field-control-pad-x); }
+  .modal-fields .agent-picker-trigger.modal-field-control,
+  .modal-fields .permission-mode-select-trigger.modal-field-control { padding-right: var(--modal-field-control-pad-x); }
+  .modal-fields .modal-field-control .agent-picker-caret,
+  .modal-fields .modal-field-control .permission-mode-select-chevron { display: block; margin-left: auto; }
+  .modal-fields .agent-picker--disabled > .modal-field-control .agent-picker-caret,
+  .modal-fields .modal-field-control:disabled .permission-mode-select-chevron { display: none; }
+  /* Forced colours paint the closed member input's transparent text, so its display layer takes an
+     opaque ground again and covers it. */
+  .modal-fields .member-combo:has(> .modal-field-control) > .assignee-combobox-selection { background-color: var(--c-bg-sub-nav); }
+  .modal-fields .sprint-combo:has(> .modal-field-control:not(:disabled))::after,
+  .modal-fields .member-combo:has(> .modal-field-control:not(:disabled))::after {
+    content: '';
+    position: absolute;
+    z-index: 3;
+    top: 50%;
+    right: calc(var(--modal-field-control-chevron-x) + 1px);
+    width: 5px;
+    height: 5px;
+    margin-top: -4px;
+    border: solid FieldText;
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(45deg);
+    pointer-events: none;
+  }
 }
 
 /* C1310 — task-specific metadata composition. Shared controls retain their edit-modal

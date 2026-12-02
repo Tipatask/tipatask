@@ -6,10 +6,9 @@ const path = require('node:path');
 const { computeDeviceSessionCap, DEVICE_SESSION_CAP_MAX } = require('./process-group');
 const MiB = 1024 ** 2, GiB = 1024 ** 3;
 const DEVICE_DIRECTORY = path.join(os.homedir(), '.tipatask');
+const CODEX_UNKNOWN_DEFAULT_MIB = 2048;
 // These are pilot safety floors, not a statement of hardware capacity. Projects
 // cannot override this device file; the existing project session cap still applies.
-// The memory defaults are sized against the 1024 MiB per-session estimate of the static
-// cap (computeDeviceSessionCap), so they block starts when memory runs short, not before.
 const FIELDS = {
   mode: ['MODE', 'ramp', ['static', 'pressure', 'ramp']],
   ceiling: ['CEILING', null, 1, 32],
@@ -72,8 +71,11 @@ function resolveAdmissionPolicy({ env = process.env, directory, hardware, read =
   out.ceiling = out.mode === 'static' ? staticCap : out.mode === 'ramp' ? out.rampCeiling : out.ceiling ?? staticCap;
   out.fallbackCap = Math.min(out.fallbackCap ?? staticCap, staticCap, out.ceiling);
   out.unknownMiB = Math.max(out.unknownMiB, out.ordinaryMiB);
+  out.codexUnknownMiB = out.sources.unknownMiB === 'default'
+    ? Math.max(out.unknownMiB, CODEX_UNKNOWN_DEFAULT_MIB) : out.unknownMiB;
   out.swapReopenMiB = Math.min(out.swapReopenMiB, out.swapCloseMiB);
-  out.fingerprint = JSON.stringify(Object.fromEntries(Object.keys(FIELDS).map(key => [key, out[key]])));
+  out.fingerprint = JSON.stringify({ ...Object.fromEntries(Object.keys(FIELDS).map(key => [key, out[key]])),
+    codexUnknownMiB: out.codexUnknownMiB });
   return out;
 }
 
@@ -81,7 +83,8 @@ function resolveAdmissionPolicy({ env = process.env, directory, hardware, read =
 // Old telemetry records have no admissionClass and cannot establish comparability.
 function estimatePeak(policy, session, history = []) {
   const kind = session.admissionClass === 'ordinary' ? 'ordinary' : 'unknown';
-  const floor = (kind === 'ordinary' ? policy.ordinaryMiB : policy.unknownMiB) * MiB;
+  const unknownMiB = session.taskAgent === 'codex' ? policy.codexUnknownMiB : policy.unknownMiB;
+  const floor = (kind === 'ordinary' ? policy.ordinaryMiB : unknownMiB) * MiB;
   const peaks = history.filter(r => r.completeLifetime && r.reason === 'completed'
     && r.provider === session.taskAgent && r.workload === 'terminal' && r.admissionClass === kind
     && Number.isSafeInteger(r.peakRssBytes) && r.peakRssBytes >= 0).map(r => r.peakRssBytes).sort((a, b) => a - b);
@@ -159,11 +162,14 @@ function decideAdmission({ policy, state, telemetry, now, running, reservedBytes
   const required = reserve + policy.burstMiB * MiB + peakGapBytes + reservedBytes + estimateBytes;
   const margin = required + policy.recoveryExtraMiB * MiB;
   // A ramp step budgets one more session, not the unspent peaks of every live
-  // session. Keep the full budget at the ceiling and in pressure mode.
+  // session. Starts within the base cap still need the full reservation budget.
   const rampStepRequiredBytes = reserve + policy.burstMiB * MiB + estimateBytes + policy.recoveryExtraMiB * MiB;
+  const floor = projectCapFloor(policy, projectCap);
+  const insideRampBase = ramp && running < Math.max(policy.staticCap, floor);
   const belowRampCeiling = ramp && (state.rampCap ?? policy.staticCap) < policy.rampCeiling;
-  const headroomRequired = belowRampCeiling ? rampStepRequiredBytes : required;
-  const recoveryRequired = belowRampCeiling ? rampStepRequiredBytes : margin;
+  const useStepBudget = belowRampCeiling && !insideRampBase;
+  const headroomRequired = useStepBudget ? rampStepRequiredBytes : required;
+  const recoveryRequired = useStepBudget ? rampStepRequiredBytes : margin;
   // Quiet means: fresh coordinated normal-pressure host and process telemetry, a fully
   // observed minute with swap-outs under the reopen threshold, and headroom above the
   // admission threshold plus the recovery margin, held since `since` for `windowMs`.
@@ -176,12 +182,8 @@ function decideAdmission({ policy, state, telemetry, now, running, reservedBytes
   };
   const recover = () => { if (state.alarm && quietFor(state.normalSince, policy.recoveryMs)) state.alarm = null; };
   if (ramp) {
-    // Ramp evaluates alarms, recovery and the step BEFORE the cap check so an alarm
-    // still clears (and the cap still drops) while starts under the static floor
-    // are being admitted. Any alarm, stale host/process telemetry or coordination
-    // doubt drops straight back to the static cap; with the window restart above, a
-    // raise needs one whole window coordinated with fresh process telemetry, not just
-    // the step moment, and starts a fresh one.
+    // Evaluate alarms and recovery even when the cap blocks a start. An alarm, stale
+    // telemetry or coordination doubt resets the ramp and its quiet window.
     latchHeadroom(); recover();
     if (!observation.fresh || !processFresh || !coordinated || state.alarm) state.rampCap = null;
     else if (quietFor(state.normalSince, policy.rampStepMs, rampStepRequiredBytes)) {
@@ -204,7 +206,6 @@ function decideAdmission({ policy, state, telemetry, now, running, reservedBytes
   // A project cap standing in for the static cap raises only this request's cap. The shared
   // ramp state above keeps stepping from the hardware cap, so no other project inherits it,
   // and its next step is no promise for a request already above it.
-  const floor = projectCapFloor(policy, projectCap);
   const cap = Math.max(deviceCap, floor);
   const result = { allowed: false, reason: null, cap, deviceCap, mode: dynamic ? 'pressure' : ramp ? 'ramp' : 'static',
     fallback: policy.mode === 'pressure' && !dynamic, swapBytes: observation.swapBytes,
@@ -215,10 +216,9 @@ function decideAdmission({ policy, state, telemetry, now, running, reservedBytes
   if (projectBlocked) return reject('project-cap');
   if (running >= cap) return reject('device-cap');
   if (policy.mode === 'static' && !state.alarm) return { ...result, allowed: true };
-  // The static floor (or a project cap standing in for it) never consults memory, exactly
-  // as static mode: an alarm only closes the ramp slots above it.
-  if (ramp && running < Math.max(policy.staticCap, floor)) return { ...result, allowed: true };
   if (state.alarm) return reject(state.alarm);
+  // Base ramp slots skip spacing and can use the static count when host telemetry is unavailable.
+  if (insideRampBase) return { ...result, allowed: true };
   if (dynamic && observation.swapBytes === null) return reject('swap-history');
   if ((policy.mode === 'pressure' || ramp) && state.lastStartAt !== null && now - state.lastStartAt < policy.startIntervalMs) {
     result.retryAfterMs = policy.startIntervalMs - (now - state.lastStartAt); return reject('spacing');

@@ -19,7 +19,16 @@ test('actual terminal launch passes fresh project settings through the real Code
   const oldHome = process.env.CODEX_HOME;
   process.env.CODEX_HOME = path.join(root, 'seed');
   t.after(() => { if (oldHome === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = oldHome; });
+  const config = require('./config');
+  const registry = require('./task-agent/model-registry');
+  const userData = config.USER_DATA_ROOT;
+  config.USER_DATA_ROOT = root;
+  registry._resetForTest();
+  t.after(() => { config.USER_DATA_ROOT = userData; registry._resetForTest(); });
   const agent = getTaskAgent('codex');
+  t.mock.method(agent, 'probeModels', async () => ({
+    models: [{ id: 'native' }], defaults: { model: 'native', effort: 'low' },
+  }));
   t.mock.method(agent, 'cachedDetect', async () => ({ available: true }));
   // (TPT571) The kickoff is paste-injected from spec.initialPrompt after boot, not an argv entry —
   // observe the REAL spawn spec on its way through, rather than pty.spawn's argv.
@@ -51,6 +60,8 @@ test('actual terminal launch passes fresh project settings through the real Code
     const prompt = spec.kickoffFile ? fs.readFileSync(spec.kickoffFile, 'utf8') : spec.initialPrompt;
     assert.ok(captured.args.every((a) => !a.includes('Work on task')), 'kickoff must not be a positional argv entry');
     assert.equal(captured.options.cwd, root);
+    const launchConfig = fs.readFileSync(path.join(captured.options.env.CODEX_HOME, 'config.toml'), 'utf8');
+    assert.equal(require('toml').parse(launchConfig).model_reasoning_effort, 'low', 'cold launch inherits discovered effort');
     assert.equal(prompt.includes('`git merge task/'), !!merge);
     assert.match(prompt, /tipatask-local complete_task/);
     assert.equal(session.vcsContext.vcs.merge, !!merge);

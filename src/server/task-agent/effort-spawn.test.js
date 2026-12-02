@@ -15,6 +15,7 @@ const BaseTaskAgent = require('./base-agent');
 const ClaudeAgent = require('./claude-agent');
 const CodexAgent = require('./codex-agent');
 const PiAgent = require('./pi-agent');
+const registry = require('./model-registry');
 const { codexEffortArgs, toCodexEffort } = require('../codex-env');
 
 function makeProjectDir(cfg) {
@@ -84,7 +85,7 @@ test('Claude: env only when the installed CLI does not list --effort', async (t)
   assert.ok(!spec.args.includes('--effort'));
 });
 
-test('Claude: no effort set leaves env and args untouched (and never probes)', async (t) => {
+test('Claude: no discovered effort delegates to the CLI without a flag', async (t) => {
   const original = ClaudeAgent._cliSupportsEffortFlag;
   let probed = false;
   ClaudeAgent._cliSupportsEffortFlag = async () => { probed = true; return true; };
@@ -100,6 +101,23 @@ test('Claude: no effort set leaves env and args untouched (and never probes)', a
     assert.ok(!spec.args.includes('--effort'));
   }
   assert.equal(probed, false);
+});
+
+test('Claude: a task without effort spawns with the discovered native level', async t => {
+  const dir = makeProjectDir({});
+  const cfg = { ...CLAUDE_CONFIG, USER_DATA_ROOT: dir };
+  const agent = new ClaudeAgent();
+  registry._resetForTest();
+  t.after(() => { registry._resetForTest(); fs.rmSync(dir, { recursive: true, force: true }); });
+  t.mock.method(agent, 'probeModels', async () => ({
+    models: [{ id: 'opus' }], defaults: { model: 'opus', effort: 'xhigh' },
+  }));
+  withEffortProbe(t, true);
+  await agent.getAvailableModels(cfg);
+  const spec = await agent.getSpawnSpec(cfg, 'Work on task C1.', 'C1', { projectPath: dir, task: {} });
+  assert.equal(spec.env.CLAUDE_CODE_EFFORT_LEVEL, 'xhigh');
+  assert.equal(spec.args[spec.args.indexOf('--effort') + 1], 'xhigh');
+  assert.equal(agent.resolveEffort({ effort: 'low' }, cfg), 'low');
 });
 
 test('toCodexEffort maps max to xhigh and passes the rest through', () => {
@@ -127,37 +145,42 @@ test('Codex: task effort replaces the default model_reasoning_effort, max -> xhi
   }), 'utf8');
   process.env.CODEX_HOME = globalCodexHome;
   const cfg = { CODEX_BIN: 'codex', PROJECT_ROOT: projectRoot, USER_DATA_ROOT: dir };
+  const agent = new CodexAgent();
+  registry._resetForTest();
+  t.after(registry._resetForTest);
+  t.mock.method(agent, 'probeModels', async () => ({
+    models: [{ id: 'test-model' }], defaults: { model: 'test-model', effort: 'max' },
+  }));
+  await agent.getAvailableModels(cfg);
 
   const cases = [
-    [undefined, 'model_reasoning_effort="high"'],
-    [{ effort: null }, 'model_reasoning_effort="high"'],
+    [undefined, 'model_reasoning_effort="max"'],
+    [{ effort: null }, 'model_reasoning_effort="max"'],
     [{ effort: 'low' }, 'model_reasoning_effort="low"'],
     [{ effort: 'medium' }, 'model_reasoning_effort="medium"'],
     [{ effort: 'high' }, 'model_reasoning_effort="high"'],
     [{ effort: 'max' }, 'model_reasoning_effort="xhigh"'],
   ];
   for (const [task, expected] of cases) {
-    const spec = await new CodexAgent().getSpawnSpec(cfg, 'Work on task TPT99.', '', { projectPath: projectRoot, task });
+    const spec = await agent.getSpawnSpec(cfg, 'Work on task TPT99.', '', { projectPath: projectRoot, task });
     assert.deepEqual(effortArgPairs(spec.args), [], `task=${JSON.stringify(task)}`);
     assert.equal(require('toml').parse(fs.readFileSync(path.join(spec.env.CODEX_HOME, 'config.toml'), 'utf8')).model_reasoning_effort, expected.split('"')[1]);
   }
 });
 
-test('Pi: effort leaves the spawn spec unchanged', async (t) => {
-  const dir = makeProjectDir({ PI_MODEL: 'openrouter/test-model', OPENROUTER_API_KEY: 'k' });
+test('Pi requires both task picks and passes every supported effort to --thinking', async t => {
+  const model = 'openrouter/test-model';
+  const dir = makeProjectDir({ PI_MODEL: model });
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const cfg = { PI_MODEL: 'openrouter/test-model', SIMPLE_MODE: true, PROJECT_ROOT: '/fallback/global/project', USER_DATA_ROOT: os.tmpdir() };
-  const origDebug = console.debug;
-  const debugLines = [];
-  console.debug = (...a) => { debugLines.push(a.join(' ')); };
-  t.after(() => { console.debug = origDebug; });
+  const cfg = { SIMPLE_MODE: true, PROJECT_ROOT: dir, USER_DATA_ROOT: dir };
   const agent = new PiAgent();
-  // Both spawns carry a task, so the effort is the only difference: a task in opts adds its own
-  // prompt lines, which a spawn without one does not have.
-  const plain = await agent.getSpawnSpec(cfg, 'Work on task C1.', 'C1', { projectPath: dir, task: { effort: null } });
-  const withEffort = await agent.getSpawnSpec(cfg, 'Work on task C1.', 'C1', { projectPath: dir, task: { effort: 'high' } });
-  assert.deepEqual(withEffort.args, plain.args);
-  assert.deepEqual(withEffort.env, plain.env);
-  assert.equal(withEffort.command, plain.command);
-  assert.ok(debugLines.some(l => /effort=high ignored/.test(l)), 'debug note expected');
+  const spawn = task => agent.getSpawnSpec(cfg, 'Work on C1.', 'C1', { projectPath: dir, model, task });
+  for (const [task, missing] of [[{}, 'both'], [{ piModel: ' ', effort: 'max' }, 'model'], [{ piModel: model }, 'effort'], [{ piModel: model, effort: 'inherit' }, 'effort']]) {
+    await assert.rejects(spawn(task), { reasonCode: `pi_pick_${missing}` });
+  }
+  for (const effort of ['low', 'medium', 'high', 'max']) {
+    const spec = await spawn({ piModel: model, effort });
+    assert.equal(spec.args[spec.args.indexOf('--model') + 1], model);
+    assert.equal(spec.args[spec.args.indexOf('--thinking') + 1], effort);
+  }
 });

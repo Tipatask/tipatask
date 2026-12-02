@@ -591,7 +591,9 @@ function removeBracedJsonBlock(text) {
 
 // ── Sprint combo-box helpers ──
 
-export function renderSprintCombobox({ id, current, keys, variant, includeBacklog = false, globalMaxKey } = {}) {
+// `inputClass` adds a host's own classes to the input, e.g. the Task Edit modal's shared field
+// control (TPT9511); the combobox's own wiring keys on .sprint-combo-input only.
+export function renderSprintCombobox({ id, current, keys, variant, includeBacklog = false, globalMaxKey, inputClass = '' } = {}) {
   const sorted = [...(keys || [])].map(Number).filter(k => Number.isFinite(k) && k > 0).sort((a, b) => a - b);
   const maxKey = Math.max(sorted.length ? sorted[sorted.length - 1] : 0, globalMaxKey ?? 0);
   const newLabel = groupNewLabel(maxKey + 1);
@@ -626,7 +628,9 @@ export function renderSprintCombobox({ id, current, keys, variant, includeBacklo
   const placeholderAttr = variant !== 'pill' && !inputVal ? ' placeholder="-- Select --"' : '';
   const valueAttr = inputVal ? ` value="${inputVal}"` : '';
 
-  return `<div class="sprint-combo sprint-combo--${variant}" data-id="${id}" data-current="${currentStr}"><input class="sprint-combo-input" type="text"${inputIdAttr} readonly${valueAttr}${placeholderAttr}><div class="sprint-combo-dropdown" hidden>${backlogItem}<div class="sprint-combo-item sprint-combo-item--new" data-value="__new__">${newLabel}</div>${visibleItems}${hiddenItems}</div></div>`;
+  const inputClassAttr = inputClass ? ` ${escapeAttr(inputClass)}` : '';
+
+  return `<div class="sprint-combo sprint-combo--${variant}" data-id="${id}" data-current="${currentStr}"><input class="sprint-combo-input${inputClassAttr}" type="text"${inputIdAttr} readonly${valueAttr}${placeholderAttr}><div class="sprint-combo-dropdown" hidden>${backlogItem}<div class="sprint-combo-item sprint-combo-item--new" data-value="__new__">${newLabel}</div>${visibleItems}${hiddenItems}</div></div>`;
 }
 
 export function initSprintCombobox(combo, { onSelect }) {

@@ -6,7 +6,7 @@ import { queueReasonText } from './queue-reason.js';
 import { startFailureText, refusedStartTasks } from './terminal-frame-text.js';
 import { trackQueuedStart } from './queued-start-rollback.js';
 import { isTaskDiscussing } from './discuss-lock.js';
-import { DRAFT_KEY_TASK, ensureAgentModels, agentModelOptions, CHAT_BUBBLE_SVG, EFFORT_LEVELS, EFFORT_LABELS } from './constants.js';
+import { DRAFT_KEY_TASK, ensureAgentModels, agentModelOptions, agentModelDefaults, systemEffortPick, CHAT_BUBBLE_SVG, DEFAULT_EFFORT, EFFORT_LEVELS, EFFORT_LABELS } from './constants.js';
 import {
   statusNames, statusLabel, statusColor, statusRoleToken, WORKFLOW_COLOR_SWATCHES,
   isActiveName, isClosedName, isInProgressName, isCompleteName, isCanceledName, isStartName,
@@ -20,7 +20,7 @@ import { escapeAttr, insertAtCursor, setValueKeepingCaret, markTruncatedCards, l
 import { computeTierWindow, HIDE_CLASS } from './sprint-tier-visibility.js';
 import { isStatusRowChecked } from './status-filter-select.js';
 import { buildWsUrl, terminateTaskSession, resumePausedTaskSession } from './ws-client.js';
-import { CLAUDE_SVG, CLAUDE_BADGE_SVG, CODEX_BADGE_SVG, PI_BADGE_SVG, HUMAN_BADGE_SVG, renderAgentBadge, renderEffortBadge, renderMemberBadge, renderSprintBadgeLabel, renderCard, refreshCard, regroupCardToSprint, regroupMovedCard, regroupNeedsReload, canStartTaskCard, isTaskReadOnly, taskEditLockReason, applyTaskPatch, removeCardFromDom, focusBoardControl, isDepsBlocked, hasUnmetDeps, unmetDependencyKeys, hasTaskSession, deferUntilDragEnds, syncExpandedOverlay, dependencyKeyMarkup, dependencyKeysMarkup, syncDependencyKeys } from './task-card.js';
+import { CLAUDE_SVG, CLAUDE_BADGE_SVG, CODEX_BADGE_SVG, PI_BADGE_SVG, HUMAN_BADGE_SVG, taskAgentModelAndEffort, renderAgentBadge, renderEffortBadge, renderMemberBadge, renderSprintBadgeLabel, renderCard, refreshCard, regroupCardToSprint, regroupMovedCard, regroupNeedsReload, canStartTaskCard, isTaskReadOnly, taskEditLockReason, applyTaskPatch, removeCardFromDom, focusBoardControl, isDepsBlocked, hasUnmetDeps, unmetDependencyKeys, hasTaskSession, deferUntilDragEnds, syncExpandedOverlay, dependencyKeyMarkup, dependencyKeysMarkup, syncDependencyKeys } from './task-card.js';
 import { buildSubtasksLabel, closedDelta, applyChildStatusDelta, countChildProgress } from './subtask-count.js';
 import { sessionButtonMode, SESSION_BUTTON_MODES } from './session-button-state.js';
 import { createMemberCache } from './member-cache.js';
@@ -42,6 +42,7 @@ import { groupNoun, groupTitle, groupShowMore, groupLoadMore, groupEmpty, groupP
 // The Create header is shared by Objective chat and New Task without a board/chat import cycle.
 import { renderComposerHeader } from './composer-header.js';
 import { showActionConfirm } from './action-confirm.js';
+import { isFrontierMaxPick, maybeShowFrontierBypassNotice, maybeShowFrontierEffortNotice, maybeShowFrontierPickNotice } from './frontier-effort-notice.js';
 import { humanInProgressRows } from './human-task-rows.js';
 export { showActionConfirm };
 import { clearAttention, dismissLostSession, mergeSessionsSnapshot, syncAttentionClasses } from './attention-state.js';
@@ -53,9 +54,9 @@ import { formSprintValue } from './new-task-sprint.js';
 import { VCS_TYPES, VCS_GIT_FLAGS, buildVcsPatchBody } from './vcs-form.js';
 import { shouldTypeToFilter } from './type-to-filter.js';
 import { fitTopNav, resetTopNavFit, firstWord } from './top-nav-fit.js';
-export { fitTopNav };
-import { piTaskModelIds, piOnlyToolLess, piTaskPinHint } from './pi-task-models.js';
-import { hasBulkChanges, stagedBulkFields, stageBulkField, stageBulkAgent, stageBulkModel, stageBulkMenuPick, stageBulkDesignMode, resolveBulkAgentModel, bulkAgentChecks, bulkApplyWrites, splitBulkEditable, bulkCowboyBlockedTaskIds, BULK_EFFORT_AGENTS, BULK_MODEL_FIELDS } from './bulk-changes.js';
+export { fitTopNav, piTaskPickError };
+import { piTaskModelIds, piOnlyToolLess, piTaskPinHint, piTaskPickError } from './pi-task-models.js';
+import { hasBulkChanges, stagedBulkFields, stageBulkField, stageBulkAgent, stageBulkModel, stageBulkEffort, stageBulkMenuPick, stageBulkDesignMode, bulkAgentChecks, bulkApplyWrites, splitBulkEditable, bulkCowboyBlockedTaskIds, bulkFrontierBypassPick, BULK_EFFORT_AGENTS, BULK_MODEL_FIELDS } from './bulk-changes.js';
 import { rememberAgentPick, lastAgentPick, agentPickChecks } from './agent-pick-memory.js';
 import { taskEditLocked, isTaskEditRefusal } from './task-edit-rule.js';
 import { projectPermissionMode, setProjectPermissionMode } from './group-label.js';
@@ -68,7 +69,7 @@ import {
   registerTaskEditNavigation, syncTaskEditSessionButtons, replaceModalImageBlobUrl,
   openTaskWorkspace, registerTaskWorkspaceOpener, getOpenWorkspaceTaskId,
   // Builders shared with the New Task form (renderNewTaskForm / attachNewTaskFormHandlers).
-  _renderDepChip, _statusOptionsHtml, _agentModelControlHtml, _applyModalAgentModelVisibility,
+  piEffortFieldHtml, _renderDepChip, _statusOptionsHtml, _agentModelControlHtml, _applyModalAgentModelVisibility,
 } from './task-edit-modal.js';
 import { configureEmbedUploads, embedMenuHtml } from './embed-menu.js';
 
@@ -555,10 +556,12 @@ export function renderEmptyBoardContent() {
     </div>`;
 }
 
-// (C1245) Full field set for state.manualTaskState, defaulted from `src` (a
-// sessionStorage draft, or nothing for a fresh form). Shared by the draft-rehydrate
-// path below, ensureManualTaskState() (used by attachNewTaskFormHandlers), and the
-// render-time fallback — one place defines what a "fresh" New Task form looks like.
+function newTaskEffort(agent, effort) {
+  if (!BULK_EFFORT_AGENTS.includes(agent)) return null;
+  return EFFORT_LEVELS.includes(effort) ? effort : (lastAgentPick(agent).effort ?? (agent === 'pi' ? null : DEFAULT_EFFORT));
+}
+
+// Shared field defaults for a fresh New Task form and a restored draft.
 function _manualTaskStateFields(src = {}) {
   return {
     title: src.title || '',
@@ -576,7 +579,7 @@ function _manualTaskStateFields(src = {}) {
     claudeModel: src.claudeModel || null,
     codexModel: src.codexModel || null,
     piModel: src.piModel || null,
-    effort: src.effort || null,
+    effort: newTaskEffort(src.agentAssignee, src.effort),
     claudeDesignMode: !!src.claudeDesignMode,
     dependencies: Array.isArray(src.dependencies) ? src.dependencies : [],
   };
@@ -690,7 +693,7 @@ export function renderNewTaskForm(tasks, tierKeys, parentTaskKey = null) {
               </div>
               <div class="modal-field-row new-task-meta-row new-task-meta-row--wide"><label>${t('field.dependencies')}</label>
                 <div class="modal-deps">
-                  ${(s.dependencies || []).map(_renderDepChip).join('')}
+                  ${(s.dependencies || []).map(key => _renderDepChip(key)).join('')}
                   <input class="modal-dep-input" type="text" placeholder="${escapeAttr(t('field.addDepPlaceholder'))}" autocomplete="off">
                 </div>
               </div>
@@ -3589,30 +3592,35 @@ let _bulkFetchActiveSessions = null;
 let _bulkChanges = {};
 let _bulkApplying = false;
 
-// (TPT9212) The models the bulk agent menu offers for one agent — (TPT9456) the Model rows of
-// its flyout, `{ value, label, title, isLatest }` — and the project's configured default for it.
-// Claude and Codex list the model registry (agentModelOptions(): the live list once
-// GET /api/agent-models has answered, the static one before), each row titled with its id (when
-// the label differs) and description, and take CLAUDE_MODEL / CODEX_MODEL from GET /api/config —
-// 'opusplan' when Claude's is unset, the model its launches fall back to; an unset Codex default
-// ('') names none. Pi lists the rows a task can start on (_piModelOptions()), and its default is
-// the first: the row a start without a model runs. (TPT9457) The Task Edit modal's Agent menu
-// lists the same models (taskAgentMenu()), with the defaults of the project config it opened with.
-function _bulkModelSource(agent, cfg = _cachedProjectConfig || {}) {
+// An explicit project model overrides the machine's CLI default at launch.
+export function configuredAgentModel(agent, cfg = _cachedProjectConfig) {
+  const model = agent === 'claude' ? cfg?.CLAUDE_MODEL : agent === 'codex' ? cfg?.CODEX_MODEL : null;
+  return typeof model === 'string' ? model.trim() : '';
+}
+
+// The Task Edit and bulk menus share the same model rows, including a private
+// CLI default that is absent from the public catalog.
+function _bulkModelSource(agent, cfg = _cachedProjectConfig) {
   if (agent === 'claude' || agent === 'codex') {
+    const native = agentModelDefaults(agent);
+    const models = agentModelOptions(agent).map(m => ({
+      value: m.value,
+      label: m.label || m.value,
+      title: [m.label && m.label !== m.value ? m.value : '', m.description || ''].filter(Boolean).join('\n'),
+      isLatest: m.isLatest === true,
+    }));
+    if (native?.model && !models.some(row => row.value === native.model)) {
+      models.push({ value: native.model, label: native.model });
+    }
     return {
-      models: agentModelOptions(agent).map(m => ({
-        value: m.value,
-        label: m.label || m.value,
-        title: [m.label && m.label !== m.value ? m.value : '', m.description || ''].filter(Boolean).join('\n'),
-        isLatest: m.isLatest === true,
-      })),
-      configuredDefault: agent === 'claude' ? (cfg.CLAUDE_MODEL || 'opusplan') : (cfg.CODEX_MODEL || ''),
+      models,
+      configuredDefault: configuredAgentModel(agent, cfg),
+      defaults: native,
     };
   }
   if (agent === 'pi') {
     const rows = piTaskModelIds(state.objectiveProviders);
-    return { models: _piModelOptions(rows), configuredDefault: rows[0] || '' };
+    return { models: _piModelOptions(rows) };
   }
   return { models: [], configuredDefault: '' };
 }
@@ -3627,10 +3635,9 @@ function _piModelOptions(ids) {
   return ids.map(id => ({ value: id, label: seen.get(key(id)) > 1 ? id : shortModelName(id), title: id }));
 }
 
-// (TPT9212) The model the staged agent is saved with — what the Model select shows and Apply writes.
-function _bulkAgentModel(changes) {
-  const { models, configuredDefault } = _bulkModelSource(changes?.agent);
-  return resolveBulkAgentModel(changes?.agent, { picked: changes?.model, models, configuredDefault });
+// Bare agent picks save the resolved model and effort shown in the bulk trigger.
+function _bulkPicks(changes, agent, source) {
+  return bulkAgentChecks(changes, agent, { ...source, remembered: lastAgentPick(agent) });
 }
 
 // (TPT9212) Fresh copies of what _bulkModelSource() reads: Settings ▸ Agents can change a project
@@ -3655,6 +3662,8 @@ function _findTaskForBulkStart(id) {
     if (found) return found;
   }
 
+  const visible = state._lastVisibleTasks.find(task => task.id === id);
+  if (visible) return visible;
   const card = document.querySelector(`.card[data-id="${CSS.escape(id)}"]`);
   const agentPermissionMode = state.taskPermissionModeById.get(id) ?? null;
   if (!card) return { id, title: id, description: '', status: startName(), agentAssignee: null, assignee: null, agentPermissionMode };
@@ -3664,6 +3673,8 @@ function _findTaskForBulkStart(id) {
     description: card.querySelector('.card-desc')?.dataset.raw || '',
     status: card.dataset.status || startName(),
     agentAssignee: card.dataset.agentAssignee || null,
+    piModel: card.dataset.piModel || null,
+    effort: card.dataset.effort || null,
     assignee: card.dataset.assignee ? Number(card.dataset.assignee) : null,
     agentPermissionMode,
   };
@@ -3714,6 +3725,17 @@ const START_ERROR_TOAST_MS = 10000;
 // error toast per batch — every toast shares the same corner — lists the refused keys with the
 // terminal's own error text. `tasks` and `settled` line up: Promise.allSettled() over one start
 // per task, each resolving to startTerminalSession()'s { ok, message }.
+export function filterPiStarts(tasks) {
+  const errors = [];
+  const ready = tasks.filter(task => {
+    const message = piTaskPickError(task, t);
+    if (message) errors.push(`${task.id}: ${message}`);
+    return !message;
+  });
+  if (errors.length) showToast(errors.join('\n'), 'error', { durationMs: START_ERROR_TOAST_MS });
+  return ready;
+}
+
 export function toastStartFailures(tasks, settled) {
   const text = startFailureText(tasks.map((task, i) => ({ id: task.id, result: settled[i]?.value })));
   if (text) showToast(text, 'error', { durationMs: START_ERROR_TOAST_MS });
@@ -3849,6 +3871,7 @@ export function initBulkActionBar(onLoadAndRender, opts = {}) {
     const value = event.currentTarget.value;
     _bulkChanges = stageBulkField(_bulkChanges, 'permissionMode', value === '__project_default__' ? null : value);
     syncBulkChanges();
+    if (value === 'bypass' || value === '__project_default__') showBulkPermissionNotice(event.currentTarget);
   });
   // (TPT9322) Shown only beside a staged Bypass; stageBulkField() ignores a scope without one.
   bar.querySelector('.bulk-cowboy-select').addEventListener('change', (event) => {
@@ -3873,7 +3896,7 @@ export function initBulkActionBar(onLoadAndRender, opts = {}) {
       if (!ok) { startBtn.disabled = false; return; }
     }
 
-    const terminalAssigned = tasks.filter(_hasTerminalAgent);
+    const terminalAssigned = filterPiStarts(tasks.filter(_hasTerminalAgent));
     const humanAssigned = tasks.filter(t => t.agentAssignee === 'human');
     const unassigned = tasks.filter(t => !t.agentAssignee);
     let waitingForModal = false;
@@ -3890,7 +3913,7 @@ export function initBulkActionBar(onLoadAndRender, opts = {}) {
 
       if (unassigned.length > 0) {
         waitingForModal = true;
-        showBulkAgentStartModal(unassigned, async (choice) => {
+        showBulkAgentStartModal(unassigned, async (choice, picks) => {
           try {
             if (choice === 'human') {
               await Promise.allSettled(
@@ -3899,7 +3922,7 @@ export function initBulkActionBar(onLoadAndRender, opts = {}) {
             } else {
               const startedChosen = await Promise.allSettled(
                 unassigned.map(t => trackQueuedStart(t, async () => {
-                  await _patchBulkStartTask(t, { agent_assignee: choice, status: inProgressName() });
+                  await _patchBulkStartTask(t, { agent_assignee: choice, ...picks, status: inProgressName() });
                   if (!_bulkStartTaskSession) throw new Error('Session starter unavailable');
                   return _bulkStartTaskSession(t, choice);
                 }, { restoreAgent: true, agent: choice }))
@@ -3983,6 +4006,7 @@ export function initBulkActionBar(onLoadAndRender, opts = {}) {
   // (TPT9417) A view-only task (the API's can_edit false) gets no PATCH at all (bulkApplyWrites()),
   // and one the API refuses at write time (its can_edit was stale) is no failure: both are
   // reported as skipped once the other tasks are saved.
+  let modelRefresh;
   async function applyBulkChanges() {
     if (_bulkApplying) return;
     bar._flushBulkAssignee?.();
@@ -3990,7 +4014,7 @@ export function initBulkActionBar(onLoadAndRender, opts = {}) {
     const changes = { ..._bulkChanges };
     if (!selected.length || !hasBulkChanges(changes)) return;
     const rows = _bulkEditRows(selected);
-    const ids = splitBulkEditable(rows).editable;
+    const { editable: ids, viewOnly: skipped } = splitBulkEditable(rows);
     if (!ids.length) {
       showToast(t('bulk.allViewOnly'), 'error');
       return;
@@ -4032,17 +4056,27 @@ export function initBulkActionBar(onLoadAndRender, opts = {}) {
       : isBacklog ? 0
       : Number(changes.priority);
 
-    // (TPT9212) The model the agent menu names — (TPT9456) a flyout model pick, else the agent's
-    // resolved default — rides with the agent on every task that takes the agent change.
-    const model = changes.agent ? _bulkAgentModel(changes) : null;
-
     _bulkApplying = true;
     syncBulkChanges();
     showSavingIndicator();
     const failed = [];
     const refused = [];
-    const { writes, skipped } = bulkApplyWrites(changes, rows, { priority: newPriority, reassignable, model });
     try {
+      if (BULK_EFFORT_AGENTS.includes(changes.agent)) {
+        await modelRefresh;
+      }
+      const source = _bulkModelSource(changes.agent);
+      const { pick } = _bulkPicks(changes, changes.agent, source);
+      // A registry with no known level can only be reproduced by inheriting
+      // the CLI setting. Clear any old task override on the reassigned tasks.
+      if (changes.agent !== 'pi') changes.effort ??= pick.effort ?? (source.defaults ? 'inherit' : undefined);
+      const model = changes.agent === 'pi'
+        ? source.models.find(row => row.value === changes.model)?.value : pick.model;
+      const { writes, missing } = bulkApplyWrites(changes, rows, { priority: newPriority, reassignable, model });
+      if (missing) {
+        showToast(t(`terminal.error.ESTART.pi_pick_${missing}`), 'error');
+        return;
+      }
       // TPT3 — keep each PATCH response: a moved subtask can carry its objective parent
       // along (parentRescheduled), applied to the board below like the child's own move.
       const results = [];
@@ -4102,22 +4136,40 @@ export function initBulkActionBar(onLoadAndRender, opts = {}) {
     } finally {
       _bulkApplying = false;
       hideSavingIndicator();
+      syncBulkChanges();
     }
     if (failed.length) showToast(t('bulk.errApplyFailed', { ids: failed.join(', ') }), 'error');
     _toastBulkViewOnly([...skipped, ...refused]);
   }
 
-  // (TPT9159) Picking an agent only stages it; the "Change agent…" option unstages it. A
-  // selection where no task can change agent (all in progress or canceled) is refused at once,
-  // as before; Apply checks again against the selection it then has.
-  // (TPT9212) Another agent drops the model pick (stageBulkAgent()), so the new agent starts on
-  // its own default, and the picker repaints once fresh project defaults and models arrive.
-  // (TPT9323) A row pick stages the agent alone, so the tasks keep their own effort unless the
-  // same agent's level was already staged. (TPT9456) A model row of a flyout carries `model` and
-  // stages it with the agent; (TPT9497) an effort level of a model row carries that `model` and
-  // `effort` (a level, or null for Agent default): stageBulkMenuPick() stages all three at once.
-  // (TPT9498) A model row carries the effort its levels check too (bulkEffortMenu()), so a click
-  // on a model stages it with the effort last picked for it.
+  function stagedBulkAgentPick(changes) {
+    const agent = changes.agent;
+    if (agent !== 'claude' && agent !== 'codex') return {};
+    const source = _bulkModelSource(agent);
+    const { model, effort } = _bulkPicks(changes, agent, source).pick;
+    return { agent, model, effort: !effort || effort === 'inherit' ? source.defaults?.effort : effort };
+  }
+
+  function bulkNoticeTasks(ids = [...state.selectedCardIds]) {
+    return splitBulkEditable(_bulkEditRows(ids)).editable.map(_findTaskForBulkStart);
+  }
+
+  function showBulkPermissionNotice(returnFocus) {
+    const projectDefault = projectPermissionMode();
+    const stagedPick = stagedBulkAgentPick(_bulkChanges);
+    const match = bulkFrontierBypassPick(_bulkChanges, bulkNoticeTasks(), projectDefault, task => {
+      if (_bulkChanges.agent && !isAgentLocked(_bulkCardStatus(task.id))) return stagedPick;
+      return { agent: task.agentAssignee, ...taskAgentModelAndEffort(task) };
+    });
+    if (match) {
+      void maybeShowFrontierBypassNotice(match.agent, match.model, match.effort, {
+        task: match.task, projectDefault, returnFocus, allowUseHigh: false,
+      });
+    }
+  }
+
+  // Agent, model and effort rows stage the model and level carried by the pick.
+  // Apply rechecks task locks against the current selection.
   function stageAgent(agentId, { piModel = null, model, effort } = {}) {
     const ids = [...state.selectedCardIds];
     if (agentId && ids.length && ids.every(id => isAgentLocked(_bulkCardStatus(id)))) {
@@ -4129,37 +4181,38 @@ export function initBulkActionBar(onLoadAndRender, opts = {}) {
     // The trigger shows the staged agent, model and effort, so it is re-rendered from the record.
     rebuildAgentOptions();
     syncBulkChanges();
-    if (agentId && agentId !== 'human') {
-      void _refreshBulkModelSources().then(() => {
-        if (!bar.isConnected) return;
-        rebuildAgentOptions({ refresh: true });
+    const staged = _bulkChanges;
+    const pick = stagedBulkAgentPick(staged);
+    if (isFrontierMaxPick(pick.agent, pick.model, pick.effort)) {
+      const tasks = bulkNoticeTasks(ids).filter(task => !isAgentLocked(_bulkCardStatus(task.id)));
+      if (!tasks.length) return;
+      const projectDefault = projectPermissionMode();
+      const match = bulkFrontierBypassPick(staged, tasks, projectDefault, () => pick);
+      const returnFocus = () => bar.querySelector('#bulk-agent-trigger');
+      const notice = match
+        ? maybeShowFrontierBypassNotice(pick.agent, pick.model, pick.effort, { task: match.task, projectDefault, returnFocus })
+        : maybeShowFrontierEffortNotice(pick.agent, pick.model, pick.effort, { returnFocus });
+      void notice.then(useHigh => {
+        if (!useHigh || _bulkChanges !== staged) return;
+        rememberAgentPick(agentId, { effort: 'high' });
+        _bulkChanges = stageBulkEffort(staged, 'high');
+        rebuildAgentOptions();
         syncBulkChanges();
       });
     }
   }
 
-  // (TPT9323) The 2-in-1 menu: the flyout to the right of an agent row. (TPT9456) Each of
-  // Claude Code, Codex and Pi lists its models by name under a "Model" caption (_bulkModelSource():
-  // every registry model, every Pi row a task can start on); (TPT9497) each Claude Code and Codex
-  // model row then opens the Effort levels in a second flyout: Agent default (saved as a cleared
-  // effort) and the Task Edit modal's levels. `model` is the model the staged agent is saved with
-  // (the explicit pick, else its resolved default), checked in its flyout and named in the
-  // trigger; `effort` is the staged effort, checked under each of the staged agent's models:
-  // undefined when none is staged, null for Agent default. (TPT9457) The captions and levels come
-  // from agentFlyoutMenu(), shared with the Task Edit modal's Agent menu.
-  // (TPT9498) Every agent's flyouts open with their checks pre-loaded (`saved`,
-  // bulkAgentChecks()): the staged values first, then the picks remembered for this project
-  // (lastAgentPick()) — beside an agent that is not staged the model last picked for it, and
-  // under each model the effort last picked for that model.
+  // The model and effort tags describe the staged change. Each flyout also uses the project's
+  // remembered picks to fill in the check marks (bulkAgentChecks()).
   function bulkEffortMenu() {
     const models = {};
     const saved = {};
     for (const agent of Object.keys(BULK_MODEL_FIELDS)) {
       const source = _bulkModelSource(agent);
       models[agent] = source.models;
-      saved[agent] = bulkAgentChecks(_bulkChanges, agent, { ...source, remembered: lastAgentPick(agent) });
+      saved[agent] = _bulkPicks(_bulkChanges, agent, source);
     }
-    return agentFlyoutMenu({ models, model: _bulkAgentModel(_bulkChanges), effort: _bulkChanges.effort, saved });
+    return agentFlyoutMenu({ models, ...saved[_bulkChanges.agent]?.pick, saved });
   }
 
   // `refresh` is a board refresh (updateBulkActionBar()): (TPT9323) it leaves an open menu alone,
@@ -4361,6 +4414,14 @@ export function initBulkActionBar(onLoadAndRender, opts = {}) {
   });
 
   bar._rebuildAgentOptions = () => rebuildAgentOptions({ refresh: true });
+  bar._refreshBulkAgentOptions = () => {
+    modelRefresh = _refreshBulkModelSources();
+    void modelRefresh.then(() => {
+      if (!bar.isConnected || bar.hidden) return;
+      rebuildAgentOptions({ refresh: true });
+      syncBulkChanges();
+    });
+  };
   bar._syncBulkChanges = syncBulkChanges;
   bar._discardBulkChanges = discardBulkChanges;
   rebuildAgentOptions();
@@ -4368,13 +4429,6 @@ export function initBulkActionBar(onLoadAndRender, opts = {}) {
   syncBulkChanges();
   void ensureProjectMembers().then(() => {
     if (bar.isConnected) bar._refreshBulkAssigneePicker?.();
-  });
-  // (TPT9212) Warm the project defaults and the model registry, so the first agent pick already
-  // offers the live model list. (TPT9456) The flyouts list it, so the picker re-renders too.
-  void Promise.all([_ensureProjectConfig(), ensureAgentModels()]).then(() => {
-    if (!bar.isConnected) return;
-    rebuildAgentOptions({ refresh: true });
-    syncBulkChanges();
   });
 }
 
@@ -4463,7 +4517,9 @@ export function updateBulkActionBar() {
   if (!isBulkBarTab()) { hide(); return; }
   const count = state.selectedCardIds.size;
   if (count === 0) { hide(); return; }
+  const wasHidden = bar.hidden;
   bar.hidden = false;
+  if (wasHidden) bar._refreshBulkAgentOptions?.();
 
   bar.querySelector('.bulk-count').textContent = t('bulk.selected', { n: count });
   // Refresh static labels: the bar is built once, so a locale switch would
@@ -4557,7 +4613,8 @@ export function openAgentAssignModal(taskId, current, status, onLoadAndRender) {
   overlay.innerHTML = `
     <div class="agent-assign-modal">
       <h3 id="agent-assign-title">${t('modal.assignAgent')}</h3>
-      ${options.map(o => `
+      ${options.map((o, index) => `
+        ${o.id === 'pi' && options[index - 1]?.id !== 'pi' ? piEffortFieldHtml((current === 'pi' && card?.dataset.effort) || lastAgentPick('pi').effort) : ''}
         <button class="agent-assign-option${_agentPickerOptionMatches(o, current, currentPiModel) ? ' agent-assign-option--active' : ''}" data-value="${escapeAttr(o.id)}" data-pi-model="${escapeAttr(o.piModel || '')}"${o.title ? ` title="${escapeAttr(o.title)}"` : ''}>
           ${o.icon}
           <span>${escapeAttr(o.label)}</span>
@@ -4571,16 +4628,33 @@ export function openAgentAssignModal(taskId, current, status, onLoadAndRender) {
 
   overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) close(); });
 
+  let saving = false;
   overlay.querySelectorAll('.agent-assign-option').forEach(btn => {
     btn.addEventListener('click', async () => {
+      if (saving) return;
       const choice = btn.dataset.value;
       const piModel = choice === 'pi' ? (btn.dataset.piModel || null) : null;
-      close();
-      // (TPT9498) A Pi row names its model: the agent menus open on it next time.
-      if (piModel) rememberAgentPick('pi', { model: piModel });
       const patch = { agent_assignee: choice };
-      if (choice === 'pi') patch.pi_model = piModel;
-      await api.tasks.update(taskId, patch).catch(() => {});
+      if (choice === 'pi') {
+        const effort = overlay.querySelector('.pi-effort-select').value;
+        const missing = piTaskPickError({ agentAssignee: choice, piModel, effort }, t);
+        if (missing) { showToast(missing, 'error'); return; }
+        rememberAgentPick('pi', { model: piModel, effort });
+        Object.assign(patch, { pi_model: piModel, effort });
+      }
+      saving = true;
+      let saved;
+      try { saved = await api.tasks.update(taskId, patch); }
+      catch (err) { showToast(t('modal.errSave', { msg: err.message }), 'error'); return; }
+      finally { saving = false; }
+      if (overlay.isConnected) close();
+      if (saved?.agentAssignee === choice) {
+        const { model, effort } = taskAgentModelAndEffort(saved);
+        if (await maybeShowFrontierPickNotice(choice, model, effort, { task: saved, projectDefault: projectPermissionMode() })) {
+          try { await api.tasks.update(taskId, { effort: 'high' }); }
+          catch (err) { showToast(t('modal.errSave', { msg: err.message }), 'error'); }
+        }
+      }
       if (onLoadAndRender) await onLoadAndRender();
     });
   });
@@ -4590,13 +4664,15 @@ export function openAgentAssignModal(taskId, current, status, onLoadAndRender) {
 export function showBulkAgentStartModal(unassignedTasks, onConfirm, opts = {}) {
   const n = unassignedTasks.length;
   const agents = opts.agents || _taskStartAgentIds();
+  const options = agents.flatMap(agent => agent === 'pi' ? _taskAgentPickerOptions().filter(row => row.id === 'pi') : [agent]);
   const overlay = document.createElement('div');
   overlay.className = 'bulk-agent-start-overlay';
   overlay.innerHTML = `
     <div class="bulk-agent-start-modal">
       <h3 id="bulk-agent-start-title">${tc('board.startTasks', n)}</h3>
       <p class="bulk-agent-start-sub" id="bulk-agent-start-desc">${tc('modal.tasksNeedAgent', n)}</p>
-      <div class="bulk-agent-start-picker">${renderAgentPicker('bulkStartAgent', '', false, agents)}</div>
+      <div class="bulk-agent-start-picker">${renderAgentPicker('bulkStartAgent', '', false, options)}</div>
+      ${agents.includes('pi') ? piEffortFieldHtml(lastAgentPick('pi').effort) : ''}
       <div class="bulk-agent-start-actions">
         <button type="button" class="bulk-agent-start-cancel">${t('btn.cancel')}</button>
         <button type="button" class="bulk-agent-start-confirm" disabled>${t('btn.start')}</button>
@@ -4607,10 +4683,15 @@ export function showBulkAgentStartModal(unassignedTasks, onConfirm, opts = {}) {
   const pickerEl = overlay.querySelector('.agent-picker');
   const confirmBtn = overlay.querySelector('.bulk-agent-start-confirm');
   let chosenValue = '';
+  let chosenModel;
+  const effortSelect = overlay.querySelector('.pi-effort-select');
+  if (effortSelect) effortSelect.parentElement.hidden = true;
 
   initAgentPicker(pickerEl, {
-    onChange: (val) => {
+    onChange: (val, { piModel }) => {
       chosenValue = val;
+      chosenModel = piModel;
+      if (effortSelect) effortSelect.parentElement.hidden = val !== 'pi';
       confirmBtn.disabled = !val;
     },
   });
@@ -4643,8 +4724,13 @@ export function showBulkAgentStartModal(unassignedTasks, onConfirm, opts = {}) {
   overlay.querySelector('.bulk-agent-start-cancel').addEventListener('click', () => close(true));
   confirmBtn.addEventListener('click', () => {
     if (!chosenValue) return;
+    const effort = effortSelect?.value;
+    const missing = piTaskPickError({ agentAssignee: chosenValue, piModel: chosenModel, effort }, t);
+    if (missing) { showToast(missing, 'error'); return; }
+    const picks = chosenValue === 'pi' ? { pi_model: chosenModel, effort } : {};
+    if (chosenValue === 'pi') rememberAgentPick('pi', { model: chosenModel, effort });
     close();
-    onConfirm(chosenValue);
+    onConfirm(chosenValue, picks);
   });
 }
 
@@ -4913,15 +4999,7 @@ function _taskAgentMenuIds() {
   return ['human', 'claude', 'codex', ...(piOnlyToolLess(state.objectiveProviders) ? [] : ['pi'])];
 }
 
-// (TPT9457) The flyout options renderAgentPicker() takes as `menu`, shared by the bulk bar
-// (bulkEffortMenu() in initBulkActionBar()) and the Task Edit modal's Agent field
-// (taskAgentMenu()): the Model and Effort captions, the agents with an effort setting (Claude Code
-// and Codex, BULK_EFFORT_AGENTS), their levels (Agent default first, then EFFORT_LEVELS) and the
-// trigger's effort title. The caller passes each agent's models, the model the trigger names and
-// the effort it shows; renderAgentPicker() describes their shape. (TPT9497) `saved` maps an agent
-// to the { model, effort, efforts } its flyouts check whichever agent is current: the checked
-// model, and under each model the level `efforts` names for it, else `effort` (TPT9498,
-// agentPickChecks()). Without `saved` only the current agent's flyouts check anything.
+// Shared model and effort flyout options for Bulk Actions and Task Edit.
 function agentFlyoutMenu({ models = {}, model, effort, saved } = {}) {
   return {
     models,
@@ -4929,7 +5007,7 @@ function agentFlyoutMenu({ models = {}, model, effort, saved } = {}) {
     model,
     effortAgents: BULK_EFFORT_AGENTS,
     effortHeading: t('field.effort'),
-    levels: [{ value: '', label: t('effort.inherit') }, ...EFFORT_LEVELS.map(value => ({ value, label: t(EFFORT_LABELS[value]) }))],
+    levels: EFFORT_LEVELS.map(value => ({ value, label: t(EFFORT_LABELS[value]) })),
     effort,
     effortTagTitle: (level) => t('badge.effort', { level }),
     ...(saved ? { saved } : {}),
@@ -4945,61 +5023,49 @@ function _agentMenuModelName(rows, id) {
 }
 
 // (TPT9457) The Task Edit modal's Agent menu (renderAgentPicker() `menu`): the bulk bar's flyouts
-// (agentFlyoutMenu()) over the same models (_bulkModelSource()), each agent's list headed by a
+// (agentFlyoutMenu()) over the same models (_bulkModelSource()). Claude/Codex also offer a
 // "Project default (<model>)" row (value ''): the task then runs the project's default model for
-// its agent — CLAUDE_MODEL (else opusplan), CODEX_MODEL (else the Codex default) or Pi's first
-// task-capable row — which the row's `tag` names in the trigger. `model` is the task's own model
+// its agent — the project override or CLI default, named by the row's `tag`. `model` is the task's own model
 // for its agent (claudeModel, codexModel or piModel): null for the project default, undefined for
-// an agent without models. `effort` is its saved effort, null for Agent default. `projectConfig`
-// is the modal's own GET /api/config answer (the board's cached copy when it has none yet).
-// (TPT9497) `saved` checks every agent's flyouts, not the task's agent alone. (TPT9498) The
-// checks are pre-loaded from the task and from the picks remembered for this project
-// (lastAgentPick(), written by rememberAgentPick() on every model or effort pick), and the
-// task's own values win (agentPickChecks()):
-//   - the task's agent checks the task's model for it (null = Project default) and, under that
-//     model, the task's effort;
-//   - another agent checks the model last picked for it, when its flyout still offers it, else
-//     the model the task keeps for that agent — the one a pick of the agent's row runs;
-//   - every other model row checks the effort last picked for that model, else the task's
-//     effort, which a model pick then keeps (one tasks.effort column for both agents).
-// A model row is saved with the effort it checks (_wireAgentMenu() pickItem()), so each check
-// names what a click on its row saves. An agent row still sets the agent alone.
+// an agent without models. The trigger's effort tag describes the saved level. The current
+// model checks that level when set. Other models and tasks with no saved level check
+// their agent's remembered or system effort (agentPickChecks()).
 function taskAgentMenu(task, projectConfig) {
   const models = {};
   const saved = {};
   for (const [agent, field] of Object.entries(_TASK_MODEL_FIELDS)) {
-    const { models: rows, configuredDefault } = _bulkModelSource(agent, projectConfig || undefined);
-    const name = configuredDefault ? _agentMenuModelName(rows, configuredDefault) : t('modal.codexDefault');
-    models[agent] = rows.length ? [{ value: '', label: `${t('modal.projectDefault')} (${name})`, tag: name }, ...rows] : [];
+    const { models: rows, configuredDefault, defaults } = _bulkModelSource(agent, projectConfig || undefined);
+    const defaultModel = configuredDefault || defaults?.model;
+    const name = defaultModel ? _agentMenuModelName(rows, defaultModel) : '';
+    const label = name ? `${t('modal.projectDefault')} (${name})` : t('modal.projectDefault');
+    models[agent] = agent === 'pi' ? rows : rows.length ? [{ value: '', label, tag: name || label }, ...rows] : [];
     const effortAgent = BULK_EFFORT_AGENTS.includes(agent);
     saved[agent] = agentPickChecks({
+      agent,
       rows: models[agent].map(m => m.value),
       current: task?.agentAssignee === agent,
       model: task?.[field] || null,
-      effort: effortAgent ? (task?.effort || null) : undefined,
+      effort: task?.effort,
       remembered: lastAgentPick(agent),
+      defaults,
       effortAgent,
     });
   }
   const field = _TASK_MODEL_FIELDS[task?.agentAssignee];
-  return agentFlyoutMenu({ models, model: field ? (task[field] || null) : undefined, effort: task?.effort || null, saved });
+  const agent = task?.agentAssignee;
+  const effort = task?.effort || systemEffortPick(agent, agentModelDefaults(agent)?.effort);
+  return agentFlyoutMenu({ models, model: field ? (task[field] || null) : undefined, effort, saved });
 }
 
-// (TPT9457) One pick in the Task Edit modal's Agent menu, applied to its draft. A row sets the
-// agent alone: every agent keeps its own saved model and the task its effort, so switching away
-// and back loses neither. A Model row also sets that agent's model field ('' = Project default,
-// saved as null), and (TPT9497) an Effort level of a model row sets that model and the task's
-// effort (null = Agent default) with the agent, all three in one pick. (TPT9498) A Model row of
-// Claude Code or Codex carries an effort as well — the level its flyout checks: the one last
-// picked for that model, else the task's own (taskAgentMenu()) — so the model is saved with it.
-// A field already holding the picked value is left as it is, so a pick that changes nothing
-// leaves the draft clean.
+// Menu rows carry the model and effort resolved for the selected agent.
 function _applyAgentMenuPick(draft, value, { model, effort } = {}) {
   const set = (key, next) => { if ((draft[key] || null) !== next) draft[key] = next; };
   set('agentAssignee', value || null);
   const field = _TASK_MODEL_FIELDS[value];
   if (field && model !== undefined) set(field, model || null);
-  if (effort !== undefined && BULK_EFFORT_AGENTS.includes(value)) set('effort', effort || null);
+  if (BULK_EFFORT_AGENTS.includes(value) && (effort === null || effort === 'inherit' || EFFORT_LEVELS.includes(effort))) {
+    set('effort', effort === 'inherit' ? null : effort);
+  }
 }
 
 // ── (TPT9323) Flyouts of the 2-in-1 agent menu — the bulk bar's and (TPT9457) the Task Edit
@@ -5007,8 +5073,7 @@ function _applyAgentMenuPick(draft, value, { model, effort } = {}) {
 const _FLYOUT_CARET_SVG = '<svg class="agent-picker-flyout-caret" viewBox="0 0 6 10" width="6" height="10" fill="none" aria-hidden="true"><path d="M1 1l4 4-4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const _MENU_CHECK_SVG = '<svg class="agent-picker-check" viewBox="0 0 12 10" width="12" height="10" fill="none" aria-hidden="true"><path d="M1 5.2l3.4 3.3L11 1.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
-// Four rising bars with the level's rank filled (low 1 … max 4); Agent default leaves all four
-// faint. Colored per level by CSS, like the card's .effort-badge.
+// Four rising bars with the level's rank filled, in the same colors as the card badge.
 function _effortBarsSvg(value) {
   const rank = EFFORT_LEVELS.indexOf(value) + 1;
   const bars = [0, 1, 2, 3].map((i) => {
@@ -5018,16 +5083,19 @@ function _effortBarsSvg(value) {
   return `<svg class="agent-picker-effort-bars" viewBox="0 0 14 14" width="14" height="14" aria-hidden="true">${bars}</svg>`;
 }
 
-// `menu.levels` rows are { value, label }, value '' = Agent default; `level` is the staged
-// level of this row's agent: a level, null (Agent default) or undefined (none staged).
 function _effortLevelLabel(menu, level) {
-  return menu.levels?.find(row => (row.value || null) === (level ?? null))?.label || String(level ?? '');
+  return menu.levels?.find(row => row.value === level)?.label || level;
 }
 
-function _effortTagHtml(menu, level) {
-  const label = _effortLevelLabel(menu, level);
+function inheritedEffortLabel(agent) {
+  const native = agentModelDefaults(agent)?.effort;
+  return native ? `${t('agentSelect.default')} (${native})` : t('agentSelect.default');
+}
+
+function _effortTagHtml(menu, level, agent) {
+  const label = level === 'inherit' ? inheritedEffortLabel(agent) : _effortLevelLabel(menu, level);
   const title = menu.effortTagTitle ? menu.effortTagTitle(label) : label;
-  return `<span class="agent-picker-effort-tag agent-picker-effort-tag--${escapeAttr(level || 'default')}" title="${escapeAttr(title)}">${_effortBarsSvg(level)}<span class="agent-picker-effort-text">${escapeAttr(label)}</span></span>`;
+  return `<span class="agent-picker-effort-tag agent-picker-effort-tag--${escapeAttr(level)}" title="${escapeAttr(title)}">${_effortBarsSvg(level)}<span class="agent-picker-effort-text">${escapeAttr(label)}</span></span>`;
 }
 
 // (TPT9456) The model the staged agent is saved with, beside it in the trigger: the name its
@@ -5047,30 +5115,31 @@ function _flyoutGroupHtml(kind, heading, items) {
   return `<li class="agent-picker-submenu-section agent-picker-submenu-section--${kind}" role="none"><div class="agent-picker-submenu-heading" aria-hidden="true">${label}</div><ul class="agent-picker-submenu-group" role="group" aria-label="${label}">${items}</ul></li>`;
 }
 
-// (TPT9498) The level one model row's effort flyout checks: `checks.efforts` names it per model
-// value (null = Agent default), and a model it leaves out takes `checks.effort`. Undefined: none.
-function _checkedEffort(checks, modelValue) {
-  const efforts = checks?.efforts;
-  const key = modelValue || '';
-  return efforts && Object.hasOwn(efforts, key) ? efforts[key] : checks?.effort;
+// An empty attribute clears an old override when the menu has no level to check.
+function _checkedEffortAttr(pick) {
+  return ` data-checked-effort="${escapeAttr(pick?.effort ?? '')}"`;
 }
 
-// `models` rows are { value, label, title? }; `checks.model` is the checked id — the model the
+function _rowEffort(row) {
+  const level = row.dataset.checkedEffort;
+  return level === '' ? null : level;
+}
+
+// `models` rows are { value, label, title? }; `checks.pick.model` is the checked id — the model the
 // row's agent is saved with — or undefined when its flyout checks none. (TPT9457) A row with
-// value '' is the Task Edit menu's "Project default", checked when the model is null and set apart
-// like Agent default. (TPT9497) `effortMenuId` is the id of the effort flyout every row opens
+// value '' is the Task Edit menu's "Project default", checked when the model is null. (TPT9497) `effortMenuId` is the id of the effort flyout every row opens
 // (Claude Code and Codex): the row then carries a chevron and says so (aria-haspopup,
 // aria-expanded, aria-controls — the flyout is the list's sibling, not the row's child, see
 // _agentFlyoutHtml()). (TPT9498) Such a row also names the level its flyout checks, in
-// data-checked-effort ('' = Agent default; no attribute = none): _wireAgentMenu() moves the
+// data-checked-effort: _wireAgentMenu() moves the
 // shared flyout's check there when the row opens it, and saves the row's model with that level.
 function _modelItemsHtml(models, checks, effortMenuId = '') {
-  const model = checks?.model;
+  const model = checks.pick?.model;
   const popup = effortMenuId ? ` aria-haspopup="menu" aria-expanded="false" aria-controls="${escapeAttr(effortMenuId)}"` : '';
   return models.map((m) => {
     const checked = model !== undefined && (m.value || null) === (model || null);
-    const level = effortMenuId ? _checkedEffort(checks, m.value) : undefined;
-    const levelAttr = level === undefined ? '' : ` data-checked-effort="${escapeAttr(level || '')}"`;
+    const pick = checks.modelPicks?.[m.value];
+    const levelAttr = effortMenuId ? _checkedEffortAttr(pick) : '';
     const classes = `agent-picker-model${m.value ? '' : ' agent-picker-model--default'}${effortMenuId ? ' agent-picker-model--has-flyout' : ''}${checked ? ' active' : ''}`;
     return `<li class="${classes}" role="menuitemradio" aria-checked="${checked}"${popup} tabindex="-1" data-model="${escapeAttr(m.value)}"${levelAttr}${m.title ? ` title="${escapeAttr(m.title)}"` : ''}><span class="agent-picker-model-text">${escapeAttr(m.label || m.value)}</span>${checked ? _MENU_CHECK_SVG : ''}${effortMenuId ? _FLYOUT_CARET_SVG : ''}</li>`;
   }).join('');
@@ -5078,8 +5147,8 @@ function _modelItemsHtml(models, checks, effortMenuId = '') {
 
 function _effortItemsHtml(levels, level) {
   return (levels || []).map(({ value, label }) => {
-    const checked = level !== undefined && (value || null) === (level ?? null);
-    return `<li class="agent-picker-effort agent-picker-effort--${escapeAttr(value || 'default')}${checked ? ' active' : ''}" role="menuitemradio" aria-checked="${checked}" tabindex="-1" data-effort="${escapeAttr(value || '')}">${_effortBarsSvg(value)}<span class="agent-picker-effort-text">${escapeAttr(label)}</span>${checked ? _MENU_CHECK_SVG : ''}</li>`;
+    const checked = value === level;
+    return `<li class="agent-picker-effort agent-picker-effort--${escapeAttr(value)}${checked ? ' active' : ''}" role="menuitemradio" aria-checked="${checked}" tabindex="-1" data-effort="${escapeAttr(value)}">${_effortBarsSvg(value)}<span class="agent-picker-effort-text">${escapeAttr(label)}</span>${checked ? _MENU_CHECK_SVG : ''}</li>`;
   }).join('');
 }
 
@@ -5088,20 +5157,16 @@ function _effortItemsHtml(levels, level) {
 // opens the second: one effort flyout per agent (ul.agent-picker-submenu--effort, `effortMenuId`),
 // shared by its model rows and placed beside the one that opened it. It is the model list's
 // sibling, not a child of the model row: the list scrolls and would clip it, and a menuitemradio's
-// children are presentational. Pi has models only, so it stays one level deep. `checks` is the
-// { model, effort, efforts } the two flyouts check (undefined = none; a null model is Project
-// default, a null effort Agent default). (TPT9498) Each model row checks a level of its own
-// (_checkedEffort()): the effort last picked for that model, where `efforts` names one, else
-// `effort`, the one setting of the task (or of the staged change) a model pick keeps. The shared
-// effort flyout is rendered with the level of the checked model checked, and the check moves as
-// model rows open it (_wireAgentMenu() openEffort()). No models and no levels (Human, or Pi
-// before its rows are known): no flyout; levels without models to hang them on are the first
-// flyout themselves.
+// children are presentational. The shared effort flyout starts with the agent row's picked
+// level and moves the check when another model opens it.
 function _agentFlyoutHtml(menu, option, checks, effortMenuId) {
   const models = menu.models?.[option.id] || [];
-  const shown = models.length && checks.model !== undefined ? _checkedEffort(checks, checks.model) : checks.effort;
-  const levels = (menu.effortAgents || []).includes(option.id)
-    ? _flyoutGroupHtml('effort', menu.effortHeading, _effortItemsHtml(menu.levels, shown)) : '';
+  const shown = checks.pick?.effort;
+  const systemEffort = systemEffortPick(option.id, agentModelDefaults(option.id)?.effort);
+  const levelRows = shown === 'inherit' || systemEffort === 'inherit'
+    ? [...menu.levels, { value: 'inherit', label: inheritedEffortLabel(option.id) }] : menu.levels;
+  const levels = (option.id !== 'pi' || models.length) && (menu.effortAgents || []).includes(option.id)
+    ? _flyoutGroupHtml('effort', menu.effortHeading, _effortItemsHtml(levelRows, shown)) : '';
   const first = models.length ? _flyoutGroupHtml('model', menu.modelHeading, _modelItemsHtml(models, checks, levels ? effortMenuId : '')) : levels;
   if (!first) return '';
   const second = models.length && levels
@@ -5117,10 +5182,8 @@ function _agentFlyoutHtml(menu, option, checks, effortMenuId) {
 // its model and its effort. (TPT9456) `menu.models` maps an agent id to its models
 // ({ value, label, title? }), listed by name under the `menu.modelHeading` caption. (TPT9497)
 // Each model row of an agent in `menu.effortAgents` opens a second flyout with `menu.levels`
-// ({ value, label }, value '' = Agent default) under `menu.effortHeading`: a model row picks the
-// agent with that model, a level the agent with that model and that level. `menu.model` is the
-// model `currentValue` is saved with and `menu.effort` its staged effort — undefined when none is
-// staged, null for Agent default — both shown in the trigger after the agent and checked in its
+// ({ value, label }) under `menu.effortHeading`. A model row or level picks its agent, model
+// and checked or selected effort. `menu.model` and `menu.effort` are shown in the trigger and checked in its
 // flyouts; `menu.saved` ({ [agent]: { model, effort, efforts } }) names what an agent's flyouts
 // check instead, the current agent or not: the checked model, and under each model row the level
 // `efforts` names for it, else `effort` — (TPT9498) both menus pre-load it from the task or the
@@ -5135,7 +5198,9 @@ function _agentFlyoutHtml(menu, option, checks, effortMenuId) {
 // named "Agent": each row an option, the current one aria-selected, and the trigger says it opens
 // one (aria-haspopup="listbox", aria-expanded). Its rows take the same keys as a menu's
 // (initAgentPicker(), _wireAgentMenu()), without flyouts.
-export function renderAgentPicker(name, currentValue, disabled, agents, currentPiModel = null, { emptyLabel, menu = null } = {}) {
+// (TPT9511) `triggerClass` adds a host's own classes to the trigger, e.g. the Task Edit modal's
+// shared field control; every lookup here keys on .agent-picker-trigger only.
+export function renderAgentPicker(name, currentValue, disabled, agents, currentPiModel = null, { emptyLabel, menu = null, triggerClass = '' } = {}) {
   const allOpts = [
     { id: '', piModel: null, label: emptyLabel || t('agent.unassigned'), icon: '' },
     ...agents.map(_normalizeAgentPickerOption),
@@ -5153,17 +5218,20 @@ export function renderAgentPicker(name, currentValue, disabled, agents, currentP
   const modelTag = !menu || !cur.id || !Object.hasOwn(menu.models || {}, cur.id) ? ''
     : menu.model ? _modelTagHtml(curModels, menu.model)
       : menu.model === null && curModels.some(m => !m.value) ? _modelTagHtml(curModels, null) : '';
-  const effortTag = menu && (menu.effortAgents || []).includes(cur.id) && menu.effort !== undefined ? _effortTagHtml(menu, menu.effort) : '';
+  const effortTag = menu?.effortAgents?.includes(cur.id) && (menu.effort === 'inherit' || EFFORT_LEVELS.includes(menu.effort)) ? _effortTagHtml(menu, menu.effort, cur.id) : '';
   // (TPT9497) One effort flyout per agent row, named by an id its model rows point at.
   const effortMenuId = (agent) => `agent-picker-${String(name).replace(/[^\w-]/g, '')}-${agent}-effort`;
   const option = (o) => {
     const active = _agentPickerOptionMatches(o, currentValue, currentPiModel);
-    const checks = menu?.saved?.[o.id] || (active ? { model: menu?.model, effort: menu?.effort } : {});
+    const checks = menu?.saved?.[o.id] || (active && menu ? { pick: { model: menu.model, effort: menu.effort } } : {});
     const flyout = menu && o.id ? _agentFlyoutHtml(menu, o, checks, effortMenuId(o.id)) : '';
+    const pickModel = checks.pick?.model;
+    const modelAttr = pickModel === undefined ? '' : ` data-pick-model="${escapeAttr(pickModel ?? '')}"`;
+    const effortAttr = menu?.effortAgents?.includes(o.id) ? _checkedEffortAttr(checks.pick) : '';
     const rowAttrs = menu
       ? ` role="menuitem" tabindex="-1"${active ? ' aria-current="true"' : ''}${flyout ? ' aria-haspopup="menu" aria-expanded="false"' : ''}`
       : ` role="option" tabindex="-1" aria-selected="${active}"`;
-    return `<li class="agent-picker-option${active ? ' active' : ''}${flyout ? ' agent-picker-option--has-flyout' : ''}" data-value="${escapeAttr(o.id)}" data-pi-model="${escapeAttr(o.piModel || '')}"${o.title ? ` title="${escapeAttr(o.title)}"` : ''}${rowAttrs}>${o.icon}<span>${escapeAttr(o.label)}</span>${flyout}</li>`;
+    return `<li class="agent-picker-option${active ? ' active' : ''}${flyout ? ' agent-picker-option--has-flyout' : ''}" data-value="${escapeAttr(o.id)}" data-pi-model="${escapeAttr(o.piModel || '')}"${modelAttr}${effortAttr}${o.title ? ` title="${escapeAttr(o.title)}"` : ''}${rowAttrs}>${o.icon}<span>${escapeAttr(o.label)}</span>${flyout}</li>`;
   };
   // A disabled plain picker opens nothing, so its trigger announces no list.
   const popupAttrs = menu ? ' aria-haspopup="menu" aria-expanded="false"'
@@ -5171,7 +5239,7 @@ export function renderAgentPicker(name, currentValue, disabled, agents, currentP
   const listAttrs = menu ? ' role="menu"' : ` role="listbox" aria-label="${escapeAttr(t('field.agent'))}"`;
   return `
     <div class="agent-picker${disabledClass}${menu ? ' agent-picker--menu' : ''}" data-name="${escapeAttr(name)}" data-pi-model="${escapeAttr(currentPiModel || '')}"${titleAttr}>
-      <button type="button" class="agent-picker-trigger"${disabled ? ' tabindex="-1"' : ''}${popupAttrs}${titleAttr}>
+      <button type="button" class="agent-picker-trigger${triggerClass ? ` ${escapeAttr(triggerClass)}` : ''}"${disabled ? ' tabindex="-1"' : ''}${popupAttrs}${titleAttr}>
         ${cur.icon}<span class="agent-picker-label">${escapeAttr(cur.label)}</span>${modelTag}${effortTag}${_CARET_SVG}
       </button>
       <ul class="agent-picker-dropdown${menu ? ' agent-picker-dropdown--menu' : ''}"${listAttrs} hidden>
@@ -5287,11 +5355,8 @@ export function initAgentPicker(pickerEl, { onChange } = {}) {
     }
   });
 
-  // `extra` rides to onChange beside piModel — (TPT9456) { model } for a model row of a flyout,
-  // (TPT9497) { model, effort } for an effort level of a model row (a level, or null for Agent
-  // default), and (TPT9498) for a model row whose flyout checks a level. Focus left inside the
-  // closing menu goes back to the trigger (closeDropdown()).
-  function pick(opt, extra = {}) {
+  // Model and effort selections ride along with piModel to onChange.
+  function pick(opt, extra) {
     const value = opt.dataset.value;
     const piModel = value === 'pi' ? (opt.dataset.piModel || null) : null;
     // (TPT9498) A Pi row of a plain picker names its model: remembered like a menu's model row
@@ -5315,7 +5380,15 @@ export function initAgentPicker(pickerEl, { onChange } = {}) {
     }
     closeDropdown();
     hiddenInput.dispatchEvent(new Event('change', { bubbles: true }));
-    if (onChange) onChange(value, { piModel, ...extra });
+    if (onChange) {
+      const selected = { piModel, ...extra };
+      if (!extra) {
+        if (opt.dataset.pickModel !== undefined) selected.model = opt.dataset.pickModel;
+        const effort = _rowEffort(opt);
+        if (effort !== undefined) selected.effort = effort;
+      }
+      onChange(value, selected);
+    }
   }
 
   dropdown.querySelectorAll('.agent-picker-option').forEach(opt => {
@@ -5331,10 +5404,10 @@ export function initAgentPicker(pickerEl, { onChange } = {}) {
 
 // (TPT9323) Flyouts and keyboard of the bulk bar's 2-in-1 agent menu (renderAgentPicker()
 // `menu`; (TPT9457) the Task Edit modal's Agent field too), (TPT9497) two levels deep: an agent
-// row opens its models, and a Claude Code or Codex model row its effort levels. Rows are menu
-// items with roving focus: ArrowDown/ArrowUp/Home/End move between them, Enter or Space picks the
-// row's agent alone, and ArrowRight opens the row's models on the checked one (else the first).
-// Among the models the same keys move, Enter or Space picks the agent with that model, ArrowRight
+// row opens its models, and a model row with effort levels opens those. Rows are menu items with
+// roving focus: ArrowDown/ArrowUp/Home/End move between them, Enter or Space applies the row's
+// pick, and ArrowRight opens its models on the checked one (else the first).
+// Among models the same keys move and apply the row's pick with its checked effort. ArrowRight
 // opens the model's effort levels on the checked one (else the first), and ArrowLeft or Escape
 // goes back to the agent row. Among the levels Enter or Space picks the agent, the model and the
 // level together, and ArrowLeft or Escape goes back to the model row. Escape on an agent row
@@ -5504,13 +5577,11 @@ function _wireAgentMenu({ trigger, dropdown, isOpen, open, close, pick }) {
     if (focus) firstChecked(items(row))?.focus();
   }
 
-  // (TPT9498) The effort flyout is shared by its agent's model rows, and each row checks a level
-  // of its own (data-checked-effort: '' = Agent default; no attribute = none): the check moves to
-  // the level of the row that opens the flyout.
+  // Move the shared flyout's check to the level associated with the open model row.
   function checkLevels(row, model) {
     const level = model.dataset.checkedEffort;
     for (const item of levels(row)) {
-      const checked = level !== undefined && (item.dataset.effort || '') === level;
+      const checked = item.dataset.effort === level;
       const mark = childOf(item, el => el.classList.contains('agent-picker-check'));
       item.classList.toggle('active', checked);
       item.setAttribute('aria-checked', String(checked));
@@ -5553,29 +5624,24 @@ function _wireAgentMenu({ trigger, dropdown, isOpen, open, close, pick }) {
     list[next].focus();
   }
 
-  // (TPT9456) A model row stages its model with the agent; (TPT9497) a level of a model's effort
-  // flyout stages that model and the level. (TPT9498) A model row carries the level its flyout
-  // checks as well (data-checked-effort: the effort last picked for that model, else the one the
-  // task keeps), so its model is saved with that level. What the click itself named is remembered
-  // for the next menu (rememberAgentPick()) — the model of a model row, the model and the level
-  // of a level — never the level a model row merely carried. A level that is itself a row of the
-  // first flyout (an agent with levels but no models) stages the level alone.
+  // A model pick saves its checked level and updates the remembered model. Picking a level
+  // also updates the remembered effort.
   const pickItem = (row, item) => {
     const agent = row.dataset.value;
     if (!item.classList.contains('agent-picker-model')) {
-      const effort = item.dataset.effort || null;
+      const effort = item.dataset.effort;
       rememberAgentPick(agent, { effort });
       pick(row, { effort });
       return;
     }
     const model = item.dataset.model;
-    const kept = item.dataset.checkedEffort;
+    const kept = _rowEffort(item);
     rememberAgentPick(agent, { model });
-    pick(row, kept === undefined ? { model } : { model, effort: kept || null });
+    pick(row, kept === undefined ? { model } : { model, effort: kept });
   };
   const pickLevel = (row, level) => {
     if (!openModel) return;
-    const picked = { model: openModel.dataset.model, effort: level.dataset.effort || null };
+    const picked = { model: openModel.dataset.model, effort: level.dataset.effort };
     rememberAgentPick(row.dataset.value, picked);
     pick(row, picked);
   };
@@ -5874,11 +5940,13 @@ export function renderAssigneeSelection(member, id = null) {
   return `<span class="assignee-combobox-selection-empty">${escapeAttr(t('common.none'))}</span>`;
 }
 
-function _renderMemberCombobox({ id, assignee, disabled = false }) {
+// (TPT9511) `inputClass` adds a host's own classes to the input, e.g. the Task Edit modal's shared
+// field control; _createMemberCombobox() keys on .member-combo-input only.
+function _renderMemberCombobox({ id, assignee, disabled = false, inputClass = '' }) {
   const member = _memberForAssignee(assignee);
   return `<div class="member-combo" data-id="${id}">
     <div class="assignee-combobox-selection" aria-hidden="true" title="${escapeAttr(member?.name || (assignee == null ? t('common.none') : `#${assignee}`))}">${renderAssigneeSelection(member, assignee)}</div>
-    <input class="member-combo-input" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="${id}-options" autocomplete="off" placeholder="${escapeAttr(t('field.searchMembers'))}" value="${escapeAttr(_memberLabelFor(assignee))}"${disabled ? ' disabled' : ''}>
+    <input class="member-combo-input${inputClass ? ` ${escapeAttr(inputClass)}` : ''}" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="${id}-options" autocomplete="off" placeholder="${escapeAttr(t('field.searchMembers'))}" value="${escapeAttr(_memberLabelFor(assignee))}"${disabled ? ' disabled' : ''}>
     <input type="hidden" class="member-combo-value" value="${assignee ?? ''}">
   </div>`;
 }
@@ -6220,7 +6288,7 @@ function _projectTaskIndex() {
   return Array.isArray(_cachedProjectTaskList) ? _cachedProjectTaskList : state.taskStatusById;
 }
 
-async function _ensureProjectConfig() {
+export async function _ensureProjectConfig() {
   if (_cachedProjectConfig) return _cachedProjectConfig;
   if (_projectConfigPromise) return _projectConfigPromise;
   _projectConfigPromise = fetch('/api/config')
@@ -6535,6 +6603,10 @@ function _depTitleFor(key, candidates = []) {
 function _createDepsChipInput(root, opts) {
   const { getDeps, setDeps, getExcludedIds, getCandidates, isAlive, scrollEl, onResizeHandler, onUpdate } = opts;
   const getCycleRoots = opts.getCycleRoots || getExcludedIds;
+  // (TPT9512) Optional: the Task Edit modal passes its read-only predicate. While it holds, every
+  // chip this field renders keeps its remove button disabled and hidden (as the Tags field does),
+  // and no click, Backspace or pick changes the dependencies. New Task and Set Dependencies pass none.
+  const isReadOnly = typeof opts.isReadOnly === 'function' ? opts.isReadOnly : () => false;
   const depsDiv = root.querySelector('.modal-deps');
   const input   = root.querySelector('.modal-dep-input');
   if (!depsDiv || !input) return { destroy() {}, refreshChips() {} };
@@ -6560,6 +6632,7 @@ function _createDepsChipInput(root, opts) {
   function refreshChips() {
     depsDiv.querySelectorAll('.modal-dep-chip').forEach(c => c.remove());
     const frag = document.createDocumentFragment();
+    const readOnly = isReadOnly();
     getDeps().forEach(key => {
       const span = document.createElement('span');
       span.className = 'dep-chip modal-dep-chip';
@@ -6568,7 +6641,7 @@ function _createDepsChipInput(root, opts) {
       if (title) span.title = title;
       // (TPT9216) Same chip body as task-edit-modal.js _renderDepChip(): the struck-through key
       // span, then the undecorated remove button.
-      span.innerHTML = `${dependencyKeyMarkup(key)}<button class="chip-remove" type="button" data-dep="${escapeAttr(key)}">&times;</button>`;
+      span.innerHTML = `${dependencyKeyMarkup(key)}<button class="chip-remove" type="button" data-dep="${escapeAttr(key)}"${readOnly ? ' disabled hidden' : ''}>&times;</button>`;
       frag.appendChild(span);
     });
     depsDiv.insertBefore(frag, input);
@@ -6589,7 +6662,7 @@ function _createDepsChipInput(root, opts) {
   }
 
   function addDep(key) {
-    if (!key) return;
+    if (!key || isReadOnly()) return;
     const deps = getDeps();
     if (deps.some(d => d.toLowerCase() === key.toLowerCase())) { input.value = ''; hideDropdown(); return; }
     setDeps([...deps, key]);
@@ -6669,7 +6742,7 @@ function _createDepsChipInput(root, opts) {
 
   function onChipClick(e) {
     const btn = e.target.closest('.chip-remove');
-    if (!btn) return;
+    if (!btn || isReadOnly()) return;
     const key = btn.dataset.dep;
     setDeps(getDeps().filter(d => d !== key));
     refreshChips();
@@ -6699,7 +6772,7 @@ function _createDepsChipInput(root, opts) {
     } else if (e.key === 'Escape') {
       e.preventDefault();
       hideDropdown();
-    } else if (e.key === 'Backspace' && !input.value && getDeps().length) {
+    } else if (e.key === 'Backspace' && !input.value && getDeps().length && !isReadOnly()) {
       setDeps(getDeps().slice(0, -1));
       refreshChips();
       void refreshDropdown();
@@ -6794,6 +6867,7 @@ export function attachNewTaskFormHandlers(root, { onRerender } = {}) {
     // Mirrors the API's own auto-stamp (POST /tasks: agent_assignee defaults to
     // 'human' for an unassigned HUMAN-category task) so the picker doesn't lie.
     st.agentAssignee = st.category === 'HUMAN' ? 'human' : '';
+    st.effort = null;
     saveNewTaskDraft();
     if (onRerender) onRerender();
   });
@@ -6802,6 +6876,7 @@ export function attachNewTaskFormHandlers(root, { onRerender } = {}) {
   if (agentPickerEl) {
     initAgentPicker(agentPickerEl, { onChange: (value, { piModel } = {}) => {
       const st = draft();
+      if (st.agentAssignee !== value) st.effort = newTaskEffort(value);
       _applyAgentPickerSelection(st, value, { piModel }, '');
       _applyModalAgentModelVisibility(fieldsRoot, value || '', st, _cachedProjectConfig || {});
       saveNewTaskDraft();
@@ -6823,8 +6898,7 @@ export function attachNewTaskFormHandlers(root, { onRerender } = {}) {
   const agentModelSel = fieldsRoot.querySelector('.modal-agent-model-select');
   const designModeCb = fieldsRoot.querySelector('.modal-claude-design-mode');
   // (TPT9498) The form's Model and Effort selects are explicit picks like the agent menu's rows:
-  // remembered (rememberAgentPick()), so the menus open on them — the effort for the model the
-  // form shows beside it.
+  // remembered (rememberAgentPick()), so the menus open on them.
   if (agentModelSel) agentModelSel.addEventListener('change', () => {
     if (agentModelSel.dataset.agent === 'claude') draft().claudeModel = agentModelSel.value || null;
     if (agentModelSel.dataset.agent === 'codex') draft().codexModel = agentModelSel.value || null;
@@ -6835,7 +6909,7 @@ export function attachNewTaskFormHandlers(root, { onRerender } = {}) {
   const effortSel = fieldsRoot.querySelector('.modal-effort-select');
   if (effortSel) effortSel.addEventListener('change', () => {
     const st = draft();
-    st.effort = effortSel.value || null;
+    st.effort = effortSel.value;
     if (BULK_EFFORT_AGENTS.includes(st.agentAssignee)) {
       rememberAgentPick(st.agentAssignee, { model: st[_TASK_MODEL_FIELDS[st.agentAssignee]] || '', effort: st.effort });
     }
@@ -9245,6 +9319,7 @@ configureTaskEditModal({
   unregisteredProjectTags, invalidateProjectTags,
   _projectTaskIndex, _projectTagName, _depTitleFor, _createDepsChipInput, dependencyKeyMarkup,
   renderAgentPicker, initAgentPicker, _taskAgentMenuIds, taskAgentMenu, _applyAgentMenuPick,
+  taskAgentModelAndEffort,
   isAgentLocked,
   showReiterateModal, showDeleteConfirmModal, terminateSessionFromCard,
   updateClaudeButtons, syncActiveSessionsNav, applyParentSprintFollow, writeProjectBrowserTools,

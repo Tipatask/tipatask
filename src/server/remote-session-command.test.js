@@ -55,6 +55,7 @@ function harness(t, overrides = {}) {
     sessionQueue.setAdmission(null);
   });
   const agent = getTaskAgent('codex');
+  t.mock.method(agent, 'getAvailableModels', async () => ({}));
   t.mock.method(agent, 'cachedDetect', async () => ({ id: 'codex', available: true }));
   t.mock.method(agent, 'getPermissionVersion', async () => '0.200.0');
   t.mock.method(agent, 'detectComputerUse', async () => null);

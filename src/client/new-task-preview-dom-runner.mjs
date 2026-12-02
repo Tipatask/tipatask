@@ -41,7 +41,7 @@ try {
         export * as group from './src/client/group-label.js';
         export { normalizeAgentAssignee } from './src/agent-assignee.mjs';
         export { renderCard, setupCardInteractions, registerCardCallbacks } from './src/client/task-card.js';
-        export { setLocale } from './src/client/i18n.js';
+        export { setLocale, t } from './src/client/i18n.js';
         export { default as state } from './src/client/state.js';`,
       resolveDir: root,
     },
@@ -52,7 +52,7 @@ try {
     loader: { '.css': 'empty' },
   });
   writeFileSync(bundlePath, bundled.outputFiles[0].contents);
-  const { board, sprint, group, normalizeAgentAssignee, renderCard, setupCardInteractions, registerCardCallbacks, setLocale, state }
+  const { board, sprint, group, normalizeAgentAssignee, renderCard, setupCardInteractions, registerCardCallbacks, setLocale, t, state }
     = await import(pathToFileURL(bundlePath).href);
 
   const unhandled = [];
@@ -173,7 +173,7 @@ try {
     document.body.innerHTML = board.renderNewTaskForm([], []);
     const scope = {
       app: document.body, state, tasks: [], tierKeys: [], _parentTaskKey: null,
-      ...sprint, normalizeAgentAssignee, getSprintsEnabled: group.getSprintsEnabled,
+      t, piTaskPickError: board.piTaskPickError, ...sprint, normalizeAgentAssignee, getSprintsEnabled: group.getSprintsEnabled,
       currentActiveSprintPriority: () => 1, sprintRecordMax: () => 0, startName: () => 'pending',
       nextTaskKeyGuess: () => 'TPT9148', fetchNextTaskKey: () => new Promise(resolve => { resolveKey = resolve; }),
       loadAndRender: renderManual,

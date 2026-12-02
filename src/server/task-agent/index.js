@@ -197,7 +197,7 @@ async function listAllAgentModels(config, opts = {}) {
       return [id, await listAgentModels(id, config, opts)];
     } catch (err) {
       console.error(`[task-agent] listAgentModels(${id}) failed:`, err.message);
-      return [id, { agent: id, models: [], source: 'error', probedAt: Date.now() }];
+      return [id, { agent: id, models: [], defaults: { model: null, effort: null }, source: 'error', probedAt: Date.now() }];
     }
   }));
   return Object.fromEntries(entries);

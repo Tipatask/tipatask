@@ -195,10 +195,10 @@ test('piTaskEntryForModel: a configured tool-capable row, otherwise the reason i
 });
 
 // No harness drives handleConnection() with a `model` param, so pin the two task-start checks in source.
-test('ws-handlers.js checks the launch-time Pi pick and a task\'s saved pi_model with piTaskEntryForModel', () => {
+test('ws-handlers.js checks the launch-time Pi pick and forwards the saved pi_model for spawn validation', () => {
   const src = fs.readFileSync(path.join(__dirname, 'ws-handlers.js'), 'utf8');
   assert.match(src, /const _pickCheck = piTaskEntryForModel\(_piCfg, modelParam\);\s*if \(_pickCheck\.entry\) \{\s*_piModelParam = modelParam;/);
-  assert.match(src, /const _pinCheck = piTaskEntryForModel\(_piCfgForTask, _task\.piModel\);\s*if \(_pinCheck\.entry\) \{\s*_taskModel = _task\.piModel;/);
+  assert.match(src, /_taskModel = _task\?\.piModel/);
 });
 
 // ── writer ──────────────────────────────────────────────────────────────────

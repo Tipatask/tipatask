@@ -186,7 +186,7 @@ function toCodexEffort(level) {
   return level === 'max' ? 'xhigh' : level;
 }
 
-// No argument = the fixed terminal-task default when a task sets no effort. Objective chat
+// Legacy override helper. Objective chat
 // passes config.OBJECTIVE_EFFORT explicitly so provider-specific names still go through mapping.
 function codexEffortArgs(level = CODEX_REASONING_EFFORT) {
   return ['-c', `model_reasoning_effort="${level}"`];
@@ -194,7 +194,7 @@ function codexEffortArgs(level = CODEX_REASONING_EFFORT) {
 
 // Legacy interactive consoles share immutable native homes without CLI overrides.
 // Enforced permission modes use embedded sessions and authoritative CLI overrides.
-function codexTerminalLaunchOptions(projectRoot, codexHome, level = CODEX_REASONING_EFFORT, env = null, policy = null, computerUse = null) {
+function codexTerminalLaunchOptions(projectRoot, codexHome, level = null, env = null, policy = null, computerUse = null) {
   const base = toml.parse(fs.readFileSync(path.join(codexHome, 'config.toml'), 'utf8'));
   const overrides = codexPermissionOverrides(policy, base, computerUse);
   const home = prepareCodexTerminalHome({ projectRoot, codexHome, effort: level, env: env || {}, overrides });
