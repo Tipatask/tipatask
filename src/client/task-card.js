@@ -2147,6 +2147,25 @@ export function applyTaskPatch(t) {
   return 'patched';
 }
 
+// The board scrolls with the window. Measure after layout changes so a neighbour that moved
+// on screen stays put, while the browser can reveal one that is still off screen.
+export function focusBoardControl(control) {
+  if (!control) return;
+  const boardHeader = control.closest('.card') && document.querySelector('.top-nav');
+  const viewport = { top: boardHeader?.getBoundingClientRect().bottom ?? 0, left: 0,
+    right: window.innerWidth, bottom: window.innerHeight };
+  control.focus({ preventScroll: !isRectClipped(control.getBoundingClientRect(), viewport, 0) });
+}
+
+function neighbouringSelect(card, direction) {
+  for (let sibling = card[direction]; sibling; sibling = sibling[direction]) {
+    if (!sibling.matches('.card[data-id]')) continue;
+    const select = sibling.querySelector('.btn-select-card:not(:disabled)');
+    if (select && !select.closest('[hidden], [inert]') && select.checkVisibility({ visibilityProperty: true })) return select;
+  }
+  return null;
+}
+
 // (C1259) Removes a card's DOM node and hides its tier if now empty — shared by the
 // board WS's task:deleted handler and showDeleteConfirmModal() (task-board.js), which
 // both used to differ only in whether they trusted this DOM patch or fell back to a
@@ -2159,9 +2178,15 @@ export function removeCardFromDom(taskId) {
   const card = document.querySelector(`.card[data-id="${CSS.escape(taskId)}"]`);
   if (!card) return false;
   const tierCards = card.closest('.tier-cards');
+  // Check at removal time: the user can Tab elsewhere while the delete request is in flight.
+  const focusTarget = card.contains(document.activeElement)
+    ? neighbouringSelect(card, 'nextElementSibling') || neighbouringSelect(card, 'previousElementSibling')
+      || document.querySelector('.left-nav-btn[data-section="tasks"]')
+    : null;
   card.remove();
   _hideIfEmptied(tierCards, null); // (C1578)
   syncExpandedOverlay(); // (TPT9024) closes this card's overlay, or re-anchors one the removal shifted
+  focusBoardControl(focusTarget);
   return true;
 }
 

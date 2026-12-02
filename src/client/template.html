@@ -2806,6 +2806,9 @@ async function _loadAndRenderImpl(options = {}, renderGeneration = _loadAndRende
   const wantTop = options.scrollToTop || state.pendingScrollTop;
   state.pendingScrollTop = false; // always consume one-shot flag (prevent leakage to later renders)
   const restoreScrollY = window.scrollY;
+  // A deletion and the task events coalesced with it can all force a fresh board read.
+  const restoreBoardFocus = options.forceFresh && isTasksSection && !wantTop
+    ? taskBoard.rememberBoardFocus(app) : null;
   // Closes the open overlay before its node goes; restoreExpandedCard() below re-opens it in place.
   const expandedBefore = takeExpandedCard(app);
 
@@ -4192,6 +4195,7 @@ async function _loadAndRenderImpl(options = {}, renderGeneration = _loadAndRende
   // restore: restoreExpandedCard() layers the card's own rings over or under it as the
   // interaction did.
   if (reopen) restoreExpandedCard(app, reopen);
+  restoreBoardFocus?.();
 
   // Board loaded successfully — dismiss any offline/reconnecting banner + stop Electron retry loop
   // (TPT9389) Unless this Create render went on from the cached snapshot after its read failed.

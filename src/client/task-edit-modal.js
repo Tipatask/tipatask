@@ -1751,11 +1751,15 @@ export function _applyModalAgentModelVisibility(modal, assignee, draft, projectC
 
 // (TPT9457) The General tab's Agent field: the shared agent picker with the bulk bar's flyout
 // menu (renderAgentPicker() `menu`, built by the board's taskAgentMenu()). One row per agent; each
-// agent with models opens a flyout of "Project default" and its models by name, and Claude Code
-// and Codex list their effort levels below. The trigger names the agent, its model and the
-// effort. Locked — the same trigger, no menu — while the agent is locked (in progress, canceled)
-// or the task is read-only. One builder for the render and every re-render
-// (_syncModalAgentPicker()).
+// agent with models opens a flyout of "Project default" and its models by name, and (TPT9497)
+// each Claude Code and Codex model row a second flyout of the effort levels, so one pick sets
+// agent, model and effort. The trigger names the agent, its model and the effort. (TPT9498) The
+// menu is built from the draft, so the flyouts of the draft's own agent check the draft's own
+// model and, under it, the draft's effort — saved or just picked; every other row is pre-loaded
+// from the picks remembered for this project: beside another agent the model last picked for it,
+// under another model the effort last picked for that model (taskAgentMenu()). Locked — the
+// same trigger, no menu — while the agent is locked (in progress, canceled) or the task is
+// read-only. One builder for the render and every re-render (_syncModalAgentPicker()).
 function _agentPickerHtml(draft) {
   const locked = commands.isAgentLocked(draft.status) || _isModalReadOnly(draft);
   return commands.renderAgentPicker('agentAssignee', draft.agentAssignee || '', locked, commands._taskAgentMenuIds(), null, { menu: commands.taskAgentMenu(draft, _modalState?.projectConfig) });
@@ -2032,9 +2036,11 @@ function _attachModalHandlers(modal) {
     // Permission changes configure the next run, including while a session is active.
     _modalState._permissionModeSelect.disabled = _isModalReadOnly(_modalState.draft);
   }
-  // (TPT9457) One pick in the Agent menu: the agent, plus its model or the effort when the pick
-  // came from a flyout (_applyAgentMenuPick()). The picker then re-renders from the draft, so its
-  // trigger names all three, and the Design mode / Browser tools rows follow the agent.
+  // (TPT9457) One pick in the Agent menu: the agent, plus its model when the pick was a model row
+  // and (TPT9497) the effort too when it was a level of that row (_applyAgentMenuPick()).
+  // (TPT9498) A model row brings the effort its flyout checks, so the draft takes the effort last
+  // picked for that model with it. The picker then re-renders from the draft, so its trigger
+  // names all three, and the Design mode / Browser tools rows follow the agent.
   const commitAgentChoice = (value, pick = {}) => {
     commands._applyAgentMenuPick(_modalState.draft, value, pick);
     _syncModalAgentPicker(modal);

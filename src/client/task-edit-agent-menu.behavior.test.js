@@ -23,6 +23,18 @@ test('Task Edit Agent field: the bulk bar\'s model/effort flyout menu, saved to 
   assert.match(runDomRunner().stdout, /TPT9457_TASK_EDIT_AGENT_MENU_PASS/);
 });
 
+// (TPT9497) The menu is two levels deep: an agent row opens its models, a Claude Code or Codex
+// model row its effort levels.
+test('Task Edit Agent field: one pass through agent, model and effort sets all three, and every agent\'s flyouts check what the task keeps for it', () => {
+  assert.match(runDomRunner().stdout, /TPT9497_TASK_EDIT_TWO_LEVEL_PASS/);
+});
+
+// (TPT9498) The checks are pre-loaded: the task's own values beside its agent, the remembered picks
+// everywhere else.
+test('Task Edit Agent field: a saved model and effort are checked, another agent opens on the model last picked for it and a model on its last effort, and a model row saves that effort', () => {
+  assert.match(runDomRunner().stdout, /TPT9498_TASK_EDIT_REMEMBERED_PASS/);
+});
+
 test('Task Edit Agent field: captions, Project default rows and the hint render in en, uk, zh and es', () => {
   assert.match(runDomRunner().stdout, /TPT9457_TASK_EDIT_AGENT_MENU_LOCALES_PASS/);
 });

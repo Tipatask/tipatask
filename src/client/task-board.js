@@ -20,7 +20,7 @@ import { escapeAttr, insertAtCursor, setValueKeepingCaret, markTruncatedCards, l
 import { computeTierWindow, HIDE_CLASS } from './sprint-tier-visibility.js';
 import { isStatusRowChecked } from './status-filter-select.js';
 import { buildWsUrl, terminateTaskSession, resumePausedTaskSession } from './ws-client.js';
-import { CLAUDE_SVG, CLAUDE_BADGE_SVG, CODEX_BADGE_SVG, PI_BADGE_SVG, HUMAN_BADGE_SVG, renderAgentBadge, renderEffortBadge, renderMemberBadge, renderSprintBadgeLabel, renderCard, refreshCard, regroupCardToSprint, regroupMovedCard, regroupNeedsReload, canStartTaskCard, isTaskReadOnly, taskEditLockReason, applyTaskPatch, removeCardFromDom, isDepsBlocked, hasUnmetDeps, unmetDependencyKeys, hasTaskSession, deferUntilDragEnds, syncExpandedOverlay, dependencyKeyMarkup, dependencyKeysMarkup, syncDependencyKeys } from './task-card.js';
+import { CLAUDE_SVG, CLAUDE_BADGE_SVG, CODEX_BADGE_SVG, PI_BADGE_SVG, HUMAN_BADGE_SVG, renderAgentBadge, renderEffortBadge, renderMemberBadge, renderSprintBadgeLabel, renderCard, refreshCard, regroupCardToSprint, regroupMovedCard, regroupNeedsReload, canStartTaskCard, isTaskReadOnly, taskEditLockReason, applyTaskPatch, removeCardFromDom, focusBoardControl, isDepsBlocked, hasUnmetDeps, unmetDependencyKeys, hasTaskSession, deferUntilDragEnds, syncExpandedOverlay, dependencyKeyMarkup, dependencyKeysMarkup, syncDependencyKeys } from './task-card.js';
 import { buildSubtasksLabel, closedDelta, applyChildStatusDelta, countChildProgress } from './subtask-count.js';
 import { sessionButtonMode, SESSION_BUTTON_MODES } from './session-button-state.js';
 import { createMemberCache } from './member-cache.js';
@@ -55,7 +55,8 @@ import { shouldTypeToFilter } from './type-to-filter.js';
 import { fitTopNav, resetTopNavFit, firstWord } from './top-nav-fit.js';
 export { fitTopNav };
 import { piTaskModelIds, piOnlyToolLess, piTaskPinHint } from './pi-task-models.js';
-import { hasBulkChanges, stagedBulkFields, stageBulkField, stageBulkAgent, stageBulkModel, stageBulkMenuPick, stageBulkDesignMode, resolveBulkAgentModel, bulkApplyWrites, splitBulkEditable, bulkCowboyBlockedTaskIds, BULK_EFFORT_AGENTS, BULK_MODEL_FIELDS } from './bulk-changes.js';
+import { hasBulkChanges, stagedBulkFields, stageBulkField, stageBulkAgent, stageBulkModel, stageBulkMenuPick, stageBulkDesignMode, resolveBulkAgentModel, bulkAgentChecks, bulkApplyWrites, splitBulkEditable, bulkCowboyBlockedTaskIds, BULK_EFFORT_AGENTS, BULK_MODEL_FIELDS } from './bulk-changes.js';
+import { rememberAgentPick, lastAgentPick, agentPickChecks } from './agent-pick-memory.js';
 import { taskEditLocked, isTaskEditRefusal } from './task-edit-rule.js';
 import { projectPermissionMode, setProjectPermissionMode } from './group-label.js';
 import { buildProjectModeOptions, buildTaskModeOptions, effectivePermissionMode, permissionModeIcon, permissionModeTip, isAgentPermissionMode, cowboyModeOptions, normalizeCowboyScope } from './permission-mode.js';
@@ -2830,6 +2831,34 @@ export async function openGmailWizard(onLoadAndRender) {
   }
 }
 
+// A task:deleted refresh replaces #app after the in-place removal. Capture the control at
+// the DOM write so a Tab during the fetch is respected. The left rail lives outside #app.
+export function rememberBoardFocus(app) {
+  const active = document.activeElement;
+  if (!app.contains(active) || active === app) return null;
+  const card = active.closest('.card[data-id]');
+  const scope = card ? `.card[data-id="${CSS.escape(card.dataset.id)}"] ` : '';
+  let selector = active.id ? `#${CSS.escape(active.id)}` : active.localName;
+  if (!active.id) {
+    if (active.classList.length) selector += `.${CSS.escape(active.classList[0])}`;
+    for (const attr of active.attributes) {
+      if (attr.name.startsWith('data-')) selector += `[${CSS.escape(attr.name)}="${CSS.escape(attr.value)}"]`;
+    }
+  }
+  selector = scope + selector;
+  if (app.querySelectorAll(selector).length !== 1) return null;
+  return () => {
+    if (document.activeElement !== document.body) return;
+    const target = app.querySelector(selector);
+    if (!target) return;
+    // A freshly rendered tray is closed until its item receives keyboard focus.
+    const inTray = target.closest('.card-action-menu');
+    if (inTray) target.setAttribute('data-dialog-opener', '');
+    focusBoardControl(target);
+    if (inTray) target.removeAttribute('data-dialog-opener');
+  };
+}
+
 // ── Delete confirmation modal ──
 export function showDeleteConfirmModal(taskId, taskTitle, onDone) {
   const overlay = document.createElement('div');
@@ -4083,10 +4112,12 @@ export function initBulkActionBar(onLoadAndRender, opts = {}) {
   // as before; Apply checks again against the selection it then has.
   // (TPT9212) Another agent drops the model pick (stageBulkAgent()), so the new agent starts on
   // its own default, and the picker repaints once fresh project defaults and models arrive.
-  // (TPT9323) An Effort flyout pick carries `effort` (a level, or null for Agent default) and
-  // stages it with the agent; a row pick stages the agent alone, so the tasks keep their own
-  // effort unless the same agent's level was already staged. (TPT9456) A Model row of a flyout
-  // carries `model` the same way: stageBulkMenuPick() stages the agent, then its model or effort.
+  // (TPT9323) A row pick stages the agent alone, so the tasks keep their own effort unless the
+  // same agent's level was already staged. (TPT9456) A model row of a flyout carries `model` and
+  // stages it with the agent; (TPT9497) an effort level of a model row carries that `model` and
+  // `effort` (a level, or null for Agent default): stageBulkMenuPick() stages all three at once.
+  // (TPT9498) A model row carries the effort its levels check too (bulkEffortMenu()), so a click
+  // on a model stages it with the effort last picked for it.
   function stageAgent(agentId, { piModel = null, model, effort } = {}) {
     const ids = [...state.selectedCardIds];
     if (agentId && ids.length && ids.every(id => isAgentLocked(_bulkCardStatus(id)))) {
@@ -4109,18 +4140,26 @@ export function initBulkActionBar(onLoadAndRender, opts = {}) {
 
   // (TPT9323) The 2-in-1 menu: the flyout to the right of an agent row. (TPT9456) Each of
   // Claude Code, Codex and Pi lists its models by name under a "Model" caption (_bulkModelSource():
-  // every registry model, every Pi row a task can start on); Claude Code and Codex then keep the
-  // Effort levels below: Agent default (saved as a cleared effort) and the Task Edit modal's
-  // levels. `model` is the model the staged agent is saved with (the explicit pick, else its
-  // resolved default), checked in its flyout and named in the trigger; `effort` is the staged
-  // effort: undefined when none is staged, null for Agent default. (TPT9457) The captions and
-  // levels come from agentFlyoutMenu(), shared with the Task Edit modal's Agent menu.
+  // every registry model, every Pi row a task can start on); (TPT9497) each Claude Code and Codex
+  // model row then opens the Effort levels in a second flyout: Agent default (saved as a cleared
+  // effort) and the Task Edit modal's levels. `model` is the model the staged agent is saved with
+  // (the explicit pick, else its resolved default), checked in its flyout and named in the
+  // trigger; `effort` is the staged effort, checked under each of the staged agent's models:
+  // undefined when none is staged, null for Agent default. (TPT9457) The captions and levels come
+  // from agentFlyoutMenu(), shared with the Task Edit modal's Agent menu.
+  // (TPT9498) Every agent's flyouts open with their checks pre-loaded (`saved`,
+  // bulkAgentChecks()): the staged values first, then the picks remembered for this project
+  // (lastAgentPick()) — beside an agent that is not staged the model last picked for it, and
+  // under each model the effort last picked for that model.
   function bulkEffortMenu() {
-    return agentFlyoutMenu({
-      models: Object.fromEntries(Object.keys(BULK_MODEL_FIELDS).map(agent => [agent, _bulkModelSource(agent).models])),
-      model: _bulkAgentModel(_bulkChanges),
-      effort: _bulkChanges.effort,
-    });
+    const models = {};
+    const saved = {};
+    for (const agent of Object.keys(BULK_MODEL_FIELDS)) {
+      const source = _bulkModelSource(agent);
+      models[agent] = source.models;
+      saved[agent] = bulkAgentChecks(_bulkChanges, agent, { ...source, remembered: lastAgentPick(agent) });
+    }
+    return agentFlyoutMenu({ models, model: _bulkAgentModel(_bulkChanges), effort: _bulkChanges.effort, saved });
   }
 
   // `refresh` is a board refresh (updateBulkActionBar()): (TPT9323) it leaves an open menu alone,
@@ -4537,6 +4576,8 @@ export function openAgentAssignModal(taskId, current, status, onLoadAndRender) {
       const choice = btn.dataset.value;
       const piModel = choice === 'pi' ? (btn.dataset.piModel || null) : null;
       close();
+      // (TPT9498) A Pi row names its model: the agent menus open on it next time.
+      if (piModel) rememberAgentPick('pi', { model: piModel });
       const patch = { agent_assignee: choice };
       if (choice === 'pi') patch.pi_model = piModel;
       await api.tasks.update(taskId, patch).catch(() => {});
@@ -4877,8 +4918,11 @@ function _taskAgentMenuIds() {
 // (taskAgentMenu()): the Model and Effort captions, the agents with an effort setting (Claude Code
 // and Codex, BULK_EFFORT_AGENTS), their levels (Agent default first, then EFFORT_LEVELS) and the
 // trigger's effort title. The caller passes each agent's models, the model the trigger names and
-// the effort it shows; renderAgentPicker() describes their shape.
-function agentFlyoutMenu({ models = {}, model, effort } = {}) {
+// the effort it shows; renderAgentPicker() describes their shape. (TPT9497) `saved` maps an agent
+// to the { model, effort, efforts } its flyouts check whichever agent is current: the checked
+// model, and under each model the level `efforts` names for it, else `effort` (TPT9498,
+// agentPickChecks()). Without `saved` only the current agent's flyouts check anything.
+function agentFlyoutMenu({ models = {}, model, effort, saved } = {}) {
   return {
     models,
     modelHeading: t('bulk.model'),
@@ -4888,6 +4932,7 @@ function agentFlyoutMenu({ models = {}, model, effort } = {}) {
     levels: [{ value: '', label: t('effort.inherit') }, ...EFFORT_LEVELS.map(value => ({ value, label: t(EFFORT_LABELS[value]) }))],
     effort,
     effortTagTitle: (level) => t('badge.effort', { level }),
+    ...(saved ? { saved } : {}),
   };
 }
 
@@ -4907,22 +4952,48 @@ function _agentMenuModelName(rows, id) {
 // for its agent (claudeModel, codexModel or piModel): null for the project default, undefined for
 // an agent without models. `effort` is its saved effort, null for Agent default. `projectConfig`
 // is the modal's own GET /api/config answer (the board's cached copy when it has none yet).
+// (TPT9497) `saved` checks every agent's flyouts, not the task's agent alone. (TPT9498) The
+// checks are pre-loaded from the task and from the picks remembered for this project
+// (lastAgentPick(), written by rememberAgentPick() on every model or effort pick), and the
+// task's own values win (agentPickChecks()):
+//   - the task's agent checks the task's model for it (null = Project default) and, under that
+//     model, the task's effort;
+//   - another agent checks the model last picked for it, when its flyout still offers it, else
+//     the model the task keeps for that agent — the one a pick of the agent's row runs;
+//   - every other model row checks the effort last picked for that model, else the task's
+//     effort, which a model pick then keeps (one tasks.effort column for both agents).
+// A model row is saved with the effort it checks (_wireAgentMenu() pickItem()), so each check
+// names what a click on its row saves. An agent row still sets the agent alone.
 function taskAgentMenu(task, projectConfig) {
   const models = {};
-  for (const agent of Object.keys(_TASK_MODEL_FIELDS)) {
+  const saved = {};
+  for (const [agent, field] of Object.entries(_TASK_MODEL_FIELDS)) {
     const { models: rows, configuredDefault } = _bulkModelSource(agent, projectConfig || undefined);
     const name = configuredDefault ? _agentMenuModelName(rows, configuredDefault) : t('modal.codexDefault');
     models[agent] = rows.length ? [{ value: '', label: `${t('modal.projectDefault')} (${name})`, tag: name }, ...rows] : [];
+    const effortAgent = BULK_EFFORT_AGENTS.includes(agent);
+    saved[agent] = agentPickChecks({
+      rows: models[agent].map(m => m.value),
+      current: task?.agentAssignee === agent,
+      model: task?.[field] || null,
+      effort: effortAgent ? (task?.effort || null) : undefined,
+      remembered: lastAgentPick(agent),
+      effortAgent,
+    });
   }
   const field = _TASK_MODEL_FIELDS[task?.agentAssignee];
-  return agentFlyoutMenu({ models, model: field ? (task[field] || null) : undefined, effort: task?.effort || null });
+  return agentFlyoutMenu({ models, model: field ? (task[field] || null) : undefined, effort: task?.effort || null, saved });
 }
 
 // (TPT9457) One pick in the Task Edit modal's Agent menu, applied to its draft. A row sets the
 // agent alone: every agent keeps its own saved model and the task its effort, so switching away
 // and back loses neither. A Model row also sets that agent's model field ('' = Project default,
-// saved as null), and an Effort level the task's effort (null = Agent default). A field already
-// holding the picked value is left as it is, so a pick that changes nothing leaves the draft clean.
+// saved as null), and (TPT9497) an Effort level of a model row sets that model and the task's
+// effort (null = Agent default) with the agent, all three in one pick. (TPT9498) A Model row of
+// Claude Code or Codex carries an effort as well — the level its flyout checks: the one last
+// picked for that model, else the task's own (taskAgentMenu()) — so the model is saved with it.
+// A field already holding the picked value is left as it is, so a pick that changes nothing
+// leaves the draft clean.
 function _applyAgentMenuPick(draft, value, { model, effort } = {}) {
   const set = (key, next) => { if ((draft[key] || null) !== next) draft[key] = next; };
   set('agentAssignee', value || null);
@@ -4932,7 +5003,7 @@ function _applyAgentMenuPick(draft, value, { model, effort } = {}) {
 }
 
 // ── (TPT9323) Flyouts of the 2-in-1 agent menu — the bulk bar's and (TPT9457) the Task Edit
-// modal's Agent field: (TPT9456) Model, then Effort ──
+// modal's Agent field: (TPT9497) an agent's models, then a model's effort levels ──
 const _FLYOUT_CARET_SVG = '<svg class="agent-picker-flyout-caret" viewBox="0 0 6 10" width="6" height="10" fill="none" aria-hidden="true"><path d="M1 1l4 4-4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const _MENU_CHECK_SVG = '<svg class="agent-picker-check" viewBox="0 0 12 10" width="12" height="10" fill="none" aria-hidden="true"><path d="M1 5.2l3.4 3.3L11 1.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
@@ -4976,13 +5047,32 @@ function _flyoutGroupHtml(kind, heading, items) {
   return `<li class="agent-picker-submenu-section agent-picker-submenu-section--${kind}" role="none"><div class="agent-picker-submenu-heading" aria-hidden="true">${label}</div><ul class="agent-picker-submenu-group" role="group" aria-label="${label}">${items}</ul></li>`;
 }
 
-// `models` rows are { value, label, title? }; `model` is the checked id — the staged agent's
-// model — or undefined in another agent's flyout. (TPT9457) A row with value '' is the Task Edit
-// menu's "Project default", checked when `model` is null and set apart like Agent default.
-function _modelItemsHtml(models, model) {
+// (TPT9498) The level one model row's effort flyout checks: `checks.efforts` names it per model
+// value (null = Agent default), and a model it leaves out takes `checks.effort`. Undefined: none.
+function _checkedEffort(checks, modelValue) {
+  const efforts = checks?.efforts;
+  const key = modelValue || '';
+  return efforts && Object.hasOwn(efforts, key) ? efforts[key] : checks?.effort;
+}
+
+// `models` rows are { value, label, title? }; `checks.model` is the checked id — the model the
+// row's agent is saved with — or undefined when its flyout checks none. (TPT9457) A row with
+// value '' is the Task Edit menu's "Project default", checked when the model is null and set apart
+// like Agent default. (TPT9497) `effortMenuId` is the id of the effort flyout every row opens
+// (Claude Code and Codex): the row then carries a chevron and says so (aria-haspopup,
+// aria-expanded, aria-controls — the flyout is the list's sibling, not the row's child, see
+// _agentFlyoutHtml()). (TPT9498) Such a row also names the level its flyout checks, in
+// data-checked-effort ('' = Agent default; no attribute = none): _wireAgentMenu() moves the
+// shared flyout's check there when the row opens it, and saves the row's model with that level.
+function _modelItemsHtml(models, checks, effortMenuId = '') {
+  const model = checks?.model;
+  const popup = effortMenuId ? ` aria-haspopup="menu" aria-expanded="false" aria-controls="${escapeAttr(effortMenuId)}"` : '';
   return models.map((m) => {
     const checked = model !== undefined && (m.value || null) === (model || null);
-    return `<li class="agent-picker-model${m.value ? '' : ' agent-picker-model--default'}${checked ? ' active' : ''}" role="menuitemradio" aria-checked="${checked}" tabindex="-1" data-model="${escapeAttr(m.value)}"${m.title ? ` title="${escapeAttr(m.title)}"` : ''}><span class="agent-picker-model-text">${escapeAttr(m.label || m.value)}</span>${checked ? _MENU_CHECK_SVG : ''}</li>`;
+    const level = effortMenuId ? _checkedEffort(checks, m.value) : undefined;
+    const levelAttr = level === undefined ? '' : ` data-checked-effort="${escapeAttr(level || '')}"`;
+    const classes = `agent-picker-model${m.value ? '' : ' agent-picker-model--default'}${effortMenuId ? ' agent-picker-model--has-flyout' : ''}${checked ? ' active' : ''}`;
+    return `<li class="${classes}" role="menuitemradio" aria-checked="${checked}"${popup} tabindex="-1" data-model="${escapeAttr(m.value)}"${levelAttr}${m.title ? ` title="${escapeAttr(m.title)}"` : ''}><span class="agent-picker-model-text">${escapeAttr(m.label || m.value)}</span>${checked ? _MENU_CHECK_SVG : ''}${effortMenuId ? _FLYOUT_CARET_SVG : ''}</li>`;
   }).join('');
 }
 
@@ -4993,19 +5083,30 @@ function _effortItemsHtml(levels, level) {
   }).join('');
 }
 
-// (TPT9456) The flyout of one agent row, named after the agent: its models by name (when it has
-// any), then its effort levels (Claude Code and Codex). Only the staged agent's row (`active`)
-// checks a model and a level. No models and no levels (Human, or Pi before its rows are known):
-// no flyout.
-function _agentFlyoutHtml(menu, option, active) {
+// (TPT9497) The flyouts of one agent row, two levels deep. The first, named after the agent,
+// lists its models by name. Beside Claude Code and Codex (`menu.effortAgents`) every model row
+// opens the second: one effort flyout per agent (ul.agent-picker-submenu--effort, `effortMenuId`),
+// shared by its model rows and placed beside the one that opened it. It is the model list's
+// sibling, not a child of the model row: the list scrolls and would clip it, and a menuitemradio's
+// children are presentational. Pi has models only, so it stays one level deep. `checks` is the
+// { model, effort, efforts } the two flyouts check (undefined = none; a null model is Project
+// default, a null effort Agent default). (TPT9498) Each model row checks a level of its own
+// (_checkedEffort()): the effort last picked for that model, where `efforts` names one, else
+// `effort`, the one setting of the task (or of the staged change) a model pick keeps. The shared
+// effort flyout is rendered with the level of the checked model checked, and the check moves as
+// model rows open it (_wireAgentMenu() openEffort()). No models and no levels (Human, or Pi
+// before its rows are known): no flyout; levels without models to hang them on are the first
+// flyout themselves.
+function _agentFlyoutHtml(menu, option, checks, effortMenuId) {
   const models = menu.models?.[option.id] || [];
-  const groups = [];
-  if (models.length) groups.push(_flyoutGroupHtml('model', menu.modelHeading, _modelItemsHtml(models, active ? menu.model : undefined)));
-  if ((menu.effortAgents || []).includes(option.id)) {
-    groups.push(_flyoutGroupHtml('effort', menu.effortHeading, _effortItemsHtml(menu.levels, active ? menu.effort : undefined)));
-  }
-  if (!groups.length) return '';
-  return `${_FLYOUT_CARET_SVG}<ul class="agent-picker-submenu" role="menu" aria-label="${escapeAttr(option.label)}" hidden>${groups.join('')}</ul>`;
+  const shown = models.length && checks.model !== undefined ? _checkedEffort(checks, checks.model) : checks.effort;
+  const levels = (menu.effortAgents || []).includes(option.id)
+    ? _flyoutGroupHtml('effort', menu.effortHeading, _effortItemsHtml(menu.levels, shown)) : '';
+  const first = models.length ? _flyoutGroupHtml('model', menu.modelHeading, _modelItemsHtml(models, checks, levels ? effortMenuId : '')) : levels;
+  if (!first) return '';
+  const second = models.length && levels
+    ? `<ul class="agent-picker-submenu agent-picker-submenu--effort" id="${escapeAttr(effortMenuId)}" role="menu" aria-label="${escapeAttr(menu.effortHeading || '')}" hidden>${levels}</ul>` : '';
+  return `${_FLYOUT_CARET_SVG}<ul class="agent-picker-submenu" role="menu" aria-label="${escapeAttr(option.label)}" hidden>${first}</ul>${second}`;
 }
 
 // `emptyLabel` renames the empty first option — the bulk bar's reads "Change agent…", since
@@ -5013,12 +5114,17 @@ function _agentFlyoutHtml(menu, option, active) {
 // (TPT9323) `menu` makes the list the bulk bar's 2-in-1 agent menu (bulkEffortMenu() in
 // initBulkActionBar()): the rows become keyboard menu items (initAgentPicker()), and an agent's
 // row opens a flyout to its right (_agentFlyoutHtml()), so one pick names the agent together with
-// its model or its effort. (TPT9456) `menu.models` maps an agent id to its models
-// ({ value, label, title? }), listed by name under the `menu.modelHeading` caption; the row of
-// each agent in `menu.effortAgents` also lists `menu.levels` ({ value, label }, value '' = Agent
-// default) under `menu.effortHeading`. `menu.model` is the model `currentValue` is saved with and
-// `menu.effort` its staged effort — undefined when none is staged, null for Agent default — both
-// shown in the trigger after the agent and checked in its flyout.
+// its model and its effort. (TPT9456) `menu.models` maps an agent id to its models
+// ({ value, label, title? }), listed by name under the `menu.modelHeading` caption. (TPT9497)
+// Each model row of an agent in `menu.effortAgents` opens a second flyout with `menu.levels`
+// ({ value, label }, value '' = Agent default) under `menu.effortHeading`: a model row picks the
+// agent with that model, a level the agent with that model and that level. `menu.model` is the
+// model `currentValue` is saved with and `menu.effort` its staged effort — undefined when none is
+// staged, null for Agent default — both shown in the trigger after the agent and checked in its
+// flyouts; `menu.saved` ({ [agent]: { model, effort, efforts } }) names what an agent's flyouts
+// check instead, the current agent or not: the checked model, and under each model row the level
+// `efforts` names for it, else `effort` — (TPT9498) both menus pre-load it from the task or the
+// staged change and the remembered picks (taskAgentMenu(), bulkEffortMenu()).
 // (TPT9457) Both the bulk bar and the Task Edit modal's Agent field pass `menu`, built by
 // agentFlyoutMenu() (bulkEffortMenu(), taskAgentMenu()); in a menu the rows are agent ids, so
 // `currentPiModel` stays null and a Pi model rides in `menu.model`. A model row may have value
@@ -5048,9 +5154,12 @@ export function renderAgentPicker(name, currentValue, disabled, agents, currentP
     : menu.model ? _modelTagHtml(curModels, menu.model)
       : menu.model === null && curModels.some(m => !m.value) ? _modelTagHtml(curModels, null) : '';
   const effortTag = menu && (menu.effortAgents || []).includes(cur.id) && menu.effort !== undefined ? _effortTagHtml(menu, menu.effort) : '';
+  // (TPT9497) One effort flyout per agent row, named by an id its model rows point at.
+  const effortMenuId = (agent) => `agent-picker-${String(name).replace(/[^\w-]/g, '')}-${agent}-effort`;
   const option = (o) => {
     const active = _agentPickerOptionMatches(o, currentValue, currentPiModel);
-    const flyout = menu && o.id ? _agentFlyoutHtml(menu, o, active) : '';
+    const checks = menu?.saved?.[o.id] || (active ? { model: menu?.model, effort: menu?.effort } : {});
+    const flyout = menu && o.id ? _agentFlyoutHtml(menu, o, checks, effortMenuId(o.id)) : '';
     const rowAttrs = menu
       ? ` role="menuitem" tabindex="-1"${active ? ' aria-current="true"' : ''}${flyout ? ' aria-haspopup="menu" aria-expanded="false"' : ''}`
       : ` role="option" tabindex="-1" aria-selected="${active}"`;
@@ -5178,12 +5287,16 @@ export function initAgentPicker(pickerEl, { onChange } = {}) {
     }
   });
 
-  // `extra` rides to onChange beside piModel — (TPT9323) { effort } for an Effort flyout pick (a
-  // level, or null for Agent default), (TPT9456) { model } for a Model flyout pick. Focus left
-  // inside the closing menu goes back to the trigger (closeDropdown()).
+  // `extra` rides to onChange beside piModel — (TPT9456) { model } for a model row of a flyout,
+  // (TPT9497) { model, effort } for an effort level of a model row (a level, or null for Agent
+  // default), and (TPT9498) for a model row whose flyout checks a level. Focus left inside the
+  // closing menu goes back to the trigger (closeDropdown()).
   function pick(opt, extra = {}) {
     const value = opt.dataset.value;
     const piModel = value === 'pi' ? (opt.dataset.piModel || null) : null;
+    // (TPT9498) A Pi row of a plain picker names its model: remembered like a menu's model row
+    // (a menu's Pi row carries none here; its model rides in `extra`, see _wireAgentMenu()).
+    if (piModel) rememberAgentPick('pi', { model: piModel });
     hiddenInput.value = value;
     hiddenInput.dataset.piModel = piModel || '';
     pickerEl.dataset.piModel = piModel || '';
@@ -5217,41 +5330,65 @@ export function initAgentPicker(pickerEl, { onChange } = {}) {
 }
 
 // (TPT9323) Flyouts and keyboard of the bulk bar's 2-in-1 agent menu (renderAgentPicker()
-// `menu`; (TPT9457) the Task Edit modal's Agent field too). Rows are menu items with roving
-// focus: ArrowDown/ArrowUp/Home/End move between them, Enter or Space picks the row's agent
-// alone, and ArrowRight opens the row's flyout — (TPT9456) its Model rows, then for Claude Code
-// and Codex its Effort levels — on its first checked item
-// (else the first item). In the flyout ArrowDown/ArrowUp/Home/End move through both groups,
-// Enter or Space picks the agent together with that model or level, and ArrowLeft or Escape goes
-// back to the row. Escape on a row closes the menu, and Tab closes it and lets focus move on from
-// the trigger; ArrowDown/ArrowUp on the trigger open it. Keys stop at the menu, so the board's
-// type-to-filter never takes a keystroke meant for it. The pointer opens a row's flyout on hover,
-// or with a click on its chevron; reaching another row while one is open switches after
+// `menu`; (TPT9457) the Task Edit modal's Agent field too), (TPT9497) two levels deep: an agent
+// row opens its models, and a Claude Code or Codex model row its effort levels. Rows are menu
+// items with roving focus: ArrowDown/ArrowUp/Home/End move between them, Enter or Space picks the
+// row's agent alone, and ArrowRight opens the row's models on the checked one (else the first).
+// Among the models the same keys move, Enter or Space picks the agent with that model, ArrowRight
+// opens the model's effort levels on the checked one (else the first), and ArrowLeft or Escape
+// goes back to the agent row. Among the levels Enter or Space picks the agent, the model and the
+// level together, and ArrowLeft or Escape goes back to the model row. Escape on an agent row
+// closes the menu, and Tab closes it from any level and lets focus move on from the trigger;
+// ArrowDown/ArrowUp on the trigger open it. Keys stop at the menu, so the board's type-to-filter
+// never takes a keystroke meant for it. The pointer opens an agent row's models on hover, or with
+// a click on its chevron; reaching another row while they are open switches after
 // FLYOUT_SWITCH_MS, so a diagonal path into the open flyout over the neighbouring row keeps it.
+// A model row's levels open once the pointer has rested on it that long — the list is long, and
+// nothing should flash beside every row the pointer crosses — or at once with a click on the
+// row's chevron.
+// (TPT9498) Each model row checks a level of its own, and a pick of the row saves its model with
+// that level; a pick of a model or of a level is remembered for the next menu
+// (rememberAgentPick()), a pick of an agent row is not.
 // (TPT9493) A plain picker (no `menu`: the New Task form's Agent field, the bulk agent start
 // dialog) is wired here too. Its rows are listbox options without flyouts: the same keys open the
 // list, move, pick, close it and Tab out, and ArrowRight/ArrowLeft do nothing. Tab on the trigger
 // closes a list the pointer opened, so no list stays open behind the focus.
 const FLYOUT_SWITCH_MS = 160;
 const FLYOUT_EDGE = 8;
+const FLYOUT_GAP = 3;
 const _FLYOUT_ITEM_SELECTOR = '.agent-picker-model, .agent-picker-effort';
 
 function _wireAgentMenu({ trigger, dropdown, isOpen, open, close, pick }) {
   const rows = () => [...dropdown.children].filter(el => el.classList.contains('agent-picker-option'));
-  const flyoutOf = (row) => row?.querySelector('.agent-picker-submenu') || null;
+  // (TPT9497) A row's flyouts and chevron are its own children: its models first, then the effort
+  // levels its model rows share.
+  const childOf = (el, test) => [...(el?.children || [])].find(test) || null;
+  const flyoutOf = (row) => childOf(row, el => el.classList.contains('agent-picker-submenu') && !el.classList.contains('agent-picker-submenu--effort'));
+  const effortOf = (row) => childOf(row, el => el.classList.contains('agent-picker-submenu--effort'));
+  const caretOf = (el) => childOf(el, child => child.classList.contains('agent-picker-flyout-caret'));
   const items = (row) => [...(flyoutOf(row)?.querySelectorAll(_FLYOUT_ITEM_SELECTOR) || [])];
+  const levels = (row) => [...(effortOf(row)?.querySelectorAll('.agent-picker-effort') || [])];
+  const firstChecked = (list) => list.find(el => el.classList.contains('active')) || list[0];
   let openRow = null;
+  let openModel = null;
   let switchTimer = null;
+  let effortTimer = null;
+  let effortTarget = null;
   const cancelSwitch = () => {
     if (switchTimer) clearTimeout(switchTimer);
     switchTimer = null;
+  };
+  const cancelEffortSwitch = () => {
+    if (effortTimer) clearTimeout(effortTimer);
+    effortTimer = null;
+    effortTarget = null;
   };
 
   // Right of the row; left of it when the viewport ends first, and shifted up or down to stay
   // FLYOUT_EDGE inside it (the bulk bar sits at the bottom, so its menu opens upward). (TPT9457)
   // With room on neither side (a narrow window, where the Task Edit modal's trigger spans the
   // field) it overlaps the list instead, kept FLYOUT_EDGE inside the viewport's right edge.
-  function placeFlyout() {
+  function placeModels() {
     const flyout = flyoutOf(openRow);
     if (!flyout || flyout.hidden) return;
     flyout.classList.remove('agent-picker-submenu--flip');
@@ -5272,19 +5409,78 @@ function _wireAgentMenu({ trigger, dropdown, isOpen, open, close, pick }) {
     if (shift) flyout.style.marginTop = `${Math.round(shift)}px`;
   }
 
+  // (TPT9497) The effort flyout is fixed in the window, beside the model row that opened it: on
+  // the side its model list opened on, on the other side when the window ends first, and with
+  // room on neither on the roomier one, held FLYOUT_EDGE inside the window (it then covers the
+  // list's edge). Its top is the row's, moved to keep the whole flyout FLYOUT_EDGE inside the
+  // window; a window shorter than the flyout scrolls it (max-height, styles.css). It is placed
+  // again whenever the model list scrolls or the window changes (initAgentPicker()'s
+  // positionDropdown()), and a row scrolled out of its list closes its levels.
+  function placeEffort() {
+    const flyout = effortOf(openRow);
+    if (!openModel || !flyout || flyout.hidden) return;
+    const { width, height } = flyout.getBoundingClientRect();
+    if (!width || !height) return;
+    const models = flyoutOf(openRow);
+    const list = models.getBoundingClientRect();
+    const item = openModel.getBoundingClientRect();
+    if (item.bottom < list.top + 2 || item.top > list.bottom - 2) {
+      closeEffort();
+      return;
+    }
+    const room = { right: window.innerWidth - FLYOUT_EDGE - (list.right + FLYOUT_GAP), left: list.left - FLYOUT_GAP - FLYOUT_EDGE };
+    const near = models.classList.contains('agent-picker-submenu--flip') ? 'left' : 'right';
+    const far = near === 'right' ? 'left' : 'right';
+    const side = room[near] >= width ? near : room[far] >= width ? far : room[near] >= room[far] ? near : far;
+    const left = side === 'right' ? list.right + FLYOUT_GAP : list.left - FLYOUT_GAP - width;
+    flyout.classList.toggle('agent-picker-submenu--flip', side === 'left');
+    flyout.style.left = `${Math.round(Math.max(FLYOUT_EDGE, Math.min(left, window.innerWidth - FLYOUT_EDGE - width)))}px`;
+    flyout.style.top = `${Math.round(Math.max(FLYOUT_EDGE, Math.min(item.top - 4, window.innerHeight - FLYOUT_EDGE - height)))}px`;
+  }
+
+  function placeFlyout() {
+    placeModels();
+    placeEffort();
+  }
+
+  // (TPT9497) Focus on a level of the closing flyout goes back to its model row: a hidden level
+  // would strand it.
+  function closeEffort() {
+    cancelEffortSwitch();
+    if (!openModel) return;
+    const model = openModel;
+    const flyout = effortOf(openRow);
+    const refocus = !!flyout && flyout.contains(document.activeElement);
+    if (flyout) {
+      flyout.hidden = true;
+      flyout.classList.remove('agent-picker-submenu--flip');
+      flyout.style.left = '';
+      flyout.style.top = '';
+    }
+    model.classList.remove('is-open');
+    model.setAttribute('aria-expanded', 'false');
+    openModel = null;
+    if (refocus) model.focus({ preventScroll: true });
+  }
+
   function closeFlyout() {
     cancelSwitch();
     if (!openRow) return;
-    const flyout = flyoutOf(openRow);
+    const row = openRow;
+    closeEffort();
+    const flyout = flyoutOf(row);
+    // (TPT9497) Likewise, focus inside the closing models goes back to their agent row.
+    const refocus = !!flyout && flyout.contains(document.activeElement);
     if (flyout) {
       flyout.hidden = true;
       flyout.classList.remove('agent-picker-submenu--flip');
       flyout.style.marginTop = '';
       flyout.style.marginLeft = '';
     }
-    openRow.classList.remove('is-open');
-    openRow.setAttribute('aria-expanded', 'false');
+    row.classList.remove('is-open');
+    row.setAttribute('aria-expanded', 'false');
     openRow = null;
+    if (refocus) row.focus({ preventScroll: true });
   }
 
   function openFlyout(row, { focus = false } = {}) {
@@ -5298,17 +5494,54 @@ function _wireAgentMenu({ trigger, dropdown, isOpen, open, close, pick }) {
       row.setAttribute('aria-expanded', 'true');
       flyout.hidden = false;
       placeFlyout();
+      // (TPT9497) A list longer than the window opens with its checked model in view, for the
+      // pointer too (the keyboard's focus would bring it there).
+      const checked = items(row).find(el => el.classList.contains('active'));
+      if (checked && (checked.offsetTop < flyout.scrollTop || checked.offsetTop + checked.offsetHeight > flyout.scrollTop + flyout.clientHeight)) {
+        flyout.scrollTop = Math.max(0, checked.offsetTop - (flyout.clientHeight - checked.offsetHeight) / 2);
+      }
     }
-    if (focus) {
-      const list = items(row);
-      (list.find(el => el.classList.contains('active')) || list[0])?.focus();
+    if (focus) firstChecked(items(row))?.focus();
+  }
+
+  // (TPT9498) The effort flyout is shared by its agent's model rows, and each row checks a level
+  // of its own (data-checked-effort: '' = Agent default; no attribute = none): the check moves to
+  // the level of the row that opens the flyout.
+  function checkLevels(row, model) {
+    const level = model.dataset.checkedEffort;
+    for (const item of levels(row)) {
+      const checked = level !== undefined && (item.dataset.effort || '') === level;
+      const mark = childOf(item, el => el.classList.contains('agent-picker-check'));
+      item.classList.toggle('active', checked);
+      item.setAttribute('aria-checked', String(checked));
+      if (checked && !mark) item.insertAdjacentHTML('beforeend', _MENU_CHECK_SVG);
+      else if (!checked && mark) mark.remove();
     }
+  }
+
+  // (TPT9497) The effort levels of one model row of the open agent row. The flyout is shared by
+  // the agent's model rows, so opening it for another row moves it there, (TPT9498) with that
+  // row's own level checked.
+  function openEffort(model, { focus = false } = {}) {
+    cancelEffortSwitch();
+    const row = model.closest('.agent-picker-option');
+    const flyout = effortOf(row);
+    if (!flyout || row !== openRow) return;
+    if (openModel !== model) {
+      closeEffort();
+      openModel = model;
+      model.classList.add('is-open');
+      model.setAttribute('aria-expanded', 'true');
+      checkLevels(row, model);
+      flyout.hidden = false;
+      placeEffort();
+    }
+    if (focus) firstChecked(levels(row))?.focus();
   }
 
   function focusRow(which = 'current') {
     const list = rows();
-    const row = which === 'first' ? list[0] : which === 'last' ? list.at(-1)
-      : (list.find(el => el.classList.contains('active')) || list[0]);
+    const row = which === 'first' ? list[0] : which === 'last' ? list.at(-1) : firstChecked(list);
     row?.focus();
   }
 
@@ -5320,10 +5553,32 @@ function _wireAgentMenu({ trigger, dropdown, isOpen, open, close, pick }) {
     list[next].focus();
   }
 
-  // (TPT9456) A Model row stages its model with the agent; an Effort level its level.
-  const pickItem = (row, item) => (item.classList.contains('agent-picker-model')
-    ? pick(row, { model: item.dataset.model })
-    : pick(row, { effort: item.dataset.effort || null }));
+  // (TPT9456) A model row stages its model with the agent; (TPT9497) a level of a model's effort
+  // flyout stages that model and the level. (TPT9498) A model row carries the level its flyout
+  // checks as well (data-checked-effort: the effort last picked for that model, else the one the
+  // task keeps), so its model is saved with that level. What the click itself named is remembered
+  // for the next menu (rememberAgentPick()) — the model of a model row, the model and the level
+  // of a level — never the level a model row merely carried. A level that is itself a row of the
+  // first flyout (an agent with levels but no models) stages the level alone.
+  const pickItem = (row, item) => {
+    const agent = row.dataset.value;
+    if (!item.classList.contains('agent-picker-model')) {
+      const effort = item.dataset.effort || null;
+      rememberAgentPick(agent, { effort });
+      pick(row, { effort });
+      return;
+    }
+    const model = item.dataset.model;
+    const kept = item.dataset.checkedEffort;
+    rememberAgentPick(agent, { model });
+    pick(row, kept === undefined ? { model } : { model, effort: kept || null });
+  };
+  const pickLevel = (row, level) => {
+    if (!openModel) return;
+    const picked = { model: openModel.dataset.model, effort: level.dataset.effort || null };
+    rememberAgentPick(row.dataset.value, picked);
+    pick(row, picked);
+  };
 
   for (const row of rows()) {
     const flyout = flyoutOf(row);
@@ -5343,13 +5598,14 @@ function _wireAgentMenu({ trigger, dropdown, isOpen, open, close, pick }) {
     if (!flyout) continue;
     // The chevron opens the flyout instead of picking the row's agent: the way in without
     // hovering (a touch screen, a pen).
-    row.querySelector('.agent-picker-flyout-caret')?.addEventListener('click', (e) => {
+    caretOf(row)?.addEventListener('click', (e) => {
       e.stopPropagation();
       openFlyout(row, { focus: dropdown.contains(document.activeElement) });
     });
     flyout.addEventListener('mouseenter', cancelSwitch);
     // A click on the caption or the flyout's padding picks nothing (the row would pick its agent).
     flyout.addEventListener('click', (e) => e.stopPropagation());
+    const effort = effortOf(row);
     for (const item of items(row)) {
       item.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -5357,6 +5613,44 @@ function _wireAgentMenu({ trigger, dropdown, isOpen, open, close, pick }) {
       });
       item.addEventListener('mouseenter', () => {
         if (dropdown.contains(document.activeElement)) item.focus({ preventScroll: true });
+        if (!effort) return;
+        // (TPT9497) The row's levels follow the pointer once it rests here; the open ones stay
+        // meanwhile, so a diagonal path into them over the next rows keeps them.
+        cancelEffortSwitch();
+        if (item === openModel) return;
+        effortTarget = item;
+        effortTimer = setTimeout(() => {
+          effortTimer = null;
+          effortTarget = null;
+          if (isOpen() && openRow === row) openEffort(item);
+        }, FLYOUT_SWITCH_MS);
+      });
+      if (!effort) continue;
+      item.addEventListener('mouseleave', () => {
+        if (effortTarget === item) cancelEffortSwitch();
+      });
+      // The model row's chevron opens its levels without picking the model, like the agent row's.
+      caretOf(item)?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openEffort(item, { focus: dropdown.contains(document.activeElement) });
+      });
+    }
+    if (!effort) continue;
+    // (TPT9497) Reaching the levels keeps them, and the models behind them.
+    effort.addEventListener('mouseenter', () => {
+      cancelSwitch();
+      cancelEffortSwitch();
+    });
+    effort.addEventListener('click', (e) => e.stopPropagation());
+    // The model list's opening slide moves its box for a moment: place the levels again after it.
+    flyout.addEventListener('animationend', placeEffort);
+    for (const level of levels(row)) {
+      level.addEventListener('click', (e) => {
+        e.stopPropagation();
+        pickLevel(row, level);
+      });
+      level.addEventListener('mouseenter', () => {
+        if (dropdown.contains(document.activeElement)) level.focus({ preventScroll: true });
       });
     }
   }
@@ -5378,10 +5672,22 @@ function _wireAgentMenu({ trigger, dropdown, isOpen, open, close, pick }) {
     }
     e.stopPropagation();
     const move = key === 'ArrowDown' || key === 'ArrowUp' || key === 'Home' || key === 'End';
+    const enter = key === 'Enter' || key === ' ';
+    const back = key === 'ArrowLeft' || key === 'Escape';
+    if (item && effortOf(row)?.contains(item)) {
+      // (TPT9497) A level of a model's effort flyout: back is its model row.
+      if (move) step(levels(row), item, key);
+      else if (back) { const model = openModel; closeEffort(); (model || row).focus(); }
+      else if (enter) pickLevel(row, item);
+      else return;
+      e.preventDefault();
+      return;
+    }
     if (item) {
-      if (move) step(items(row), item, key);
-      else if (key === 'ArrowLeft' || key === 'Escape') { closeFlyout(); row.focus(); }
-      else if (key === 'Enter' || key === ' ') pickItem(row, item);
+      if (move) { closeEffort(); step(items(row), item, key); }
+      else if (key === 'ArrowRight' && effortOf(row) && item.classList.contains('agent-picker-model')) openEffort(item, { focus: true });
+      else if (back) { closeFlyout(); row.focus(); }
+      else if (enter) pickItem(row, item);
       else return;
       e.preventDefault();
       return;
@@ -5390,7 +5696,7 @@ function _wireAgentMenu({ trigger, dropdown, isOpen, open, close, pick }) {
     else if (key === 'ArrowRight' && flyoutOf(row)) openFlyout(row, { focus: true });
     else if (key === 'ArrowLeft') closeFlyout();
     else if (key === 'Escape') { close(); trigger.focus(); }
-    else if (key === 'Enter' || key === ' ') pick(row);
+    else if (enter) pick(row);
     else return;
     e.preventDefault();
   });
@@ -6516,14 +6822,25 @@ export function attachNewTaskFormHandlers(root, { onRerender } = {}) {
 
   const agentModelSel = fieldsRoot.querySelector('.modal-agent-model-select');
   const designModeCb = fieldsRoot.querySelector('.modal-claude-design-mode');
+  // (TPT9498) The form's Model and Effort selects are explicit picks like the agent menu's rows:
+  // remembered (rememberAgentPick()), so the menus open on them — the effort for the model the
+  // form shows beside it.
   if (agentModelSel) agentModelSel.addEventListener('change', () => {
     if (agentModelSel.dataset.agent === 'claude') draft().claudeModel = agentModelSel.value || null;
     if (agentModelSel.dataset.agent === 'codex') draft().codexModel = agentModelSel.value || null;
+    rememberAgentPick(agentModelSel.dataset.agent, { model: agentModelSel.value });
     saveNewTaskDraft();
   });
   if (designModeCb) designModeCb.addEventListener('change', () => { draft().claudeDesignMode = designModeCb.checked; saveNewTaskDraft(); });
   const effortSel = fieldsRoot.querySelector('.modal-effort-select');
-  if (effortSel) effortSel.addEventListener('change', () => { draft().effort = effortSel.value || null; saveNewTaskDraft(); });
+  if (effortSel) effortSel.addEventListener('change', () => {
+    const st = draft();
+    st.effort = effortSel.value || null;
+    if (BULK_EFFORT_AGENTS.includes(st.agentAssignee)) {
+      rememberAgentPick(st.agentAssignee, { model: st[_TASK_MODEL_FIELDS[st.agentAssignee]] || '', effort: st.effort });
+    }
+    saveNewTaskDraft();
+  });
 
   // (TPT95) Same project-level (not draft) persistence as the edit modal — see the
   // comment at that call site for why this never touches draft()/saveNewTaskDraft().

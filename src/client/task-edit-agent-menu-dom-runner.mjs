@@ -1,12 +1,17 @@
 // (TPT9457) Drives the real Task Edit modal's Agent field in a DOM process isolated from
 // node:test globals. The field is the bulk bar's 2-in-1 agent menu (renderAgentPicker() `menu`):
 // one row per agent, each agent's flyout lists "Project default" and its models by name, and
-// Claude Code and Codex their effort levels below them. The trigger names the agent, model and
-// effort; a pick is saved to the task's agent, model (claudeModel/codexModel/piModel) and effort
-// fields and read back on reopen; a locked or view-only task keeps the picker disabled; the
-// keyboard works inside the modal's focus layer.
+// (TPT9497) each Claude Code and Codex model row opens the effort levels in a second flyout, so
+// one pick sets agent, model and effort. The trigger names the agent, model and effort; a pick is
+// saved to the task's agent, model (claudeModel/codexModel/piModel) and effort fields and read
+// back on reopen; every agent's flyouts check what the task keeps for it; a locked or view-only
+// task keeps the picker disabled; the keyboard works inside the modal's focus layer.
+// (TPT9498) The flyouts open pre-loaded: beside the task's agent its own model and effort, and
+// everywhere else the picks remembered for the project — the model last picked for an agent, the
+// effort last picked for a model. A model row is saved with the effort it checks.
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mock } from 'node:test';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -108,18 +113,40 @@ try {
   const menu = () => document.querySelector('.agent-picker-dropdown[data-portaled]');
   const list = () => menu() || picker().querySelector('.agent-picker-dropdown');
   const rowOf = (agent) => list().querySelector(`.agent-picker-option[data-value="${agent}"]`);
+  // (TPT9497) An agent row holds its model flyout (its first .agent-picker-submenu) and, beside
+  // Claude Code and Codex, the effort flyout its model rows open (.agent-picker-submenu--effort).
   const flyoutOf = (agent) => rowOf(agent).querySelector('.agent-picker-submenu');
+  const effortFlyoutOf = (agent) => rowOf(agent).querySelector('.agent-picker-submenu--effort');
   const modelRows = (agent) => [...(flyoutOf(agent)?.querySelectorAll('.agent-picker-model') || [])];
   const modelOf = (agent, id) => modelRows(agent).find(el => el.dataset.model === id);
-  const levelOf = (agent, effort) => flyoutOf(agent).querySelector(`.agent-picker-effort[data-effort="${effort}"]`);
+  const levelRows = (agent) => [...(effortFlyoutOf(agent)?.querySelectorAll('.agent-picker-effort') || [])];
+  const levelOf = (agent, effort) => levelRows(agent).find(el => el.dataset.effort === effort);
   const checkedModel = (agent) => modelRows(agent).find(el => el.getAttribute('aria-checked') === 'true')?.dataset.model ?? null;
-  const checkedLevel = (agent) => [...flyoutOf(agent).querySelectorAll('.agent-picker-effort')].find(el => el.getAttribute('aria-checked') === 'true')?.dataset.effort ?? null;
+  const checkedLevel = (agent) => levelRows(agent).find(el => el.getAttribute('aria-checked') === 'true')?.dataset.effort ?? null;
+  // The model row whose effort levels are open.
+  const openModel = (agent) => modelRows(agent).find(el => el.getAttribute('aria-expanded') === 'true')?.dataset.model ?? null;
   const hover = (el) => el.dispatchEvent(new MouseEvent('mouseenter'));
   const press = (el, key, init = {}) => el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init }));
+  // A row's own chevron opens its flyout at once and picks nothing (hover waits on a model row).
+  const clickChevron = (el) => [...el.children].find(child => child.classList.contains('agent-picker-flyout-caret'))
+    .dispatchEvent(new MouseEvent('click', { bubbles: true }));
   const openMenu = () => { if (!menu()) trigger().click(); };
   const pickModel = (agent, id) => { openMenu(); hover(rowOf(agent)); modelOf(agent, id).click(); };
-  const pickEffort = (agent, effort) => { openMenu(); hover(rowOf(agent)); levelOf(agent, effort).click(); };
+  // An effort level is picked under a model row: `model`, else the agent's checked model (the one
+  // the task keeps for it), so the pick changes the effort alone.
+  const pickEffort = (agent, effort, model) => {
+    openMenu();
+    clickChevron(rowOf(agent));
+    clickChevron(modelOf(agent, model ?? checkedModel(agent)));
+    levelOf(agent, effort).click();
+  };
   const save = async () => { modal().querySelector('.btn-modal-save').click(); await settle(); };
+  // (TPT9498) Every model or effort pick below is remembered for the next menu
+  // (agent-pick-memory.js, one localStorage entry per project; this window has no project path).
+  // forgetPicks() puts the menu back to a first run's, where only the task's values are checked.
+  const PICKS_KEY = 'tipatask-agent-picks';
+  const forgetPicks = () => localStorage.removeItem(PICKS_KEY);
+  const rememberedPicks = () => JSON.parse(localStorage.getItem(PICKS_KEY));
   const open = async (id) => { await board.openTaskEditModal(id); await settle(); };
   const saveDisabled = () => modal().querySelector('.btn-modal-save').disabled;
 
@@ -157,14 +184,32 @@ try {
   assert.deepEqual(modelRows('claude').slice(1).map(el => el.textContent), ['opusplan (default)', 'Opus 4.8', 'Sonnet 4.6', 'Haiku 4.5', 'Fable 5', 'Opus 5', 'Sonnet 5']);
   assert.equal(checkedModel('claude'), 'claude-sonnet-4-6', 'the task\'s model is checked');
   assert.equal(checkedLevel('claude'), 'high', 'and its effort');
-  assert.deepEqual([...flyoutOf('claude').querySelectorAll('.agent-picker-effort')].map(el => el.textContent), ['Agent default', 'Low', 'Medium', 'High', 'Max']);
-  assert.equal(checkedModel('codex'), null, 'only the task\'s agent checks anything');
+  // (TPT9497) Two levels: the models are the agent's flyout, the effort levels a second flyout
+  // every Claude Code and Codex model row opens.
+  assert.equal(flyoutOf('claude').querySelector('.agent-picker-effort'), null, 'no effort level among the models');
+  assert.deepEqual(levelRows('claude').map(el => el.textContent), ['Agent default', 'Low', 'Medium', 'High', 'Max']);
+  assert.equal(effortFlyoutOf('claude').getAttribute('role'), 'menu');
+  assert.equal(effortFlyoutOf('claude').getAttribute('aria-label'), 'Effort');
+  assert.equal(effortFlyoutOf('claude').hidden, true, 'closed until a model row opens it');
+  for (const agent of ['claude', 'codex']) {
+    for (const el of modelRows(agent)) {
+      assert.equal(el.getAttribute('aria-haspopup'), 'menu', `${agent}: every model row opens the levels, Project default too`);
+      assert.equal(el.getAttribute('aria-controls'), `agent-picker-agentAssignee-${agent}-effort`);
+      assert.equal(el.getAttribute('aria-controls'), effortFlyoutOf(agent).id);
+    }
+  }
+  // Every agent's flyouts are pre-loaded with what the task keeps for it, the current agent or
+  // not: the agent's own saved model — the one a pick of its row would run — and the task's effort.
+  assert.equal(checkedModel('codex'), 'gpt-5.6-luna', 'Codex: the model the task keeps for it');
+  assert.equal(checkedLevel('codex'), 'high', 'the task\'s effort goes with Codex too');
+  assert.equal(checkedModel('pi'), '', 'Pi: no pin, so Project default');
   // Codex with no CODEX_MODEL: the Codex default; Pi: the first task-capable row, no tool-less row, no effort.
   assert.equal(modelRows('codex')[0].textContent, 'Project default (codex default)');
   assert.deepEqual(modelRows('pi').map(el => [el.dataset.model, el.textContent]), [
     ['', 'Project default (qwen3-coder)'], [piRows[0], 'qwen3-coder'], [piRows[1], 'deepseek-r1'],
   ]);
-  assert.equal(flyoutOf('pi').querySelector('.agent-picker-submenu-section--effort'), null, 'Pi has no effort setting');
+  assert.equal(effortFlyoutOf('pi'), null, 'Pi has no effort setting: one level');
+  assert.equal(modelRows('pi').some(el => el.hasAttribute('aria-haspopup') || el.querySelector('.agent-picker-flyout-caret')), false, 'its rows open nothing');
 
   // A Model row picks the agent's model: the trigger names it, Save writes only that field.
   pickModel('claude', 'claude-opus-5');
@@ -174,7 +219,7 @@ try {
   assert.equal(saveDisabled(), false);
   await save();
   assert.deepEqual(writes.at(-1), { id: 'CL', patch: { claude_model: 'claude-opus-5' } });
-  // An Effort level picks the effort; Agent default clears it.
+  // An Effort level under the task's own model changes the effort alone; Agent default clears it.
   pickEffort('claude', 'max');
   assert.equal(effortTag().textContent, 'Max');
   assert.equal(modelTag().textContent, 'Opus 5', 'an effort pick keeps the model');
@@ -201,6 +246,7 @@ try {
 
   // A row picks the agent alone: Codex runs its own saved model and the task keeps its effort.
   pickEffort('claude', 'medium');
+  forgetPicks();
   openMenu();
   rowOf('codex').click();
   assert.equal(label(), 'Codex');
@@ -219,6 +265,8 @@ try {
   openMenu();
   assert.equal(checkedModel('codex'), 'gpt-5.6-luna');
   assert.equal(checkedLevel('codex'), 'medium');
+  assert.equal(checkedModel('claude'), '', 'Claude Code keeps its own model: Project default');
+  assert.equal(checkedLevel('claude'), 'medium', 'and would run the task\'s effort');
   trigger().click();
   board.closeTaskEditModal(true);
 
@@ -311,16 +359,58 @@ try {
   assert.equal(menu(), null);
   assert.equal(document.activeElement === trigger(), true, 'focus goes to the re-rendered trigger');
   assert.equal(modelTag().textContent, 'Sonnet 4.6');
-  // Escape on a row closes the menu, never the modal; ArrowLeft and Escape step back out of a flyout.
+  // (TPT9497) ArrowRight on a model opens its effort levels on the checked one; ArrowLeft and
+  // Escape step back one level at a time: levels, models, menu. The modal never sees an Escape.
   press(trigger(), 'ArrowDown');
   press(document.activeElement, 'ArrowRight');
+  assert.equal(document.activeElement === modelOf('claude', 'claude-sonnet-4-6'), true, 'the model just picked is the checked one');
+  press(document.activeElement, 'ArrowRight');
+  assert.equal(effortFlyoutOf('claude').hidden, false, 'ArrowRight on a model opens its levels');
+  assert.equal(openModel('claude'), 'claude-sonnet-4-6');
+  assert.equal(document.activeElement === levelOf('claude', 'low'), true, 'on the task\'s effort');
+  press(document.activeElement, 'ArrowDown');
+  assert.equal(document.activeElement === levelOf('claude', 'medium'), true);
+  press(document.activeElement, 'ArrowLeft');
+  assert.equal(effortFlyoutOf('claude').hidden, true, 'ArrowLeft closes the levels');
+  assert.equal(flyoutOf('claude').hidden, false, 'not the models');
+  assert.equal(document.activeElement === modelOf('claude', 'claude-sonnet-4-6'), true, 'and returns to the model row');
+  press(document.activeElement, 'ArrowRight');
+  assert.equal(document.activeElement === levelOf('claude', 'low'), true);
   press(document.activeElement, 'Escape');
+  assert.equal(effortFlyoutOf('claude').hidden, true, 'Escape among the levels closes them only');
+  assert.equal(document.activeElement === modelOf('claude', 'claude-sonnet-4-6'), true);
+  assert.ok(menu());
+  press(document.activeElement, 'Escape');
+  assert.equal(flyoutOf('claude').hidden, true, 'Escape among the models closes them only');
   assert.equal(document.activeElement === rowOf('claude'), true, 'Escape in the flyout returns to the row');
   press(document.activeElement, 'Escape');
   assert.equal(menu(), null, 'Escape on a row closes the menu');
   assert.equal(document.activeElement === trigger(), true);
   assert.equal(documentEscapes, 0, 'the modal\'s Escape never sees it');
   assert.equal(modal().hidden, false);
+  // One pass on the keyboard: Down, Right, Home, Right, End, Enter picks Project default at Max.
+  press(trigger(), 'ArrowDown');
+  press(document.activeElement, 'ArrowRight');
+  press(document.activeElement, 'Home');
+  assert.equal(document.activeElement === modelOf('claude', ''), true);
+  press(document.activeElement, 'ArrowRight');
+  press(document.activeElement, 'End');
+  assert.equal(document.activeElement === levelOf('claude', 'max'), true);
+  press(document.activeElement, 'Enter');
+  assert.equal(menu(), null, 'the pick closes the menu');
+  assert.equal(document.activeElement === trigger(), true, 'focus is on the re-rendered trigger');
+  assert.equal(modelTag().title, 'Project default (opusplan)');
+  assert.equal(effortTag().textContent, 'Max');
+  await save();
+  assert.deepEqual(writes.at(-1), { id: 'KEY', patch: { claude_model: null, effort: 'max' } }, 'the model and the effort in one PATCH');
+  // Tab from a level closes the menu like Tab from a row.
+  press(trigger(), 'ArrowDown');
+  press(document.activeElement, 'ArrowRight');
+  press(document.activeElement, 'ArrowRight');
+  assert.equal(document.activeElement === levelOf('claude', 'max'), true);
+  assert.equal(press(document.activeElement, 'Tab'), true, 'the focus layer lets Tab move on from the trigger');
+  assert.equal(menu(), null, 'Tab among the levels closes the menu');
+  assert.equal(document.activeElement === trigger(), true);
   // Tab closes the menu ahead of the modal's Tab trap, so the key moves on from the trigger.
   press(trigger(), 'ArrowDown');
   const notPrevented = press(document.activeElement, 'Tab');
@@ -363,6 +453,227 @@ try {
   assert.equal(document.querySelector('.agent-picker-dropdown[data-portaled]'), null, 'closing the modal leaves no menu behind');
   console.log('TPT9457_TASK_EDIT_AGENT_MENU_PASS');
 
+  // ── (TPT9497) One pass through agent › model › effort sets all three ──
+  // The live registry adds Opus 5.5 to models the static list knows.
+  stub.agentModels = { agents: { claude: { agent: 'claude', source: 'probe', models: [
+    { id: 'opusplan' }, { id: 'claude-opus-5-5', label: 'Opus 5.5', isLatest: true }, { id: 'claude-opus-5' },
+    { id: 'claude-sonnet-4-6' }, { id: 'claude-haiku-4-5-20251001' },
+  ] } } };
+  tasks.set('ONE', task('ONE', { codexModel: 'gpt-5.6-terra' }));
+  forgetPicks();
+  await open('ONE');
+  assert.equal(label(), t('agent.unassigned'));
+  assert.equal(modelTag(), null);
+  assert.equal(effortTag(), null);
+  trigger().click();
+  // No agent yet, and every agent's flyouts are pre-loaded all the same.
+  assert.equal(checkedModel('claude'), '', 'Claude Code would run the project default');
+  assert.equal(checkedLevel('claude'), '', 'at the agent\'s default effort');
+  assert.equal(checkedModel('codex'), 'gpt-5.6-terra', 'Codex the model the task keeps for it');
+  assert.equal(modelOf('claude', 'claude-opus-5-5').textContent, 'Opus 5.5');
+  // The pointer: the agent row opens its models at once, a model row its levels once the pointer
+  // has rested on it (FLYOUT_SWITCH_MS, on mock timers: no wall-clock wait decides an assertion).
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    hover(rowOf('claude'));
+    assert.equal(flyoutOf('claude').hidden, false, 'the agent row opens its models');
+    assert.equal(effortFlyoutOf('claude').hidden, true, 'and no levels yet');
+    hover(modelOf('claude', 'claude-opus-5-5'));
+    mock.timers.tick(159);
+    assert.equal(effortFlyoutOf('claude').hidden, true);
+    mock.timers.tick(1);
+    assert.equal(effortFlyoutOf('claude').hidden, false, 'the model row opens its effort levels');
+    assert.equal(openModel('claude'), 'claude-opus-5-5');
+  } finally {
+    mock.timers.reset();
+  }
+  levelOf('claude', 'max').click();
+  assert.equal(menu(), null, 'one click on the level closes the menu');
+  assert.equal(label(), 'Claude Code');
+  assert.equal(modelTag().textContent, 'Opus 5.5');
+  assert.equal(modelTag().title, 'claude-opus-5-5');
+  assert.equal(effortTag().textContent, 'Max');
+  const writesBefore = writes.length;
+  await save();
+  assert.equal(writes.length, writesBefore + 1);
+  assert.deepEqual(writes.at(-1), { id: 'ONE', patch: { agent_assignee: 'claude', claude_model: 'claude-opus-5-5', effort: 'max' } },
+    'agent, model and effort in one PATCH');
+  // Reopened, the path is checked: Opus 5.5 among the models, Max among the levels — under every
+  // model, because the effort is the task's, whichever model runs it.
+  board.closeTaskEditModal(true);
+  await open('ONE');
+  openMenu();
+  assert.equal(rowOf('claude').getAttribute('aria-current'), 'true');
+  assert.equal(checkedModel('claude'), 'claude-opus-5-5');
+  assert.ok(modelOf('claude', 'claude-opus-5-5').querySelector('.agent-picker-check'));
+  assert.equal(checkedLevel('claude'), 'max');
+  assert.ok(levelOf('claude', 'max').querySelector('.agent-picker-check'));
+  clickChevron(rowOf('claude'));
+  clickChevron(modelOf('claude', 'claude-sonnet-4-6'));
+  assert.equal(openModel('claude'), 'claude-sonnet-4-6');
+  assert.equal(checkedLevel('claude'), 'max', 'another model shows the same effort: picking its row keeps it');
+  // A model row picks the model alone.
+  modelOf('claude', 'claude-sonnet-4-6').click();
+  assert.equal(modelTag().textContent, 'Sonnet 4.6');
+  assert.equal(effortTag().textContent, 'Max', 'a model row keeps the effort');
+  // A level under another model picks that model with it.
+  pickEffort('claude', 'low', 'claude-opus-5');
+  assert.equal(modelTag().textContent, 'Opus 5');
+  assert.equal(effortTag().textContent, 'Low');
+  // A level under another agent's model switches all three: the agent, its model, the level.
+  pickEffort('codex', 'high', 'gpt-5.6-luna');
+  assert.equal(label(), 'Codex');
+  assert.equal(modelTag().textContent, 'gpt-5.6-luna');
+  assert.equal(effortTag().textContent, 'High');
+  await save();
+  assert.deepEqual(writes.at(-1), { id: 'ONE', patch: { agent_assignee: 'codex', claude_model: 'claude-opus-5', codex_model: 'gpt-5.6-luna', effort: 'high' } });
+  board.closeTaskEditModal(true);
+  console.log('TPT9497_TASK_EDIT_TWO_LEVEL_PASS');
+
+  // ── (TPT9498) The flyouts open pre-loaded: the task's own model and effort beside its agent,
+  // and everywhere else the picks remembered for the project ──
+  forgetPicks();
+  tasks.set('OWN', task('OWN', { agentAssignee: 'claude', claudeModel: 'claude-opus-5-5', effort: 'max' }));
+  tasks.set('NEW', task('NEW'));
+  tasks.set('ROW', task('ROW'));
+  tasks.set('COD', task('COD', { agentAssignee: 'codex', codexModel: 'gpt-5.6-terra', claudeModel: 'claude-opus-5', effort: 'low' }));
+  // A task saved as Opus 5.5 + Max shows those checks.
+  await open('OWN');
+  assert.equal(modelTag().textContent, 'Opus 5.5');
+  assert.equal(effortTag().textContent, 'Max');
+  openMenu();
+  assert.equal(checkedModel('claude'), 'claude-opus-5-5', 'the task\'s own model');
+  assert.equal(checkedLevel('claude'), 'max', 'and its own effort');
+  clickChevron(rowOf('claude'));
+  clickChevron(modelOf('claude', 'claude-opus-5-5'));
+  assert.equal(checkedLevel('claude'), 'max', 'under its own model, its own effort');
+  assert.ok(levelOf('claude', 'max').querySelector('.agent-picker-check'));
+  // A first run remembers nothing: another model would keep the task's effort, another agent
+  // the model the task keeps for it.
+  assert.equal(rememberedPicks(), null);
+  clickChevron(modelOf('claude', 'claude-sonnet-4-6'));
+  assert.equal(checkedLevel('claude'), 'max');
+  assert.equal(checkedModel('codex'), '');
+  // Codex › gpt-5.6-luna › High in one pass. The pick is remembered as it is made, before Save.
+  clickChevron(rowOf('codex'));
+  clickChevron(modelOf('codex', 'gpt-5.6-luna'));
+  levelOf('codex', 'high').click();
+  assert.deepEqual(rememberedPicks(), { codex: { model: 'gpt-5.6-luna', efforts: { 'gpt-5.6-luna': 'high' } } });
+  // Reopening the picker shows both checks.
+  openMenu();
+  assert.equal(rowOf('codex').getAttribute('aria-current'), 'true');
+  assert.equal(checkedModel('codex'), 'gpt-5.6-luna');
+  assert.ok(modelOf('codex', 'gpt-5.6-luna').querySelector('.agent-picker-check'));
+  assert.equal(checkedLevel('codex'), 'high');
+  clickChevron(rowOf('codex'));
+  clickChevron(modelOf('codex', 'gpt-5.6-luna'));
+  assert.ok(levelOf('codex', 'high').querySelector('.agent-picker-check'));
+  assert.equal(checkedModel('claude'), 'claude-opus-5-5', 'nothing picked for Claude Code yet: the model the task keeps for it');
+  trigger().click();
+  await save();
+  assert.deepEqual(writes.at(-1), { id: 'OWN', patch: { agent_assignee: 'codex', codex_model: 'gpt-5.6-luna', effort: 'high' } });
+  board.closeTaskEditModal(true);
+
+  // Another task, with no agent and nothing saved: Codex's flyouts are pre-loaded with that pick.
+  await open('NEW');
+  openMenu();
+  assert.equal(checkedModel('codex'), 'gpt-5.6-luna', 'the model last picked for Codex');
+  assert.equal(checkedLevel('codex'), 'high', 'the effort last picked for that model');
+  clickChevron(rowOf('codex'));
+  clickChevron(modelOf('codex', 'gpt-5.6-terra'));
+  assert.equal(checkedLevel('codex'), '', 'a model nobody picked an effort for: the task\'s own, Agent default');
+  clickChevron(modelOf('codex', 'gpt-5.6-luna'));
+  assert.equal(checkedLevel('codex'), 'high', 'each model row opens the levels on its own effort');
+  assert.equal(levelRows('codex').filter(el => el.querySelector('.agent-picker-check')).length, 1, 'one check mark, on that level');
+  assert.equal(saveDisabled(), true, 'looking changes nothing');
+  // One click on the model row saves the agent, the model and the effort last picked for it.
+  modelOf('codex', 'gpt-5.6-luna').click();
+  assert.equal(menu(), null);
+  assert.equal(label(), 'Codex');
+  assert.equal(modelTag().textContent, 'gpt-5.6-luna');
+  assert.equal(effortTag().textContent, 'High', 'the model row brought its remembered effort');
+  await save();
+  assert.deepEqual(writes.at(-1), { id: 'NEW', patch: { agent_assignee: 'codex', codex_model: 'gpt-5.6-luna', effort: 'high' } });
+  board.closeTaskEditModal(true);
+
+  // An agent row still picks the agent alone, whatever was picked last: the task keeps the model
+  // it has for that agent (none: Project default) and its effort.
+  await open('ROW');
+  openMenu();
+  assert.equal(checkedModel('codex'), 'gpt-5.6-luna');
+  rowOf('codex').click();
+  assert.equal(label(), 'Codex');
+  assert.equal(modelTag().title, 'Project default (gpt-5.6-terra)');
+  assert.equal(effortTag().textContent, 'Agent default');
+  await save();
+  assert.deepEqual(writes.at(-1), { id: 'ROW', patch: { agent_assignee: 'codex' } });
+  // Now Codex is the task's agent, so its flyouts show the task's own values.
+  openMenu();
+  assert.equal(checkedModel('codex'), '', 'its own model: Project default');
+  assert.equal(checkedLevel('codex'), '', 'its own effort: Agent default');
+  trigger().click();
+  board.closeTaskEditModal(true);
+
+  // The task's own values win beside its agent: COD runs Codex on Terra at Low.
+  await open('COD');
+  openMenu();
+  assert.equal(checkedModel('codex'), 'gpt-5.6-terra', 'its own model, not the one picked last');
+  assert.equal(checkedLevel('codex'), 'low');
+  clickChevron(rowOf('codex'));
+  clickChevron(modelOf('codex', 'gpt-5.6-terra'));
+  assert.equal(checkedLevel('codex'), 'low', 'its own effort under its own model');
+  clickChevron(modelOf('codex', 'gpt-5.6-luna'));
+  assert.equal(checkedLevel('codex'), 'high', 'the remembered effort under another model');
+  clickChevron(modelOf('codex', 'gpt-5.6-sol'));
+  assert.equal(checkedLevel('codex'), 'low', 'and the task\'s effort where nothing is remembered: a pick of that row keeps it');
+  // Its own agent row and its own model row change nothing.
+  rowOf('codex').click();
+  pickModel('codex', 'gpt-5.6-terra');
+  assert.equal(saveDisabled(), true, 'the values it already has are not an edit');
+  // Agent default is a pick of its own: remembered for Terra, then checked and saved like a level.
+  pickEffort('codex', '', 'gpt-5.6-terra');
+  assert.deepEqual(rememberedPicks().codex, { model: 'gpt-5.6-terra', efforts: { 'gpt-5.6-luna': 'high', 'gpt-5.6-terra': null } });
+  await save();
+  assert.deepEqual(writes.at(-1), { id: 'COD', patch: { effort: null } });
+  // Luna brings its High; Sol, with nothing remembered, keeps the High the draft now has.
+  pickModel('codex', 'gpt-5.6-luna');
+  assert.equal(effortTag().textContent, 'High');
+  pickModel('codex', 'gpt-5.6-sol');
+  assert.equal(modelTag().textContent, 'gpt-5.6-sol (default)');
+  assert.equal(effortTag().textContent, 'High', 'no effort was picked for Sol: the draft keeps its own');
+  assert.deepEqual(rememberedPicks().codex.efforts, { 'gpt-5.6-luna': 'high', 'gpt-5.6-terra': null }, 'a kept effort is not remembered as Sol\'s');
+  // Terra brings Agent default back.
+  pickModel('codex', 'gpt-5.6-terra');
+  assert.equal(effortTag().textContent, 'Agent default');
+  assert.equal(saveDisabled(), true, 'back on the saved model and effort');
+  // Claude Code is not this task's agent. A remembered Project default is checked there, ahead
+  // of the model the task keeps for Claude Code (Opus 5), and its levels on the remembered Medium.
+  pickEffort('claude', 'medium', '');
+  assert.equal(label(), 'Claude Code');
+  assert.equal(modelTag().title, 'Project default (Haiku 4.5)');
+  assert.equal(effortTag().textContent, 'Medium');
+  assert.deepEqual(rememberedPicks().claude, { model: '', efforts: { '': 'medium' } });
+  board.closeTaskEditModal(true);
+  await open('COD');
+  openMenu();
+  assert.equal(rowOf('codex').getAttribute('aria-current'), 'true', 'the unsaved pick is gone with the modal');
+  assert.equal(checkedModel('claude'), '', 'Project default was picked last for Claude Code');
+  assert.equal(checkedLevel('claude'), 'medium');
+  clickChevron(rowOf('claude'));
+  clickChevron(modelOf('claude', 'claude-opus-5'));
+  assert.equal(checkedLevel('claude'), '', 'Opus 5 has no effort of its own: the task\'s, Agent default');
+  // A remembered model the menu no longer offers gives way to the model the task keeps.
+  trigger().click();
+  localStorage.setItem(PICKS_KEY, JSON.stringify({ claude: { model: 'claude-gone-1', efforts: { 'claude-gone-1': 'max' } } }));
+  board.closeTaskEditModal(true);
+  await open('COD');
+  openMenu();
+  assert.equal(checkedModel('claude'), 'claude-opus-5', 'the model the task keeps for Claude Code');
+  trigger().click();
+  board.closeTaskEditModal(true);
+  forgetPicks();
+  console.log('TPT9498_TASK_EDIT_REMEMBERED_PASS');
+
   // ── Captions, default rows and the hint follow the project language ──
   const english = { def: t('modal.projectDefault'), hint: t('modal.agentHint') };
   const ukrainian = { model: 'Модель', effort: 'Рівень міркування', def: 'Типова для проєкту', inherit: 'Типове для агента' };
@@ -370,8 +681,9 @@ try {
     setLocale(lang);
     await open('KEY');
     openMenu();
-    const headings = [...flyoutOf('claude').querySelectorAll('.agent-picker-submenu-heading')].map(el => el.textContent);
-    assert.deepEqual(headings, [t('bulk.model'), t('field.effort')], `${lang}: captions`);
+    const headings = [...rowOf('claude').querySelectorAll('.agent-picker-submenu-heading')].map(el => el.textContent);
+    assert.deepEqual(headings, [t('bulk.model'), t('field.effort')], `${lang}: captions of the model flyout and of the effort flyout`);
+    assert.equal(effortFlyoutOf('claude').getAttribute('aria-label'), t('field.effort'), `${lang}: the effort flyout's name`);
     assert.equal(modelRows('claude')[0].textContent, `${t('modal.projectDefault')} (Haiku 4.5)`, `${lang}: Project default row`);
     assert.equal(levelOf('claude', '').textContent, t('effort.inherit'), `${lang}: Agent default`);
     const hint = modal().querySelector('#modal-agent-hint').textContent;

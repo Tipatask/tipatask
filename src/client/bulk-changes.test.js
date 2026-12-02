@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import {
   hasBulkChanges, stagedBulkFields, stageBulkField, stageBulkAgent, stageBulkModel, stageBulkEffort, stageBulkDesignMode, resolveBulkAgentModel,
   stageBulkMenuPick, bulkPatchBody, bulkCowboyBlockedTaskIds, agentHasEffort, BULK_MODEL_FIELDS, BULK_EFFORT_AGENTS,
-  splitBulkEditable, bulkApplyWrites,
+  splitBulkEditable, bulkApplyWrites, bulkAgentChecks,
 } from './bulk-changes.js';
 import { CODEX_MODELS, CLAUDE_MODELS, EFFORT_LEVELS, normalizeAgentModels } from './constants.js';
 
@@ -312,6 +312,81 @@ test('Apply writes one PATCH per task carrying the agent, its picked model and i
   assert.deepEqual(bulkApplyWrites(codex, [{ id: 'A' }], { model: resolveBulkAgentModel('codex', { picked: codex.model, models: liveCodex }) }),
     { writes: [{ id: 'A', body: { agent_assignee: 'codex', codex_model: 'gpt-6-luna', effort: null } }], skipped: [] },
     'Agent default is written as a cleared effort beside the model');
+});
+
+// (TPT9498) The checks of the bulk agent menu's flyouts, and the model row that is staged with
+// the effort it checks.
+const bulkCodex = { models: [{ value: 'gpt-6.1-sol', isLatest: true }, { value: 'gpt-6-luna' }, { value: 'gpt-5.6-sol' }], configuredDefault: '' };
+const bulkClaude = { models: ['opusplan', 'claude-opus-5-5', 'claude-sonnet-5-5'], configuredDefault: 'claude-opus-5-5' };
+
+test('bulkAgentChecks: nothing staged checks the model last picked for an agent and the effort last picked for each model', () => {
+  assert.deepEqual(bulkAgentChecks({}, 'codex', bulkCodex), { model: undefined, effort: undefined, efforts: {} }, 'a first run checks nothing');
+  const remembered = { model: 'gpt-6-luna', efforts: { 'gpt-6-luna': 'high', 'gpt-5.6-sol': null, 'gpt-5.5': 'max' } };
+  assert.deepEqual(bulkAgentChecks({}, 'codex', { ...bulkCodex, remembered }),
+    { model: 'gpt-6-luna', effort: undefined, efforts: { 'gpt-6-luna': 'high', 'gpt-5.6-sol': null } },
+    'the model picked last, each model\'s own effort, and nothing for a model the agent no longer offers');
+  // Another agent staged makes no difference to this one.
+  assert.deepEqual(bulkAgentChecks({ agent: 'claude', model: 'opusplan', effort: 'max' }, 'codex', { ...bulkCodex, remembered }),
+    { model: 'gpt-6-luna', effort: undefined, efforts: { 'gpt-6-luna': 'high', 'gpt-5.6-sol': null } });
+  // A remembered model the agent no longer offers checks none.
+  assert.equal(bulkAgentChecks({}, 'codex', { ...bulkCodex, remembered: { model: 'gpt-5.5', efforts: {} } }).model, undefined);
+  // A remembered "Project default" (the Task Edit menu's row) is the model a pick without one saves here.
+  assert.equal(bulkAgentChecks({}, 'claude', { ...bulkClaude, remembered: { model: '', efforts: {} } }).model, 'claude-opus-5-5', 'the configured default');
+  assert.equal(bulkAgentChecks({}, 'codex', { ...bulkCodex, remembered: { model: '', efforts: {} } }).model, 'gpt-6.1-sol', 'none configured: the recommended model');
+  // Pi has no effort; Human and an unknown agent have no models.
+  const piRows = ['openrouter/qwen/qwen3-coder', 'openrouter/deepseek/deepseek-r1'];
+  assert.deepEqual(bulkAgentChecks({}, 'pi', { models: piRows, configuredDefault: piRows[0], remembered: { model: piRows[1], efforts: { [piRows[1]]: 'high' } } }), { model: piRows[1] });
+  assert.deepEqual(bulkAgentChecks({ agent: 'human' }, 'human', {}), { model: undefined });
+});
+
+test('bulkAgentChecks: the staged agent checks the model Apply saves and the staged effort; its other models their remembered effort, else the staged one', () => {
+  const remembered = { model: 'gpt-6-luna', efforts: { 'gpt-6-luna': 'high', 'gpt-6.1-sol': 'max' } };
+  // The agent alone: the model the project defaults to, not the one picked last, and no effort
+  // of its own — so its own model shows the effort last picked for it.
+  assert.deepEqual(bulkAgentChecks({ agent: 'codex' }, 'codex', { ...bulkCodex, remembered }),
+    { model: 'gpt-6.1-sol', effort: undefined, efforts: { 'gpt-6-luna': 'high', 'gpt-6.1-sol': 'max' } });
+  // A staged effort wins under the staged model and is what a pick of an unremembered model keeps.
+  assert.deepEqual(bulkAgentChecks({ agent: 'codex', effort: 'low' }, 'codex', { ...bulkCodex, remembered }),
+    { model: 'gpt-6.1-sol', effort: 'low', efforts: { 'gpt-6-luna': 'high' } });
+  assert.deepEqual(bulkAgentChecks({ agent: 'codex', model: 'gpt-5.6-sol', effort: null }, 'codex', { ...bulkCodex, remembered }),
+    { model: 'gpt-5.6-sol', effort: null, efforts: { 'gpt-6-luna': 'high', 'gpt-6.1-sol': 'max' } }, 'a staged Agent default is an effort too');
+  // A staged model the agent no longer offers falls back like resolveBulkAgentModel().
+  assert.equal(bulkAgentChecks({ agent: 'claude', model: 'claude-opus-4' }, 'claude', bulkClaude).model, 'claude-opus-5-5');
+  // Pi staged: its row, no effort.
+  assert.deepEqual(bulkAgentChecks({ agent: 'pi', model: 'pi/two' }, 'pi', { models: ['pi/one', 'pi/two'], configuredDefault: 'pi/one', remembered: { model: 'pi/one', efforts: {} } }),
+    { model: 'pi/two' });
+});
+
+test('a model row is staged with the effort its levels check, and Apply writes it', () => {
+  const remembered = { model: 'gpt-6-luna', efforts: { 'gpt-6-luna': 'high' } };
+  // What a click on a model row passes: its model and, when its levels check one, that level.
+  const clickModel = (changes, agent, source, model) => {
+    const checks = bulkAgentChecks(changes, agent, source);
+    const level = Object.hasOwn(checks.efforts || {}, model) ? checks.efforts[model] : checks.effort;
+    return stageBulkMenuPick(changes, agent, level === undefined ? { model } : { model, effort: level });
+  };
+  const source = { ...bulkCodex, remembered };
+  // Nothing staged: the model picked last brings the effort picked last for it.
+  const luna = clickModel({ status: 'on_fire' }, 'codex', source, 'gpt-6-luna');
+  assert.deepEqual(luna, { status: 'on_fire', agent: 'codex', model: 'gpt-6-luna', effort: 'high' });
+  assert.deepEqual(bulkApplyWrites(luna, [{ id: 'A' }, { id: 'B' }], { model: resolveBulkAgentModel('codex', { picked: luna.model, ...bulkCodex }) }), {
+    writes: ['A', 'B'].map(id => ({ id, body: { status: 'on_fire', agent_assignee: 'codex', codex_model: 'gpt-6-luna', effort: 'high' } })),
+    skipped: [],
+  });
+  // A model nobody picked an effort for stages the model alone: every task keeps its own effort.
+  const sol = clickModel({}, 'codex', source, 'gpt-6.1-sol');
+  assert.deepEqual(sol, { agent: 'codex', model: 'gpt-6.1-sol' });
+  assert.deepEqual(bulkPatchBody(sol), { agent_assignee: 'codex', codex_model: 'gpt-6.1-sol' });
+  // With a level staged for the agent, an unremembered model keeps it and a remembered one brings its own.
+  const staged = stageBulkMenuPick({}, 'codex', { model: 'gpt-6.1-sol', effort: 'low' });
+  assert.deepEqual(clickModel(staged, 'codex', source, 'gpt-5.6-sol'), { agent: 'codex', model: 'gpt-5.6-sol', effort: 'low' });
+  assert.deepEqual(clickModel(staged, 'codex', source, 'gpt-6-luna'), { agent: 'codex', model: 'gpt-6-luna', effort: 'high' });
+  // A remembered Agent default is staged as a cleared effort.
+  const cleared = clickModel({}, 'claude', { ...bulkClaude, remembered: { model: 'claude-sonnet-5-5', efforts: { 'claude-sonnet-5-5': null } } }, 'claude-sonnet-5-5');
+  assert.deepEqual(cleared, { agent: 'claude', claudeDesignMode: false, model: 'claude-sonnet-5-5', effort: null });
+  assert.deepEqual(bulkPatchBody(cleared), { agent_assignee: 'claude', claude_model: 'claude-sonnet-5-5', effort: null, claude_design_mode: false });
+  // Another agent's row starts afresh: the Codex level does not follow to Claude Code.
+  assert.deepEqual(clickModel(staged, 'claude', bulkClaude, 'opusplan'), { agent: 'claude', claudeDesignMode: false, model: 'opusplan' });
 });
 
 test('bulkPatchBody carries every staged field in one body', () => {

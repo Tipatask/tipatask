@@ -63,6 +63,11 @@ test('bulk agent menu keeps the Effort levels beside Claude Code and Codex, by p
   assert.match(runDomRunner().stdout, /TPT9323_BULK_AGENT_EFFORT_PASS/);
 });
 
+// (TPT9498) Remembered picks: the model last picked for an agent and the effort last picked for a model.
+test('bulk agent menu opens pre-loaded with the last model and effort picks, a model row stages its remembered effort and Apply writes it', () => {
+  assert.match(runDomRunner().stdout, /TPT9498_BULK_REMEMBERED_PASS/);
+});
+
 test('bulk Effort flyout caption, levels, trigger tag and agent hint render in en, uk, zh and es', () => {
   assert.match(runDomRunner().stdout, /TPT9323_BULK_AGENT_EFFORT_LOCALES_PASS/);
 });

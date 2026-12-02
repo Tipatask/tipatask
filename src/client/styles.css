@@ -13907,8 +13907,9 @@ img.agent-picker-icon {
 /* ── (TPT9323) Bulk bar's 2-in-1 agent menu (renderAgentPicker() `menu`) ──
    The list stays vertical; an agent row with a flyout carries a chevron and opens it to the right
    (left when the viewport ends first). (TPT9456) The flyout lists the agent's models by name
-   under a "Model" caption — Claude Code, Codex and each Pi row — and, for Claude Code and Codex,
-   the Effort levels in a second captioned group below. The open dropdown is portaled to <body>,
+   under a "Model" caption — Claude Code, Codex and each Pi row. (TPT9497) A Claude Code or Codex
+   model row carries a chevron of its own and opens the Effort levels in a second flyout beside
+   it (.agent-picker-submenu--effort, below). The open dropdown is portaled to <body>,
    so every rule keys on the dropdown's own --menu class, never on .agent-picker.
    Keyboard focus takes the hover tint plus an inset accent bar, so it reads apart from the
    checked row, model or level; the transparent outline is the ring forced colors show.
@@ -13925,7 +13926,10 @@ img.agent-picker-icon {
 .agent-picker-model.active:focus-visible,
 .agent-picker-effort.active:focus-visible { background: var(--c-primary-light); }
 .agent-picker-option--has-flyout { position: relative; }
-.agent-picker-option--has-flyout.is-open:not(.active) { background: var(--c-primary-lighter); }
+/* (TPT9497) An open row tints like a hovered one, so the path agent › model › effort stays lit
+   while the pointer or the focus is a level further in. */
+.agent-picker-option--has-flyout.is-open:not(.active),
+.agent-picker-model--has-flyout.is-open:not(.active) { background: var(--c-primary-lighter); }
 .agent-picker-flyout-caret {
   flex-shrink: 0;
   /* The padding sits outside the 6px glyph (border-box would squeeze the glyph to nothing) and
@@ -13936,7 +13940,9 @@ img.agent-picker-icon {
   color: var(--c-text-muted);
   transition: color 0.1s, transform 0.12s;
 }
-.agent-picker-option--has-flyout.is-open .agent-picker-flyout-caret {
+/* Child selectors: an open agent row must not light the chevrons of the model rows inside it. */
+.agent-picker-option--has-flyout.is-open > .agent-picker-flyout-caret,
+.agent-picker-model--has-flyout.is-open > .agent-picker-flyout-caret {
   color: var(--c-primary-text);
   transform: translateX(2px);
 }
@@ -13968,7 +13974,7 @@ img.agent-picker-icon {
   animation: agent-picker-flyout-in 0.12s ease-out;
 }
 .agent-picker-submenu[hidden] { display: none; }
-/* (TPT9456) One captioned radio group per section: Model, then Effort under a hairline. */
+/* (TPT9456) One captioned radio group per flyout: Model in an agent's, Effort in a model's. */
 .agent-picker-submenu-group {
   margin: 0;
   padding: 0;
@@ -13979,17 +13985,32 @@ img.agent-picker-icon {
   padding-top: 3px;
   border-top: 1px solid var(--c-border-input);
 }
+/* (TPT9497) A flipped flyout slides in from the other side through the keyframes' own variable,
+   never through another animation-name: placeFlyout() takes this class off and puts it back each
+   time it measures (every scroll of the model list), and a changed name would start the fade
+   again, blinking the list while it scrolls. */
 .agent-picker-submenu--flip {
   left: auto;
   right: calc(100% + 3px);
-  animation-name: agent-picker-flyout-in-flip;
+  --agent-picker-flyout-slide: 4px;
+}
+/* (TPT9497) The second level: the effort levels of the model row that opened them. The model list
+   scrolls, so this flyout is its sibling and fixed in the window: _wireAgentMenu() placeEffort()
+   sets left and top beside that row — past the list's far edge, on its near side when the window
+   ends first (--flip only mirrors the slide here), always 8px inside the window — and it scrolls
+   like the list when the window is shorter than its five levels. Above the list (z-index 1), which
+   it covers at the edge when neither side has room. Declared after the flip rule, so its own
+   left/right hold on a flipped one. */
+.agent-picker-submenu--effort {
+  position: fixed;
+  z-index: 2;
+  top: 0;
+  left: 0;
+  right: auto;
+  min-width: 150px;
 }
 @keyframes agent-picker-flyout-in {
-  from { opacity: 0; transform: translateX(-4px); }
-  to { opacity: 1; transform: none; }
-}
-@keyframes agent-picker-flyout-in-flip {
-  from { opacity: 0; transform: translateX(4px); }
+  from { opacity: 0; transform: translateX(var(--agent-picker-flyout-slide, -4px)); }
   to { opacity: 1; transform: none; }
 }
 @media (prefers-reduced-motion: reduce) {

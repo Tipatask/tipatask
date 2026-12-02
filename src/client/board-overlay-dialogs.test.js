@@ -60,6 +60,7 @@ before(async () => {
   const root = fileURLToPath(new URL('../../', import.meta.url));
   const result = await build({
     stdin: { contents: `export * as board from './src/client/task-board.js';
+      export { removeCardFromDom } from './src/client/task-card.js';
       export * as dialogFocus from './src/client/dialog-focus.js';
       export { default as state } from './src/client/state.js';
       export { t, tc, setLocale } from './src/client/i18n.js';`, resolveDir: root },
@@ -455,13 +456,15 @@ test('bulk agent start: Escape hands focus back to the bulk bar\'s Start, which 
 // the layer closes; styles.css keeps a tray holding that mark shown (and the card's clip lifted).
 
 // A card's tray item, focused the keyboard's way: Tab to Select, which shows the tray, then Tab on.
-function trayOnBoard(item = '.btn-reiterate') {
-  document.body.innerHTML = '<main id="board"><button id="board-control">Board control</button>'
-    + '<div class="card" data-id="TPT1"><div class="card-btn-group"><button class="btn-select-card">Select</button>'
+function trayOnBoard(item = '.btn-reiterate', ids = ['TPT1']) {
+  const cards = ids.map(id => `<div class="card" data-id="${id}"><div class="card-btn-group"><button class="btn-select-card" data-task-id="${id}">Select</button>`
     + '<div class="card-action-menu" role="group"><button class="btn-reiterate">Rehash</button>'
-    + '<button class="btn-delete-task">Delete</button></div></div></div></main>';
-  $('.btn-select-card').focus();
-  const button = $(item);
+    + '<button class="btn-delete-task">Delete</button></div></div></div>').join('');
+  document.body.innerHTML = '<button class="left-nav-btn" data-section="tasks">Project Board</button>'
+    + '<main id="board"><div class="tier"><div class="tier-cards">' + cards + '</div></div></main>';
+  const card = $('.card[data-id="TPT1"]');
+  card.querySelector('.btn-select-card').focus();
+  const button = card.querySelector(item);
   button.focus();
   return button;
 }
@@ -517,7 +520,7 @@ test('a tray item that opens a board dialog stays marked until the last dialog i
   assert.equal(focused(opener), true);
 });
 
-test('the Delete confirmation opened from a card\'s tray keeps Delete marked while it is up, and every way out of it hands the focus back to Delete', async () => {
+test('the Delete confirmation keeps the tray opener marked and returns focus on dismissal', async () => {
   routes['/api/tasks/TPT1'] = () => reply({ ok: true });
   const restore = modelTrayVisibility();
   try {
@@ -547,6 +550,74 @@ test('the Delete confirmation opened from a card\'s tray keeps Delete marked whi
     }
   } finally {
     restore();
+  }
+});
+
+for (const [label, ids, target] of [
+  ['middle card', ['TPT2', 'TPT1', 'TPT3'], '.btn-select-card[data-task-id="TPT3"]'],
+  ['last card', ['TPT2', 'TPT1'], '.btn-select-card[data-task-id="TPT2"]'],
+  ['only card', ['TPT1'], '.left-nav-btn[data-section="tasks"]'],
+]) {
+  test(`confirming Delete on the ${label} places focus on ${target}`, async () => {
+    trayOnBoard('.btn-delete-task', ids);
+    routes['/api/tasks/TPT1'] = () => reply({ ok: true });
+    api.board.showDeleteConfirmModal('TPT1', TITLE);
+    const confirm = $('.modal-overlay .btn-confirm');
+    confirm.focus();
+    confirm.click();
+    await flush();
+    assert.equal($('.card[data-id="TPT1"]'), null);
+    assert.equal(focused($(target)), true);
+  });
+}
+
+test('a remote deletion skips a hidden neighbour and leaves focus alone when another control holds it', () => {
+  trayOnBoard('.btn-delete-task', ['TPT1', 'TPT2', 'TPT3']);
+  $('.card[data-id="TPT2"]').hidden = true;
+  api.removeCardFromDom('TPT1');
+  assert.equal(focused($('.btn-select-card[data-task-id="TPT3"]')), true);
+
+  const elsewhere = $('.left-nav-btn');
+  elsewhere.focus();
+  api.removeCardFromDom('TPT3');
+  assert.equal(focused(elsewhere), true);
+});
+
+test('the delete refresh keeps the currently focused control when it replaces the board', () => {
+  trayOnBoard('.btn-delete-task', ['TPT1', 'TPT2']);
+  api.removeCardFromDom('TPT1');
+  const board = $('#board');
+  const markup = board.innerHTML;
+  const restore = api.board.rememberBoardFocus(board);
+  board.innerHTML = markup;
+  restore();
+  assert.equal(focused($('.btn-select-card[data-task-id="TPT2"]')), true);
+
+  // The user can Tab on while the fresh board read is outstanding.
+  $('.btn-reiterate').focus();
+  const restoreTray = api.board.rememberBoardFocus(board);
+  board.innerHTML = markup;
+  const resetVisibility = modelTrayVisibility();
+  try {
+    restoreTray();
+    assert.equal(focused($('.btn-reiterate')), true);
+    assert.equal($('[data-dialog-opener]'), null);
+    $('.left-nav-btn').focus();
+    assert.equal(api.board.rememberBoardFocus(board), null);
+  } finally {
+    resetVisibility();
+  }
+});
+
+test('removing the focused card only prevents scrolling when the destination is in view', () => {
+  for (const top of [10, window.innerHeight + 10]) {
+    trayOnBoard('.btn-delete-task', ['TPT1', 'TPT2']);
+    const target = $('.btn-select-card[data-task-id="TPT2"]');
+    target.getBoundingClientRect = () => ({ top, bottom: top + 32, left: 20, right: 52 });
+    let options;
+    target.focus = value => { options = value; };
+    api.removeCardFromDom('TPT1');
+    assert.equal(options?.preventScroll, top === 10);
   }
 });
 
