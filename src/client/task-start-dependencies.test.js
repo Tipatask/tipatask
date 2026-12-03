@@ -91,7 +91,7 @@ test('edit modal preloads full project tasks and provides localized disabled sty
   const openEnd = editor.indexOf('function _clearTaskActivityOnOpen', openStart);
   const open = editor.slice(openStart, openEnd);
   assert.match(open, /listP = commands\._ensureProjectTaskList\(\)/);
-  assert.match(open, /task = await api\.tasks\.get\(taskId\)/);
+  assert.match(open, /task = await api\.tasks\.get\(taskId, \{ allowCached:/);
   assert.doesNotMatch(open, /await Promise\.all\(/);
   // Dependency index falls back to the board's own state.taskStatusById (not an empty
   // array) while the list is still in flight, so Start renders correctly blocked from

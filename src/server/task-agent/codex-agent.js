@@ -10,6 +10,7 @@ const config = require('../config');
 const { getStaticBundle, getTaskStartupGrepBundle } = require('../static-context');
 const { resolveBin, resolveBinAsync, augmentPathEnv, prependPathEnv, resolveNvmBinDir, resolveSpawnModel, winExecSpec, writeSpawnArgFile } = require('../spawn-utils');
 const { buildCodexEnv, codexTerminalLaunchOptions, servedCodexModelOverride, toCodexEffort } = require('../codex-env');
+const { versionAtLeast } = require('../permission-policy');
 const { matchPromptLine, CODEX_PROMPT_PATTERNS, CODEX_PENDING_PASTE_RE, CODEX_EMPTY_COMPOSER_RE, CODEX_STARTUP_WAIT_RE, CODEX_COMPOSER_READY_RE, buildComposerEchoRe } = require('./prompt-detect');
 const { openQuotaRpc } = require('./codex-quota');
 const { getCodexPaths } = require('../../codex-mcp-config');
@@ -253,8 +254,9 @@ class CodexAgent extends BaseTaskAgent {
     try {
       ({ env } = buildCodexEnv({ projectRoot, taskId, term: 'xterm-256color', computerUse: opts.computerUse }));
       Object.assign(env, require('../computer-use-runtime').desktopEnv(opts.permissionGate));
-      codexSwitch = { baseHome: env.CODEX_HOME, effort, computerUse: opts.computerUse };
-      const launch = codexTerminalLaunchOptions(projectRoot, env.CODEX_HOME, effort, env, opts.permissionPolicy, opts.computerUse);
+      const maxSubagents = versionAtLeast(opts.cliVersion, [0, 170, 0]) ? opts.agentLimits?.maxSubagents : null;
+      codexSwitch = { baseHome: env.CODEX_HOME, effort, computerUse: opts.computerUse, maxSubagents };
+      const launch = codexTerminalLaunchOptions(projectRoot, env.CODEX_HOME, effort, env, opts.permissionPolicy, opts.computerUse, maxSubagents);
       env.CODEX_HOME = launch.codexHome;
       args.push(...launch.args);
       console.log(`[codex:launch] task=${taskId || '(none)'} mode=${launch.mode} reason=${launch.reason}`);

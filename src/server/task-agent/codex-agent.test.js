@@ -45,6 +45,23 @@ function scratchProject(t) {
 // attachments against the API, which is not what these tests are about.
 const KICKOFF = 'Work on task TPT571: make the kickoff land.';
 
+test('Codex applies the scaled native delegation limit and carries it into permission restarts', async t => {
+  const { cfg, projectRoot } = scratchProject(t);
+  const agent = new CodexAgent();
+  const opts = { projectPath: projectRoot, agentLimits: { maxSubagents: 2 },
+    permissionPolicy: agent.buildPermissionPolicy({ mode: 'plan' }) };
+  const unsupported = await agent.getSpawnSpec(cfg, KICKOFF, '', { ...opts, cliVersion: '0.169.0' });
+  assert.ok(!unsupported.args.some(arg => arg.startsWith('agents=')));
+  const spec = await agent.getSpawnSpec(cfg, KICKOFF, '', { ...opts, cliVersion: '0.170.0' });
+  assert.ok(spec.args.includes('--no-daemon'));
+  const readLimit = result => toml.parse(result.args.find(arg => arg.startsWith('agents=')))
+    .agents.max_concurrent_threads_per_session;
+  assert.equal(readLimit(spec), 2);
+  const next = codexTerminalLaunchOptions(projectRoot, spec.codexSwitch.baseHome, spec.codexSwitch.effort,
+    spec.env, agent.buildPermissionPolicy({ mode: 'auto' }), null, spec.codexSwitch.maxSubagents);
+  assert.equal(readLimit(next), 2);
+});
+
 test('Codex detection uses the native runtime, never the standalone Claude server', async t => {
   const runtime = require('../computer-use-runtime');
   const capability = nativeComputerUse('codex', '/opt/task-app', '/opt/helper');

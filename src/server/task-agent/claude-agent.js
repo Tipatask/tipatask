@@ -14,6 +14,7 @@ const { buildHeadersHelperCommand, writeSpawnMcpConfig } = require('../mcp-spawn
 const { writeProjectClaudeTrust } = require('../project-config');
 const { resolveComputerUse, claudeComputerUseLaunch } = require('../computer-use');
 const claudeLive = require('./claude-live-mode');
+const { versionAtLeast } = require('../permission-policy');
 
 // ── Model probe (C1504) ──
 // No CLI path exists for this at all: `claude --help` has no `models` subcommand, `--model`
@@ -267,6 +268,12 @@ class ClaudeAgent extends BaseTaskAgent {
       console.log(`[claude-agent] computer use: ${computerUse.computerUse.available ? 'on' : `off (${computerUse.computerUse.reasonCode})`}`);
     }
     const env = augmentPathEnv({ TERM: 'xterm-256color', ...projectEnvExtras(opts.projectPath) });
+    const maxSubagents = opts.agentLimits?.maxSubagents;
+    if (versionAtLeast(opts.cliVersion, [2, 1, 217]) && Number.isSafeInteger(maxSubagents) && maxSubagents > 0) {
+      const key = 'CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS';
+      const configured = Number(env[key]);
+      env[key] = String(Number.isSafeInteger(configured) && configured > 0 ? Math.min(configured, maxSubagents) : maxSubagents);
+    }
     if (taskId) {
       env.TIPATASK_TASK_ID = taskId;
       env.TIPATASK_TRACK_DIR = path.join(config.USER_DATA_ROOT, '.file-tracks');

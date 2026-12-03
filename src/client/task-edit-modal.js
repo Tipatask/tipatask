@@ -963,7 +963,7 @@ async function _openTaskEditModalImpl(taskId, callbacks = {}) {
       const configP = fetch('/api/config').then(r => (r.ok ? r.json() : null)).catch(() => null);
       const listP = commands._ensureProjectTaskList(); // single-flight, never rejects (own .catch above)
       deferred = { sessionsP, configP, listP };
-      task = await api.tasks.get(taskId);
+      task = await api.tasks.get(taskId, { allowCached: !callbacks.initialPane || callbacks.initialPane === 'edit' });
       // (C1392) Was alert() — a native dialog blocks the page event loop and stalls every
       // CDP/Claude-in-Chrome command (root-caused by C1391). This is a data condition (the
       // fetch itself succeeded), not a connectivity one, so a toast is enough — no server
@@ -1002,12 +1002,15 @@ async function _openTaskEditModalImpl(taskId, callbacks = {}) {
 
   hideActionBanner('task-open-error-banner'); // (C1392) clear a stale banner on a recovered open
 
+  const { _cachedForEdit: cachedForEdit, _pendingSync, ...taskFields } = task;
+  const tabs = !cachedForEdit && _paneTabsEnabled(callbacks);
   if (_modalState) closeTaskEditModal(true, { keepRail: true });
   _modalState = {
     taskId,
-    original: structuredClone(task),
-    draft: structuredClone(task),
-    lastSaved: structuredClone(task),
+    original: structuredClone(taskFields),
+    draft: structuredClone(taskFields),
+    lastSaved: structuredClone(taskFields),
+    cachedForEdit,
     hasSavedOnce: false,
     projectConfig,
     callbacks,
@@ -1038,8 +1041,8 @@ async function _openTaskEditModalImpl(taskId, callbacks = {}) {
     // handles ({ show, hide, dispose }); `pendingTerminal` the launch args for the next mount.
     // (TPT479) The first paint already shows the requested pane, so a workspace opened onto its
     // terminal or chat never flashes the Edit form (or its panel geometry) first.
-    tabs: _paneTabsEnabled(callbacks),
-    pane: _paneTabsEnabled(callbacks) && _PANES.includes(callbacks.initialPane) ? callbacks.initialPane : 'edit',
+    tabs,
+    pane: tabs && _PANES.includes(callbacks.initialPane) ? callbacks.initialPane : 'edit',
     panes: { terminal: null, chat: null },
     pendingTerminal: callbacks.terminalLaunch || null,
     // (TPT9268/TPT9271) A model ({ model }) the Chat pane preselects on its next show.
@@ -1121,7 +1124,7 @@ async function _openTaskEditModalImpl(taskId, callbacks = {}) {
     _modalState._memberCombo?.refresh();
     if (!callbacks.preloadedTask) _renderModalComments(modalEl);
   });
-  if (!callbacks.preloadedTask) {
+  if (!callbacks.preloadedTask && !cachedForEdit) {
     void _loadModalComments(taskId);
     void _loadModalEvents(taskId);
     _clearTaskActivityOnOpen(taskId);
@@ -1387,6 +1390,7 @@ function _renderTaskEditModal() {
   // design decision: view + comment only. Everything else that would mutate the task
   // locks below, alongside a banner stating why (never a stray-looking disabled field).
   const readOnly = _isModalReadOnly(draft);
+  const cachedForEdit = _modalState.cachedForEdit;
   const canEditText = !readOnly && !isInProgressName(draft.status);
   const agentLocked = commands.isAgentLocked(draft.status) || readOnly;
 
@@ -1489,7 +1493,7 @@ function _renderTaskEditModal() {
         <div class="modal-top-bar">
           <div class="modal-head-meta">
             <span class="modal-task-id" tabindex="-1">${escapeAttr(draft.id)}</span>
-            <select class="modal-status-select" style="--status-color:${statusColor(draft.status)}" aria-label="${escapeAttr(t('field.status'))}" title="${escapeAttr(t('field.status'))}"${readOnly ? ' disabled' : ''}>${statusOptions}</select>
+            <select class="modal-status-select" style="--status-color:${statusColor(draft.status)}" aria-label="${escapeAttr(t('field.status'))}" title="${escapeAttr(t('field.status'))}"${readOnly || cachedForEdit ? ' disabled' : ''}>${statusOptions}</select>
             ${tabs ? `<span class="modal-head-title" title="${escapeAttr(draft.title || '')}">${escapeAttr(draft.title || '')}</span>` : ''}
           </div>
           ${openLiveBtnHtml}
@@ -1504,14 +1508,15 @@ function _renderTaskEditModal() {
         <div class="task-modal-pane task-modal-pane--edit" id="task-modal-pane-edit"${tabs ? ' role="tabpanel" aria-labelledby="task-modal-tab-edit"' : ''}${pane !== 'edit' ? ' hidden' : ''}>
         <div class="modal-scroll-body">
         ${readOnlyBannerHtml}
+        ${cachedForEdit ? `<div class="modal-readonly-banner" role="status">${escapeAttr(t('modal.cachedForEdit'))}</div>` : ''}
         ${titleDescHtml}
         <div class="modal-tabs">
           <button class="modal-tab-btn active" type="button" data-tab="general">${_GENERAL_TAB_SVG}<span>${t('modal.tabGeneral')}</span></button>
-          <button class="modal-tab-btn" type="button" data-tab="comments"${isPreviewTask ? ' hidden' : ''}>${_COMMENTS_TAB_SVG}<span>${t('modal.tabComments')}</span>${unreadBadge}</button>
-          <button class="modal-tab-btn" type="button" data-tab="notifications"${isPreviewTask ? ' hidden' : ''}>${_NOTIF_TAB_SVG}<span>${t('modal.tabNotifications')}</span>${notifUnreadBadge}</button>
+          <button class="modal-tab-btn" type="button" data-tab="comments"${isPreviewTask || cachedForEdit ? ' hidden' : ''}>${_COMMENTS_TAB_SVG}<span>${t('modal.tabComments')}</span>${unreadBadge}</button>
+          <button class="modal-tab-btn" type="button" data-tab="notifications"${isPreviewTask || cachedForEdit ? ' hidden' : ''}>${_NOTIF_TAB_SVG}<span>${t('modal.tabNotifications')}</span>${notifUnreadBadge}</button>
         </div>
         <div class="modal-tab-panel" data-tab="general">
-          <div class="modal-fields">
+          <div class="modal-fields"${cachedForEdit ? ' inert' : ''}>
             <section class="modal-field-group" data-group="planning">
             ${getSprintsEnabled() ? `<div class="modal-field-row"><label>${groupNoun()}</label>${renderSprintCombobox({ id: 'modal-sprint-combo', current: taskHasNullSprint(draft) ? null : draft.priority ?? '', keys: tierKeys, variant: 'plain', includeBacklog: true, globalMaxKey: sprintRecordMax(state.sprints), inputClass: FIELD_CONTROL })}</div>` : ''}
             <div class="modal-field-row"><label>${t('field.memberAssignee')}</label>${commands._renderMemberCombobox({ id: 'modal-member-combo', assignee: draft.assignee ?? null, disabled: agentLocked, inputClass: FIELD_CONTROL })}</div>
@@ -1568,7 +1573,7 @@ function _renderTaskEditModal() {
           ${showStart ? `<button type="button" data-action="start" data-session-mode="${sessionBtn.mode}" class="${startBlocked ? 'deps-blocked' : ''}" title="${escapeAttr(startTitle)}"${startBlocked ? ' disabled' : ''}>${sessionBtn.icon}<span class="btn-label">${startLabel}</span></button>` : ''}
           ${showStart && hasActiveSession ? `<button type="button" data-action="stop" title="${escapeAttr(t('tooltip.stopSession'))}">${commands.STOP_ICON}<span class="btn-label">${t('btn.stop')}</span></button>` : ''}
           </div>
-          ${readOnly || hideActions ? '' : `<div class="modal-actions-manage">
+          ${readOnly || hideActions || cachedForEdit ? '' : `<div class="modal-actions-manage">
           <button type="button" data-action="reiterate" title="${escapeAttr(t('tooltip.reiterate'))}">${_WAND_SVG}<span class="btn-label">${t('btn.reiterate')}</span></button>
           <button type="button" data-action="delete" title="${escapeAttr(t('tooltip.deleteTask'))}">${_DELETE_SVG}<span class="btn-label">${t('btn.delete')}</span></button>
           </div>`}
@@ -2500,8 +2505,9 @@ function _attachModalHandlers(modal) {
       }
       upd();
     }
-    const { draft, original, taskId, callbacks } = _modalState;
-    const missing = piTaskPickError(draft, t);
+    const st = _modalState;
+    const { draft, original, taskId, callbacks } = st;
+    const missing = st.cachedForEdit ? null : piTaskPickError(draft, t);
     if (missing) {
       showToast(missing, 'error');
       modal.querySelector('#modal-agent-trigger')?.focus();
@@ -2510,38 +2516,41 @@ function _attachModalHandlers(modal) {
     const patch = {};
     if (draft.title !== original.title) patch.title = draft.title;
     if (draft.description !== original.description) patch.description = draft.description;
-    if (draft.status !== original.status) patch.status = draft.status;
-    if (draft.priority !== original.priority) {
-      if (taskHasNullSprint(draft)) patch.sprint_id = null;
-      else patch.priority = draft.priority;
+    if (!st.cachedForEdit) {
+      if (draft.status !== original.status) patch.status = draft.status;
+      if (draft.priority !== original.priority) {
+        if (taskHasNullSprint(draft)) patch.sprint_id = null;
+        else patch.priority = draft.priority;
+      }
+      if ((draft.agentAssignee || null) !== (original.agentAssignee || null)) patch.agent_assignee = draft.agentAssignee || null;
+      if ((draft.assignee || null) !== (original.assignee || null)) patch.assignee = draft.assignee || null;
+      if (JSON.stringify(draft.tags || []) !== JSON.stringify(original.tags || [])) patch.tags = draft.tags || [];
+      if (JSON.stringify(draft.dependencies || []) !== JSON.stringify(original.dependencies || [])) patch.dependencies = draft.dependencies || [];
+      if ((draft.claudeModel || null) !== (original.claudeModel || null)) patch.claude_model = draft.claudeModel || null;
+      if ((draft.codexModel  || null) !== (original.codexModel  || null)) patch.codex_model  = draft.codexModel  || null;
+      if ((draft.piModel     || null) !== (original.piModel     || null)) patch.pi_model     = draft.piModel     || null;
+      const permissionMode = normalizePermissionMode(draft.agentPermissionMode !== undefined ? draft.agentPermissionMode : draft.agent_permission_mode);
+      const originalPermissionMode = normalizePermissionMode(original.agentPermissionMode !== undefined ? original.agentPermissionMode : original.agent_permission_mode);
+      if (permissionMode !== originalPermissionMode) patch.agent_permission_mode = permissionMode;
+      if ((draft.effort      || null) !== (original.effort      || null)) patch.effort       = draft.effort      || null;
+      // C1207: `!!` on BOTH sides, not the `|| null` shape used for the model fields above.
+      // `false || null` is `null`, and `null !== false` would fire a spurious PATCH on every
+      // save of any task with design mode off.
+      if (!!draft.claudeDesignMode !== !!original.claudeDesignMode) patch.claude_design_mode = !!draft.claudeDesignMode;
+      // (TPT9161) Cowboy-coding mode, `!!` on both sides like design mode. The permission select's
+      // handler clears the draft flag whenever the draft leaves Bypass, so a stored flag the hidden
+      // select no longer shows is saved as Disabled. An untouched flag stored under a Bypass the
+      // project default no longer gives is left alone: the cached default may lag the server's, and
+      // the API clears the flag itself whenever this patch moves the override off Bypass.
+      if (normalizeCowboyScope(draft.cowboyMode) !== normalizeCowboyScope(original.cowboyMode)) patch.cowboy_mode = normalizeCowboyScope(draft.cowboyMode);
     }
-    if ((draft.agentAssignee || null) !== (original.agentAssignee || null)) patch.agent_assignee = draft.agentAssignee || null;
-    if ((draft.assignee || null) !== (original.assignee || null)) patch.assignee = draft.assignee || null;
-    if (JSON.stringify(draft.tags || []) !== JSON.stringify(original.tags || [])) patch.tags = draft.tags || [];
-    if (JSON.stringify(draft.dependencies || []) !== JSON.stringify(original.dependencies || [])) patch.dependencies = draft.dependencies || [];
-    if ((draft.claudeModel || null) !== (original.claudeModel || null)) patch.claude_model = draft.claudeModel || null;
-    if ((draft.codexModel  || null) !== (original.codexModel  || null)) patch.codex_model  = draft.codexModel  || null;
-    if ((draft.piModel     || null) !== (original.piModel     || null)) patch.pi_model     = draft.piModel     || null;
-    const permissionMode = normalizePermissionMode(draft.agentPermissionMode !== undefined ? draft.agentPermissionMode : draft.agent_permission_mode);
-    const originalPermissionMode = normalizePermissionMode(original.agentPermissionMode !== undefined ? original.agentPermissionMode : original.agent_permission_mode);
-    if (permissionMode !== originalPermissionMode) patch.agent_permission_mode = permissionMode;
-    if ((draft.effort      || null) !== (original.effort      || null)) patch.effort       = draft.effort      || null;
-    // C1207: `!!` on BOTH sides, not the `|| null` shape used for the model fields above.
-    // `false || null` is `null`, and `null !== false` would fire a spurious PATCH on every
-    // save of any task with design mode off.
-    if (!!draft.claudeDesignMode !== !!original.claudeDesignMode) patch.claude_design_mode = !!draft.claudeDesignMode;
-    // (TPT9161) Cowboy-coding mode, `!!` on both sides like design mode. The permission select's
-    // handler clears the draft flag whenever the draft leaves Bypass, so a stored flag the hidden
-    // select no longer shows is saved as Disabled. An untouched flag stored under a Bypass the
-    // project default no longer gives is left alone: the cached default may lag the server's, and
-    // the API clears the flag itself whenever this patch moves the override off Bypass.
-    if (normalizeCowboyScope(draft.cowboyMode) !== normalizeCowboyScope(original.cowboyMode)) patch.cowboy_mode = normalizeCowboyScope(draft.cowboyMode);
     if (!Object.keys(patch).length) return true;
     // In-memory proposal save: delegate to caller, skip all DB/board-DOM operations.
     if (callbacks.onSavePreview) {
       await callbacks.onSavePreview(draft);
       return true;
     }
+    const submitted = structuredClone(draft);
     // (TPT623) Tags the project registry doesn't have yet: the server registers them with a
     // description written by the default LLM instead of failing the save. That takes seconds,
     // so the Save button says so meanwhile.
@@ -2562,6 +2571,15 @@ function _attachModalHandlers(modal) {
     } finally {
       if (newTagCount > 0) { saveBtn.textContent = saveLabel; upd(); }
     }
+    if (updateResult === null) {
+      showToast(t('modal.errTaskNotFound', { id: taskId }), 'error');
+      return false;
+    }
+    if (updateResult?._pendingSync) {
+      // The queue owns the pending marker. Update the mounted card and board snapshots
+      // without emitting a replay event, which would clear that marker.
+      document.dispatchEvent(new CustomEvent('tiptask:task-cache-patch', { detail: { tasks: [submitted] } }));
+    }
     if (newTagCount > 0) commands.invalidateProjectTags();
     // Before the staleness check below: the write landed whether or not this modal is still open.
     try { callbacks.onSaved?.(taskId); } catch (err) { console.warn('[modal] onSaved callback failed:', err); }
@@ -2571,10 +2589,10 @@ function _attachModalHandlers(modal) {
     // (e.g. Start already tore it down while awaiting persistDraft()) — the write itself
     // succeeded, so report success, but skip the board-DOM/baseline bookkeeping below
     // since _modalState no longer refers to this save.
-    if (!_modalState || _modalState.taskId !== taskId) return true;
+    if (_modalState !== st) return true;
     // Sprint change: immediately move card to its new tier (or reload for edge cases).
-    if (draft.priority !== original.priority) {
-      const r = commands.regroupCardToSprint(taskId, draft.priority, taskHasNullSprint(draft));
+    if (submitted.priority !== original.priority) {
+      const r = commands.regroupCardToSprint(taskId, submitted.priority, taskHasNullSprint(submitted));
       // TPT3 — the server only ever emits parent_rescheduled when this PATCH actually
       // changed priority, so gating the cascade check inside this same branch is correct.
       const parentTouched = updateResult?.parentRescheduled
@@ -2585,7 +2603,7 @@ function _attachModalHandlers(modal) {
       const card = document.querySelector(`.card[data-id="${CSS.escape(taskId)}"]`);
       if (card) {
         card.querySelector('.agent-badge')?.remove();
-        const newAssignee = draft.agentAssignee || '';
+        const newAssignee = submitted.agentAssignee || '';
         card.dataset.agentAssignee = newAssignee;
         card.classList.toggle('has-agent-badge', !!newAssignee);
         if (newAssignee) {
@@ -2596,14 +2614,14 @@ function _attachModalHandlers(modal) {
     }
     // (TPT9417) A save can change who may edit the task (a reassignment): the draft takes the API's
     // fresh can_edit before the card patch below, so the card's status select follows it.
-    if (typeof updateResult?.canEdit === 'boolean') draft.canEdit = updateResult.canEdit;
+    if (typeof updateResult?.canEdit === 'boolean') submitted.canEdit = draft.canEdit = updateResult.canEdit;
     // Patch card in-place so title/description/tags/status update immediately.
     // Required in Electron mode where the board WS is not connected and
     // task:updated broadcasts never reach the renderer. Safe no-op when the
     // card was detached by the sprint-move above (priority changed case).
-    commands.refreshCard(_modalState.draft);
-    _modalState.original  = structuredClone(draft);
-    _modalState.lastSaved = structuredClone(draft);
+    commands.refreshCard(submitted);
+    _modalState.original  = structuredClone(submitted);
+    _modalState.lastSaved = structuredClone(submitted);
     _modalState.hasSavedOnce = true;
     // (TPT374) _modalSessionButton() reads the just-updated lastSaved.status, not draft — do
     // this after the assignment above so a saved status change (e.g. Start's own in_progress
@@ -2619,6 +2637,7 @@ function _attachModalHandlers(modal) {
   // shortcut (_onSaveShortcut) never starts a second save while one is still running.
   const runSave = async () => {
     const st = _modalState;
+    if (st?._savesRunning) return false;
     if (st) st._savesRunning = (st._savesRunning || 0) + 1;
     try { return await persistDraft(); } finally { if (st) st._savesRunning -= 1; }
   };
@@ -3525,6 +3544,7 @@ function _attachModalDepsInput(modal, onUpdate) {
 function _shouldShowModalStart(task) {
   const callbacks = _modalState?.callbacks || {};
   return !!task && !callbacks.preloadedTask && !callbacks.hideActions && !_isModalReadOnly(task)
+    && !_modalState?.cachedForEdit
     && (task.category === 'CODING' || (task.category === 'HUMAN' && isActiveName(task.status)
       && ['claude', 'codex', 'pi'].includes(task.agentAssignee)))
     && task.agentAssignee !== 'human' && commands.canStartTaskCard(task);

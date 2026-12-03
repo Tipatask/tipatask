@@ -1474,10 +1474,32 @@ const backend = {
     return req;
   },
 
-  async getTask(id) {
-    const data = await apiRequest('GET', `/tasks/${encodeURIComponent(id)}`);
-    if (!data || data._notFound || !data.task) return null;
-    return fromApi(data.task);
+  async getTask(id, { allowCached = false } = {}) {
+    try {
+      const data = await apiRequest('GET', `/tasks/${encodeURIComponent(id)}`);
+      if (data?.task) return fromApi(data.task);
+      if (allowCached && data?._notFound) {
+        _eachListCache(cache => { cache.rows = cache.rows.filter(task => task.id !== id); });
+      }
+      return null;
+    } catch (err) {
+      if (!allowCached || !err.networkError || _connectionState === 'unauthorized') throw err;
+      // Recheck the binding before using task data read under this account and project.
+      // The credential watch clears every list cache when that binding changes.
+      getCredentials();
+      let snapshot;
+      let newest = -Infinity;
+      _eachListCache(cache => {
+        if (cache.at < newest) return;
+        const task = cache.rows.find(row => row.id === id && row.dbId != null && !row.isReservation);
+        if (task) {
+          snapshot = task;
+          newest = cache.at;
+        }
+      });
+      if (!snapshot) throw err;
+      return { ...snapshot, _cachedForEdit: true };
+    }
   },
 
   // A remote launch requires an online, atomic self-claim. Never use updateTask's

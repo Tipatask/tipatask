@@ -76,10 +76,10 @@ test('task-edit-modal.js: hideActions drops Start and the manage actions, onSave
   assert.match(editModal, /const hideActions = !!_modalState\.callbacks\.hideActions;/);
   assert.match(editModal, /const showStart = _shouldShowModalStart\(draft\);/);
   assert.match(editModal, /function _shouldShowModalStart\(task\) \{[\s\S]*?!callbacks\.hideActions/);
-  assert.match(editModal, /\$\{readOnly \|\| hideActions \? '' : `<div class="modal-actions-manage">/);
+  assert.match(editModal, /\$\{readOnly \|\| hideActions \|\| cachedForEdit \? '' : `<div class="modal-actions-manage">/);
   const update = editModal.indexOf('updateResult = await api.tasks.update(taskId, patch);');
   const saved = editModal.indexOf('callbacks.onSaved?.(taskId)');
-  const stale = editModal.indexOf('if (!_modalState || _modalState.taskId !== taskId) return true;');
+  const stale = editModal.indexOf('if (_modalState !== st) return true;', saved);
   assert.ok(update !== -1 && saved > update && saved < stale, 'between the write and the stale-modal early return');
 });
 

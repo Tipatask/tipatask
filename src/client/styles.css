@@ -7237,10 +7237,12 @@
     color: var(--c-text-secondary);
   }
 
-  /* The Objective heading row's History button. (TPT9452) No outline at rest, like the console
-     toggle and the (?) button beside it (.chat-console-toggle, .objective-help-btn): the three
-     and the modal's close button are one row of 32px controls that show a ground on hover and a
-     ring on keyboard focus. The border is kept, transparent, so forced colours draw it. */
+  /* The Objective heading row's History button. With the console toggle and the (?) button beside
+     it (.chat-console-toggle, .objective-help-btn) it is one row of 32px controls ending in the
+     modal's close button. (TPT9515) The three are bordered buttons, the look the composer's File
+     and Import buttons and Task Edit's header buttons have: a 1px --c-border edge on the
+     --c-bg-card ground, the --c-primary-light tint on hover and a ring on keyboard focus. The
+     close button stays bare, like Task Edit's and Settings' ×. */
   .btn-archive {
     display: flex;
     align-items: center;
@@ -7248,8 +7250,8 @@
     min-height: 32px;
     padding: 0 0.7rem;
     border-radius: 8px;
-    border: 1px solid transparent;
-    background: transparent;
+    border: 1px solid var(--c-border);
+    background: var(--c-bg-card);
     color: var(--c-primary-text);
     font-size: 0.78rem;
     font-weight: 600;
@@ -9284,13 +9286,15 @@
      The chat fills the Create modal's body exactly, so the body never scrolls in this mode: the
      header stays at the top, the transcript owns the scroll region and the composer is the last,
      non-shrinking row. With no turn yet the composer takes the whole area instead.
-     (TPT9452) Two frames: the view draws one outline of its own, the composer's textarea, inside
-     the modal's edge (.objective-modal-panel). The transcript (.chat-messages) and the composer
-     (.chat-input-area) are direct children of .chat-container and sit on the modal's ground with
-     no panel, card or rule around or between them. Everything else is set apart by spacing, and
-     a control by its ground: none at rest, a tint on hover, while selected or open, and a focus
-     ring. Task cards and attachment tiles are content and keep their own look; a popover or a
-     menu floats above the view and keeps its edge. */
+     (TPT9452) Two frames: the view draws one content outline of its own, the composer's
+     textarea, inside the modal's edge (.objective-modal-panel). The transcript (.chat-messages)
+     and the composer (.chat-input-area) are direct children of .chat-container and sit on the
+     modal's ground with no panel, card or rule around or between them; notices are a ground, not
+     a box. (TPT9515) Buttons and selects are not frames: they keep the bordered look they have
+     everywhere else in the app — the heading row's (?), console and History buttons, the Model
+     select, File, Import, Clear Draft and the mic — while the session tabs, like the app's other
+     tab strips, are told apart by their ground. Task cards and attachment tiles are content and
+     keep their own look; a popover or a menu floats above the view and keeps its edge. */
   .objective-chat--empty,
   .objective-chat--active {
     height: 100%;
@@ -9675,7 +9679,7 @@
   }
   /* (TPT9405) The (?) button ahead of History that opens New Objective's guide popover. Icon
      only, as tall as History beside it; while the popover is open it keeps the accent tint.
-     (TPT9452) No outline at rest — see .btn-archive. */
+     (TPT9515) Bordered like History — see .btn-archive. */
   .objective-help-btn {
     display: inline-flex;
     align-items: center;
@@ -9684,9 +9688,9 @@
     flex-shrink: 0;
     min-width: 32px;
     padding: 0 0.4rem;
-    border: 1px solid transparent;
+    border: 1px solid var(--c-border);
     border-radius: 8px;
-    background: transparent;
+    background: var(--c-bg-card);
     color: var(--c-text-secondary);
     cursor: pointer;
     transition: background 0.15s, color 0.15s;
@@ -12115,9 +12119,9 @@
   }
 
   /* The Objective composer (chat-ui.js renderObjectiveContent()). (TPT9452) It sits on the Create
-     modal's ground with no card, rule or ground of its own: its textarea is the one outline
-     inside the modal's edge, and its controls show none at rest (see the Objective chat state
-     layouts above). */
+     modal's ground with no card, rule or ground of its own: its textarea is the one content
+     outline inside the modal's edge. (TPT9515) Its buttons and its Model select keep their own
+     borders (see the Objective composer controls below). */
   .chat-input-area {
     display: flex;
     flex-direction: column;
@@ -12295,41 +12299,24 @@
     cursor: not-allowed;
   }
 
-  /* ── Objective composer controls (TPT9452) — no outline at rest ──
+  /* ── Objective composer controls (TPT9452, bordered again TPT9515) ──
      Inside .chat-input-area the Model select, the File and Import triggers, Clear Draft and the
-     emphasized mic drop their resting border, and the first three their card ground: the
-     textarea above them is the composer's one outline. Each keeps its box (the border stays,
-     transparent, and forced colours still draw it), shows the accent tint on hover and while
-     its menu is open, and takes one focus ring: --c-primary-border, the 3:1 non-text accent.
-     The same classes keep their bordered look in the task chat, New Task and Task Edit. */
-  .chat-input-area .chat-model-selector select,
-  .chat-input-area .embed-menu-trigger,
-  .chat-input-area .import-menu-trigger,
-  .chat-input-area .btn-clear-draft,
-  .chat-input-area .audio-rec-btn.voice-btn-emphasis {
-    border-color: transparent;
-  }
-  .chat-input-area .chat-model-selector select,
-  .chat-input-area .embed-menu-trigger,
-  .chat-input-area .import-menu-trigger {
-    background-color: transparent;
-    transition: color 0.15s, background-color 0.15s;
-  }
-  /* With no box around it the select is as wide as the model it shows, at every window width,
-     so its arrow stays beside the name instead of where the longest option would end. */
+     emphasized mic have the bordered look they have in the task chat, New Task and Task Edit,
+     from their own rules: the select a 1px --c-border-input edge and File and Import a 1px
+     --c-border edge, all three on --c-bg-card; Clear Draft its --c-danger-border edge; the mic
+     its --c-primary edge on the --c-primary-light tint. Send, Stop and Retry stay filled. No rule
+     here repaints an edge or a ground: this block adds only the open-menu state, one focus ring
+     for every control (--c-primary-border, the 3:1 non-text accent) and the composer's layout. */
+  /* The select is as wide as the model it shows, at every window width, so its arrow stays
+     beside the name instead of where the longest option would end. */
   .chat-input-area .chat-model-selector select {
     field-sizing: content;
     flex: 0 1 auto;
   }
-  .chat-input-area .chat-model-selector select:hover:not(:disabled),
-  .chat-input-area .embed-menu-trigger:hover:not(:disabled),
+  /* A trigger whose menu is open keeps its hover look. */
   .chat-input-area .embed-menu-trigger[aria-expanded="true"],
-  .chat-input-area .import-menu-trigger:hover,
   .chat-input-area .import-menu-wrap:has(> .import-submenu) > .import-menu-trigger {
     background-color: var(--c-primary-light);
-  }
-  .chat-input-area .embed-menu-trigger[aria-expanded="true"],
-  .chat-input-area .import-menu-wrap:has(> .import-submenu) > .import-menu-trigger {
     color: var(--c-primary-text);
   }
   .chat-input-area .chat-model-selector select:focus-visible,
@@ -12348,11 +12335,11 @@
   .chat-input-area .audio-rec-wrap--emphasis .audio-rec-btn {
     margin-right: 0;
   }
-  /* Narrow dialogs. The stacking rules further down stretch File and Import across the row, which
-     suits boxed buttons; without their boxes the two keep their own width. The action row stays
-     one row — Model at the left, File, Import and the primary action at the right — and wraps
-     only when it has to. At 480px and under the primary action takes a full row of its own and
-     the others share the row above it. */
+  /* Narrow dialogs. The action row stays one row — Model at the left, File, Import and the
+     primary action at the right, each button at its own width — and wraps only when it has to,
+     instead of the stacking rules further down, which stretch File and Import across a row. At
+     480px and under the primary action takes a full row of its own and the others share the row
+     above it. */
   @media (max-width: 768px) {
     .chat-input-area .chat-input-actions {
       flex-direction: row;
@@ -12887,7 +12874,7 @@
     box-shadow: 0 -10px 16px -14px var(--c-shadow);
   }
 
-  /* (TPT9452) Icon only, no outline at rest — see .btn-archive. */
+  /* Icon only. (TPT9515) Bordered like History — see .btn-archive. */
   .chat-console-toggle {
     display: inline-flex;
     align-items: center;
@@ -12896,8 +12883,8 @@
     min-height: 32px;
     padding: 0 0.5rem;
     border-radius: 8px;
-    border: 1px solid transparent;
-    background: transparent;
+    border: 1px solid var(--c-border);
+    background: var(--c-bg-card);
     color: var(--c-text-secondary);
     font-size: 0.78rem;
     line-height: normal;

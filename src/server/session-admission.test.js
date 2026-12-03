@@ -7,7 +7,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { createSessionAdmission } = require('./session-admission');
 const { createAdmissionCoordinator, parseServerCensus } = require('./admission-coordinator');
-const { resolveAdmissionPolicy, GiB } = require('./admission-policy');
+const { resolveAdmissionPolicy, GiB, MiB } = require('./admission-policy');
 const { createSessionQueue } = require('./session-queue');
 const { resolveAgentLimits } = require('./process-group');
 
@@ -165,10 +165,12 @@ test('independent registries share launch spacing, reservations and FIFO tickets
 test('completed memory holders keep gaps, paused holders keep slots, observed memory retires reservation without double counting', async t => {
   const h = harness(t); const a = h.instance(1000); await h.warm();
   const { session } = a.request('A'); await tick(); session._memoryRunId = 'run-a';
-  h.processes.sampledAt = 60001;
+  h.clock.at = 60001;
+  h.host.sampledAt = 60000;
   h.processes.rows = [{ id: 'run-a', currentRssBytes: 3 * GiB, observableRssBytes: 3 * GiB, peakMinusCurrentBytes: GiB }];
   await a.admission.poll();
   assert.equal(a.admission.snapshot().reservedBytes, 4 * GiB); // host predates observation
+  delete h.host.sampledAt;
   await h.advance(65000);
   assert.equal(a.admission.snapshot().reservedBytes, GiB);
   await a.admission.poll(); assert.equal(a.admission.snapshot().reservedBytes, GiB); // repeated sample stable
@@ -411,6 +413,7 @@ test('an unavailable census is coordination doubt: no pressure expansion and no 
 
 test('ramp default steps the shared cap to seven after a quiet window, persists rampCap and spaces the seventh start', async t => {
   const h = harness(t, { mode: 'ramp' }); const a = h.instance(1000);
+  h.host.reclaimableEstimateBytes = 45 * GiB;
   for (let at = 0; at < 300000; at += 5000) await h.advance(at);
   const read = () => JSON.parse(fs.readFileSync(path.join(h.directory, 'admission-state.json')));
   assert.equal(a.admission.snapshot().mode, 'ramp');
@@ -448,25 +451,30 @@ test('ramp default steps the shared cap to seven after a quiet window, persists 
   assert.equal(a.queue.countRunning(), 7); // closing admission never terminates sessions
 });
 
-test('unknown-class reservations allow both ramp steps and preserve headroom diagnostics per waiting task', async t => {
+test('pending launches hold an earned-slot request until their process observations catch up', async t => {
   const h = harness(t, { mode: 'ramp' }); const a = h.instance(1000);
-  h.host.reclaimableEstimateBytes = 32 * GiB;
-  await h.advance(0);
+  h.host.reclaimableEstimateBytes = 45 * GiB;
+  for (let at = 0; at <= 300000; at += 5000) await h.advance(at);
   for (let n = 0; n < 7; n++) a.request(`U${n}`);
   await tick();
   assert.equal(a.queue.countRunning(), 6);
-  // The full budget for the seventh exceeds remaining headroom. The first ramp step needs 13 GiB.
   h.host.reclaimableEstimateBytes = 30 * GiB;
-  await h.advance(5000);
+  await h.advance(305000);
   const first = a.queue.snapshot('/a');
-  assert.equal(first.admission.requiredBytes, 35 * GiB);
+  assert.equal(first.admission.requiredBytes, 37 * GiB);
   assert.deepEqual([first.queued[0].alarm, first.queued[0].requiredBytes, first.queued[0].headroomBytes],
-    [null, 35 * GiB, 30 * GiB]);
-  for (let at = 10000; at <= 300000; at += 5000) await h.advance(at);
+    ['headroom', 37 * GiB, 30 * GiB]);
+  for (let n = 0; n < 6; n++) {
+    const session = a.sessions.get(`U${n}`);
+    session._memoryRunId = `run-${n}`;
+    h.processes.rows.push({ id: session._memoryRunId, currentRssBytes: GiB, observableRssBytes: GiB });
+  }
+  for (let at = 310000; at <= 340000; at += 5000) await h.advance(at);
+  assert.equal(a.queue.countRunning(), 6);
+  assert.equal(a.admission.snapshot().launchReservedBytes, 0);
+  for (let at = 345000; at <= 615000; at += 5000) await h.advance(at);
   assert.equal(a.admission.snapshot().rampCap, 7);
   assert.equal(a.queue.countRunning(), 7);
-  for (let at = 305000; at <= 600000; at += 5000) await h.advance(at);
-  assert.equal(a.admission.snapshot().rampCap, 8);
   assert.equal(a.admission.snapshot().alarm, null);
 });
 
@@ -480,7 +488,7 @@ test('cap-blocked queue diagnostics expose headroom alarms and recovery without 
   const frame = a.queue.snapshot();
   assert.equal(frame.admission.alarm, 'headroom');
   assert.deepEqual(frame.queued.map(row => [row.reason, row.alarm, row.requiredBytes, row.headroomBytes]),
-    [['device-cap', 'headroom', 35 * GiB, 10 * GiB], ['device-cap', 'headroom', 33 * GiB, 10 * GiB]]);
+    [['device-cap', 'headroom', 37 * GiB, 10 * GiB], ['device-cap', 'headroom', 35 * GiB, 10 * GiB]]);
   // Exercise the actual GET handler's JSON response using the live admission
   // controller; no production server or socket is needed.
   const { createHttpHandler, sessionQueue } = require('./ws-handlers');
@@ -492,9 +500,9 @@ test('cap-blocked queue diagnostics expose headroom alarms and recovery without 
       { writeHead(code) { status = code; }, end(value) { body = JSON.parse(value); } });
     assert.equal(status, 200);
     assert.deepEqual([body.admission.alarm, body.admission.requiredBytes, body.admission.headroomBytes],
-      ['headroom', 33 * GiB, 10 * GiB]);
+      ['headroom', 35 * GiB, 10 * GiB]);
   } finally { sessionQueue.setAdmission(null); }
-  h.host.reclaimableEstimateBytes = 13 * GiB;
+  h.host.reclaimableEstimateBytes = 37 * GiB;
   for (let at = 70000; at < 100000; at += 5000) {
     await h.advance(at);
     assert.equal(a.queue.snapshot().queued[0].alarm, 'headroom');
@@ -506,8 +514,8 @@ test('cap-blocked queue diagnostics expose headroom alarms and recovery without 
   a.queue.drain();
   const failed = a.queue.snapshot();
   assert.deepEqual([failed.admission.alarm, failed.admission.requiredBytes, failed.admission.headroomBytes],
-    [null, null, 13 * GiB]);
-  assert.ok(failed.queued.every(row => row.alarm === null && row.requiredBytes === null && row.headroomBytes === 13 * GiB));
+    [null, null, 37 * GiB]);
+  assert.ok(failed.queued.every(row => row.alarm === null && row.requiredBytes === null && row.headroomBytes === 37 * GiB));
 });
 
 test('one shared ramp cap: other instances and a late server adopt a raise, and any instance resets it for all', async t => {
@@ -677,7 +685,127 @@ test('coordination doubt holds a raised project cap to the shared fallback count
   assert.equal(a.started.length, 20);
 });
 
-// ── Default thresholds on a quiet 16 GiB host ──
+// ── Default ramp launch accounting and recovery ──
+
+test('default ramp fits a healthy fifth Codex launch despite estimated growth in existing trees', async t => {
+  const h = harness(t, { mode: 'ramp', pinned: false, hardware: { totalMemBytes: 48 * GiB, cores: 18 } });
+  const a = h.instance(1000); await h.advance(0);
+  for (let n = 0; n < 4; n++) {
+    const { session } = a.request(`C${n}`);
+    session._memoryRunId = `run-${n}`;
+    h.processes.rows.push({ id: session._memoryRunId, currentRssBytes: 512 * MiB,
+      observableRssBytes: 512 * MiB, peakRssBytes: 640 * MiB, peakMinusCurrentBytes: 128 * MiB });
+  }
+  await tick();
+  await h.advance(5000); await h.advance(10000);
+  // A repeated poll adds no sample. The next real sample sees growth in one tree.
+  const row = h.processes.rows[0];
+  Object.assign(row, { currentRssBytes: 768 * MiB, observableRssBytes: 768 * MiB,
+    peakRssBytes: 768 * MiB, peakMinusCurrentBytes: 0 });
+  await h.advance(15000);
+  h.host.reclaimableEstimateBytes = 8 * GiB;
+  a.request('C4'); await tick();
+  const snap = a.admission.snapshot();
+  assert.equal(a.started.length, 5);
+  assert.equal(snap.cap, 32);
+  assert.equal(snap.rampGrowthBytes, 896 * MiB);
+  assert.equal(snap.launchReservedBytes, 2 * GiB);
+  assert.equal(snap.requiredBytes, Math.ceil(48 * GiB * 0.08) + 512 * MiB + 2 * GiB);
+  assert.ok(snap.reservedBytes > 7 * GiB);
+});
+
+test('ramp shares pending reservations even after another owner sees two newer samples', async t => {
+  const h = harness(t, { mode: 'ramp', pinned: false });
+  const a = h.instance(1000), b = h.instance(2000);
+  await h.advance(0); await h.advance(5000);
+  h.host.reclaimableEstimateBytes = 8 * GiB; // Enough for one unknown Codex start, short of two.
+  const { session } = a.request('A', '/a');
+  b.request('B', '/b'); await tick();
+  assert.deepEqual(a.started, ['A']);
+  assert.deepEqual(b.started, []);
+  assert.equal(b.queue.snapshot('/b').queued[0].reason, 'headroom');
+  assert.equal(b.admission.snapshot().launchReservedBytes, 2 * GiB);
+  session._memoryRunId = 'run-a';
+  h.processes.rows = [{ id: 'run-a', currentRssBytes: 512 * MiB, observableRssBytes: 512 * MiB,
+    peakRssBytes: 512 * MiB, peakMinusCurrentBytes: 0 }];
+  await h.advance(10000);
+  await a.admission.poll(); // The same process sample cannot settle the reservation.
+  assert.equal(a.admission.snapshot().launchReservedBytes, 2 * GiB);
+  h.clock.at = 15000;
+  await a.admission.poll();
+  assert.equal(a.admission.snapshot().launchReservedBytes, 0);
+  h.host.sampledAt = 9999; // A host sample acquired before A's covering observation.
+  assert.equal(b.admission.inspect(b.sessions.get('B'), null).reason, 'headroom');
+  assert.equal(b.admission.snapshot().launchReservedBytes, 2 * GiB);
+  delete h.host.sampledAt;
+  await h.advance(15000);
+  assert.deepEqual(b.started, ['B']); // Headroom shortfalls carry no recovery timer.
+});
+
+test('base ramp drains after repeated stops even with older headroom state and retained terminals', async t => {
+  const h = harness(t, { mode: 'ramp', pinned: false, hardware: { totalMemBytes: 48 * GiB, cores: 18 } });
+  const a = h.instance(1000); await h.warm();
+  h.host.reclaimableEstimateBytes = 7 * GiB;
+  for (let n = 0; n < 5; n++) a.request(`R${n}`);
+  await tick();
+  assert.deepEqual(a.started, ['R0']);
+  assert.equal(a.queue.snapshot('/a').queued[0].reason, 'headroom');
+  for (let n = 0; n < 4; n++) {
+    const retired = a.sessions.get(`R${n}`);
+    retired._completionEmitted = true;
+    assert.equal(retired.alive, true);
+    if (n === 0) {
+      a.coordinator.transaction(state => { state.pressure.alarm = 'headroom'; state.pressure.normalSince = null; });
+    }
+    a.queue.drain();
+    await tick();
+    assert.equal(a.started.at(-1), `R${n + 1}`);
+    assert.equal(a.admission.snapshot().alarm, null);
+    assert.equal(a.admission.snapshot().rampGrowthBytes, (n + 1) * 2 * GiB);
+  }
+  assert.equal(a.queue.size(), 0);
+});
+
+test('retained tree peak and stale process estimates cannot block a healthy base slot', async t => {
+  const h = harness(t, { mode: 'ramp', pinned: false });
+  const a = h.instance(1000); await h.advance(0);
+  const { session } = a.request('old'); await tick();
+  session._memoryRunId = 'retained';
+  h.processes.rows = [{ id: session._memoryRunId, currentRssBytes: 256 * MiB,
+    observableRssBytes: 256 * MiB, peakRssBytes: 9 * GiB, peakMinusCurrentBytes: 9 * GiB - 256 * MiB }];
+  await h.advance(5000); await h.advance(10000);
+  session._completionEmitted = true;
+  h.host.reclaimableEstimateBytes = 7 * GiB;
+  h.processes.fresh = false;
+  a.request('new'); await tick();
+  assert.deepEqual(a.started, ['old', 'new']);
+  assert.equal(a.admission.snapshot().rampGrowthBytes, 9 * GiB);
+  assert.equal(a.admission.snapshot().alarm, null);
+});
+
+for (const alarm of ['pressure', 'swap']) {
+  test(`default ramp holds base slots during ${alarm} and resumes after recovery`, async t => {
+    const h = harness(t, { mode: 'ramp', pinned: false });
+    const a = h.instance(1000); await h.warm();
+    for (let at = 65000; at <= 85000; at += 5000) {
+      if (alarm === 'swap') h.host.swapOutBytes = ((at - 60000) / 5000) * 128 * MiB;
+      else h.host.pressure = 'warning';
+      await h.advance(at);
+    }
+    a.request('held'); await tick();
+    assert.deepEqual(a.started, []);
+    assert.equal(a.queue.snapshot('/a').queued[0].reason, alarm);
+    h.host.pressure = 'normal';
+    const recovery = alarm === 'swap' ? 160000 : 120000;
+    for (let at = 90000; at < recovery; at += 5000) {
+      await h.advance(at);
+      assert.deepEqual(a.started, [], `started before recovery at ${at}`);
+    }
+    await h.advance(recovery);
+    assert.deepEqual(a.started, ['held']);
+    assert.equal(a.admission.snapshot().alarm, null);
+  });
+}
 
 test('default ramp on a quiet 16 GiB host admits one more terminal a minute past the static cap; a warning sample resets it', async t => {
   const h = harness(t, { mode: 'ramp', pinned: false, hardware: HOST_16,
@@ -686,20 +814,26 @@ test('default ramp on a quiet 16 GiB host admits one more terminal a minute past
   Object.assign(h.host, { physicalBytes: 16 * GiB, reclaimableEstimateBytes: 14 * GiB });
   const read = () => JSON.parse(fs.readFileSync(path.join(h.directory, 'admission-state.json')));
   const a = h.instance(1000); await h.advance(0);
-  for (let n = 0; n < 14; n++) a.request(`D${n}`);
+  function observedStart(id) {
+    const { session } = a.request(id);
+    session._memoryRunId = id;
+    h.processes.rows.push({ id, currentRssBytes: 768 * MiB, observableRssBytes: 768 * MiB });
+  }
+  for (let n = 0; n < 14; n++) observedStart(`D${n}`);
   await tick();
   assert.equal(a.queue.countRunning(), 14);
+  await h.advance(5000); await h.advance(10000);
   // Once at the base cap, the ramp can earn a slot with headroom for one additional run.
   h.host.reclaimableEstimateBytes = 6 * GiB;
   const first = a.admission.snapshot();
   assert.deepEqual([first.cap, first.rampCeiling, first.rampNextStepAt], [14, 22, 60000]);
-  for (let at = 5000; at <= 180000; at += 5000) await h.advance(at);
+  for (let at = 15000; at <= 180000; at += 5000) await h.advance(at);
   const raised = a.admission.snapshot();
   assert.deepEqual([raised.cap, raised.alarm, raised.rampNextStepAt], [17, null, 240000]);
   assert.equal(read().pressure.rampCap, 17);
   // Three slots are open at once: starts above the floor go three seconds apart, so each
   // waiting one starts at the next five-second poll.
-  for (let n = 14; n < 18; n++) a.request(`D${n}`);
+  for (let n = 14; n < 18; n++) observedStart(`D${n}`);
   await tick();
   assert.equal(a.queue.countRunning(), 15);
   assert.equal(a.queue.snapshot('/a').queued[0].reason, 'spacing');

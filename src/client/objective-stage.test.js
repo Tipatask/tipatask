@@ -713,7 +713,8 @@ test('styles: the save bar is pinned in the transcript, on the modal\'s own grou
   const help = rule('.objective-help-btn');
   assert.match(help, /align-self: stretch;/, 'as tall as History beside it');
   assert.match(help, /color: var\(--c-text-secondary\);/);
-  assert.match(help, /border: 1px solid transparent;/, 'no outline at rest (TPT9452)');
+  assert.match(help, /border: 1px solid var\(--c-border\);/, 'bordered like History (TPT9515)');
+  assert.match(help, /background: var\(--c-bg-card\);/, 'on the card ground, like History (TPT9515)');
   assert.match(rule('.objective-help-btn:hover,\n  .objective-help-btn[aria-expanded="true"]'), /background: var\(--c-primary-light\);/);
   assert.match(rule('.objective-help-btn:focus-visible'), /box-shadow: 0 0 0 2px var\(--c-primary-border\);/);
   assert.match(css, /@media \(forced-colors: active\) \{\n {4}\.objective-help-btn\[aria-expanded="true"\] \{\n {6}background: Highlight;/);

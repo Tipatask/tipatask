@@ -3340,12 +3340,15 @@ function createHttpHandler(sessions, getActiveBackend, registryOps = null) {
       }
     }
 
-    // GET /api/tasks/:id — fetch single task by id
-    if (req.method === 'GET' && req.url.startsWith('/api/tasks/') && !req.url.includes('?')) {
-      const id = decodeRequestComponent(req.url.slice('/api/tasks/'.length));
+    // GET /api/tasks/:id — Task Edit may opt into a cached row on transport failure.
+    const taskEditCacheQuery = '?allowCached=1';
+    const allowCached = req.url.endsWith(taskEditCacheQuery);
+    if (req.method === 'GET' && req.url.startsWith('/api/tasks/') && (allowCached || !req.url.includes('?'))) {
+      const taskPath = allowCached ? req.url.slice(0, -taskEditCacheQuery.length) : req.url;
+      const id = decodeRequestComponent(taskPath.slice('/api/tasks/'.length));
       if (id) {
         try {
-          const task = await backend.getTask(id);
+          const task = await backend.getTask(id, { allowCached });
           if (!task) {
             res.writeHead(404, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ error: 'Task not found' }));
@@ -3353,7 +3356,7 @@ function createHttpHandler(sessions, getActiveBackend, registryOps = null) {
           res.writeHead(200, { 'Content-Type': 'application/json' });
           return res.end(JSON.stringify(task));
         } catch (err) {
-          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.writeHead(err.networkError ? 503 : err.statusCode || 500, { 'Content-Type': 'application/json' });
           return res.end(JSON.stringify({ error: err.message }));
         }
       }
@@ -3524,16 +3527,7 @@ function createHttpHandler(sessions, getActiveBackend, registryOps = null) {
           res.writeHead(404, { 'Content-Type': 'application/json' });
           return res.end(JSON.stringify({ error: `Task ${id} not found` }));
         }
-        // (C1259) The online path (api-backend.js's _rawUpdateTask) already returns the
-        // full, freshly-joined row — a second GET here
-        // was a second serial WAN round-trip for data the PATCH response already had,
-        // doubling every card-status-change's latency. Only the offline-queued optimistic
-        // stub is flagged `_pendingSync` and can be missing joined fields (api-backend.js
-        // updateTask()) — only THAT path re-fetches, and falls back to the stub itself
-        // (not a 500) if the re-fetch also fails because the device is still offline.
-        const fresh = updateResult._pendingSync
-          ? (await backend.getTask(id).catch(() => null)) || updateResult
-          : updateResult;
+        const fresh = updateResult;
         res.writeHead(200, { 'Content-Type': 'application/json' });
         // (C1453) dbId/parentDbId added — refreshCard() (task-card.js) always writes both
         // onto the card's dataset from whatever this response carries, so their previous
@@ -3543,12 +3537,11 @@ function createHttpHandler(sessions, getActiveBackend, registryOps = null) {
         // without falling back to the card's own (about-to-be-overwritten) dataset hint.
         // (TPT3) parentRescheduled — the TPT2 parent-follow cascade, forwarded from
         // api-backend.js's _rawUpdateTask()'s `_parentRescheduled` meta field. `undefined`
-        // when absent (no cascade fired, or the offline-queued `fresh` re-fetch above never
-        // carries it) drops out of JSON.stringify on its own — no `if (…) {}` needed here.
+        // when absent (no cascade fired or the update was queued) drops out of JSON.stringify.
         // (TPT9417) canEdit — the API's task edit rule answer after this write (a reassignment can
         // change it); refreshCard() locks or unlocks the card's status select from it. Absent when
         // the API sends no can_edit, which leaves the card as it was.
-        res.end(JSON.stringify({ ok: true, id, status: fresh.status, description: fresh.description, title: fresh.title, priority: fresh.priority, tags: fresh.tags, order: fresh.order, assignee: fresh.assignee, agentAssignee: fresh.agentAssignee, claudeModel: fresh.claudeModel, codexModel: fresh.codexModel, piModel: fresh.piModel, effort: fresh.effort ?? null, agentPermissionMode: fresh.agentPermissionMode ?? null, claudeDesignMode: fresh.claudeDesignMode, cowboyMode: fresh.cowboyMode, dependencies: fresh.dependencies, dbId: fresh.dbId, parentDbId: fresh.parentDbId, parentRescheduled: fresh._parentRescheduled, canEdit: fresh.canEdit }));
+        res.end(JSON.stringify({ ok: true, id, status: fresh.status, description: fresh.description, title: fresh.title, priority: fresh.priority, tags: fresh.tags, order: fresh.order, assignee: fresh.assignee, agentAssignee: fresh.agentAssignee, claudeModel: fresh.claudeModel, codexModel: fresh.codexModel, piModel: fresh.piModel, effort: fresh.effort ?? null, agentPermissionMode: fresh.agentPermissionMode ?? null, claudeDesignMode: fresh.claudeDesignMode, cowboyMode: fresh.cowboyMode, dependencies: fresh.dependencies, dbId: fresh.dbId, parentDbId: fresh.parentDbId, parentRescheduled: fresh._parentRescheduled, canEdit: fresh.canEdit, _pendingSync: fresh._pendingSync }));
         // (C1259) Project-scoped when the client's project is known (Electron: main.js's
         // onBeforeSendHeaders injects x-tipatask-project on every request automatically, no
         // client change needed — see resolveBackend() above) — a card update now sends one
@@ -3558,7 +3551,7 @@ function createHttpHandler(sessions, getActiveBackend, registryOps = null) {
         // same project anyway). (C1392) A plain browser tab now also attaches this header
         // when opened as todo.html?projectPath=<abs> (client's projectHeader(), utils.js) —
         // that one browser-mode case narrows the broadcast too, same as Electron.
-        websocket.emitTaskUpdated(fresh, { assigneeChanged: assignee !== undefined, agentAssigneeChanged: agent_assignee !== undefined }, req.headers['x-tipatask-project']);
+        if (!fresh._pendingSync) websocket.emitTaskUpdated(fresh, { assigneeChanged: assignee !== undefined, agentAssigneeChanged: agent_assignee !== undefined }, req.headers['x-tipatask-project']);
       } catch (err) {
         // (TPT9417) The API's task edit rule refusal keeps its 403 and code, so the board and the
         // edit modal name the reason (client/task-edit-rule.js isTaskEditRefusal()).

@@ -28,7 +28,12 @@ function validState(state) {
     && natural(o.staticCap) && o.staticCap > 0 && natural(o.fallbackCap) && o.fallbackCap > 0
     && Array.isArray(o.slots) && o.slots.length <= 256
     && o.slots.every(s => typeof s.id === 'string' && typeof s.project === 'string' && typeof s.running === 'boolean'
-      && (s.pid === null || (natural(s.pid) && s.pid > 1)) && natural(s.reservedBytes) && natural(s.gapBytes))
+      && (s.pid === null || (natural(s.pid) && s.pid > 1)) && natural(s.reservedBytes) && natural(s.gapBytes)
+      && (s.rampUnobservedBytes === undefined || natural(s.rampUnobservedBytes))
+      && (s.rampLaunchCoveredAt == null || natural(s.rampLaunchCoveredAt))
+      && (s.rampObservation == null || (natural(s.rampObservation.coveredAt)
+        && natural(s.rampObservation.sampledAt) && s.rampObservation.sampledAt > s.rampObservation.coveredAt
+        && natural(s.rampObservation.growthBytes))))
     && Array.isArray(o.queued) && o.queued.length <= 4096 && o.queued.every(q => typeof q.id === 'string'
       && typeof q.project === 'string' && natural(q.ticket) && q.ticket > 0 && natural(q.estimateBytes)
       && (q.projectCap === null || (natural(q.projectCap) && q.projectCap > 0)))

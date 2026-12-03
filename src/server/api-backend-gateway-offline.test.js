@@ -31,7 +31,8 @@ const APACHE_503 = '<!DOCTYPE HTML PUBLIC "-//IETF//DTD HTML 2.0//EN">\n<html><h
 // Fake API whose behaviour flips at runtime: 'ok' answers like the real API, 'gateway'
 // answers every request the way a proxy does with the API down, 'crash' answers a real 500.
 function fakeApi() {
-  const state = { mode: 'ok', gatewayStatus: 503, patches: [], requests: 0 };
+  const state = { mode: 'ok', gatewayStatus: 503, detailStatus: 200, patches: [], requests: 0 };
+  const task = { id: 1, task_key: 'C1', title: 'before', status: 'pending', priority: 1, can_edit: false };
   const handler = (req, res) => {
     state.requests += 1;
     if (state.mode === 'gateway') {
@@ -45,7 +46,11 @@ function fakeApi() {
     const url = new URL(req.url, 'http://x');
     if (req.method === 'GET' && url.pathname.endsWith('/tasks')) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ tasks: [{ id: 1, task_key: 'C1', title: 'before', status: 'pending', priority: 1 }] }));
+      return res.end(JSON.stringify({ tasks: [task] }));
+    }
+    if (req.method === 'GET' && url.pathname.endsWith('/tasks/C1')) {
+      res.writeHead(state.detailStatus, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify(state.detailStatus === 200 ? { task } : { error: 'Task unavailable' }));
     }
     if (req.method === 'PATCH' && url.pathname.endsWith('/tasks/C1')) {
       let body = '';
@@ -121,6 +126,36 @@ test('a 503 from the reverse proxy queues the write, resolves optimistically and
     assert.equal(err.body, APACHE_503, 'raw body still available');
     return true;
   });
+}));
+
+test('Task Edit can use a full board row during an outage while ordinary detail reads stay live', (t) => withFakeApi(async (api, projectRoot) => {
+  const { backend } = await connectedBackend(t, projectRoot);
+  const { tasks: [boardTask] } = await backend.getBoardTasks({ unscoped: true });
+  assert.equal((await backend.getTask('C1', { allowCached: true }))._cachedForEdit, undefined);
+  api.mode = 'gateway';
+  await assert.rejects(backend.getTask('C1'), { networkError: true });
+  await assert.rejects(backend.getTask('C2', { allowCached: true }), { networkError: true });
+  assert.deepEqual(await backend.getTask('C1', { allowCached: true }), { ...boardTask, _cachedForEdit: true });
+  assert.equal(boardTask.canEdit, false);
+}));
+
+test('Task Edit preserves authoritative errors, and a missing row cannot reopen from cache', (t) => withFakeApi(async (api, projectRoot) => {
+  const { backend } = await connectedBackend(t, projectRoot);
+  await backend.getBoardTasks({ unscoped: true });
+  const options = { allowCached: true };
+  api.detailStatus = 500;
+  await assert.rejects(backend.getTask('C1', options), { statusCode: 500 });
+  api.detailStatus = 404;
+  assert.equal(await backend.getTask('C1', options), null);
+  api.mode = 'gateway';
+  await assert.rejects(backend.getTask('C1', options), { networkError: true });
+}));
+
+test('Task Edit does not fall back for an access denial on a cached row', (t) => withFakeApi(async (api, projectRoot) => {
+  const { backend } = await connectedBackend(t, projectRoot);
+  await backend.getBoardTasks({ unscoped: true });
+  api.detailStatus = 403;
+  await assert.rejects(backend.getTask('C1', { allowCached: true }), { statusCode: 403 });
 }));
 
 // Fire the armed reconnect timer (production runs the probe from its callback, which is what

@@ -93,12 +93,13 @@ test('default ramp budgets the ninth Codex start against live headroom and reser
   const p = resolve({}, {}, host48);
   const estimateBytes = estimatePeak(p, { taskAgent: 'codex' }).bytes;
   const reserve = Math.ceil(48 * GiB * p.reserveFraction);
-  const required = reserve + 512 * MiB + GiB + 2 * GiB + estimateBytes;
+  const required = reserve + 512 * MiB + GiB + estimateBytes;
   const start = { running: 8, estimateBytes, reservedBytes: GiB, peakGapBytes: 2 * GiB };
   const low = harness(p);
   const refused = low.run(0, { reclaimableEstimateBytes: required - 1 }, start);
   assert.deepEqual([refused.allowed, refused.reason, refused.cap, refused.requiredBytes], [false, 'headroom', 32, required]);
-  assert.equal(harness(p).run(0, { reclaimableEstimateBytes: required }, start).allowed, true);
+  assert.equal(low.state.alarm, null);
+  assert.equal(low.run(5000, { reclaimableEstimateBytes: required }, start).allowed, true);
   const pressured = harness(p);
   assert.equal(pressured.run(0, { pressure: 'critical' }, start).reason, 'pressure');
   assert.equal(pressured.run(5000, { fresh: false }, start).reason, 'pressure');
@@ -347,7 +348,7 @@ test('ramp steps 6→7→8 with six unknown reservations and peak gaps, retainin
   for (let at = 0; at <= 2 * p.rampStepMs; at += 5000) {
     const result = h.run(at, { reclaimableEstimateBytes: 20 * GiB }, extra);
     assert.equal(h.state.alarm, null);
-    assert.equal(result.requiredBytes, 37 * GiB);
+    assert.equal(result.requiredBytes, 13 * GiB);
     assert.equal(result.headroomBytes, 20 * GiB);
     if (stages.at(-1) !== result.cap) stages.push(result.cap);
     assert.equal(result.cap, at < p.rampStepMs ? 6 : at < 2 * p.rampStepMs ? 7 : 8);
@@ -366,7 +367,7 @@ test('ramp latches when the next session plus recovery margin does not fit and c
     const extra = { running: 6, reservedBytes: 24 * GiB };
     assert.equal(h.run(65000, { reclaimableEstimateBytes: headroomBytes }, extra).reason, 'device-cap');
     assert.deepEqual([h.state.alarm, h.state.rampCap, h.state.normalSince], ['headroom', null, null]);
-    // Recovery uses the one-session threshold too: full required remains 35 GiB.
+    // Recovery uses the one-session threshold too.
     const recoveredHeadroom = { reclaimableEstimateBytes: 13 * GiB };
     for (let at = 70000; at < 70000 + p.recoveryMs; at += 5000) {
       h.run(at, recoveredHeadroom, extra);
@@ -374,7 +375,7 @@ test('ramp latches when the next session plus recovery margin does not fit and c
     }
     const recovered = h.run(70000 + p.recoveryMs, recoveredHeadroom, extra);
     assert.equal(recovered.reason, 'device-cap');
-    assert.equal(recovered.requiredBytes, 35 * GiB);
+    assert.equal(recovered.requiredBytes, 13 * GiB);
     assert.equal(h.state.alarm, null);
     assert.equal(recovered.rampNextStepAt, 70000 + p.rampStepMs);
   }

@@ -194,11 +194,20 @@ function codexEffortArgs(level = CODEX_REASONING_EFFORT) {
 
 // Legacy interactive consoles share immutable native homes without CLI overrides.
 // Enforced permission modes use embedded sessions and authoritative CLI overrides.
-function codexTerminalLaunchOptions(projectRoot, codexHome, level = null, env = null, policy = null, computerUse = null) {
+function codexTerminalLaunchOptions(projectRoot, codexHome, level = null, env = null, policy = null, computerUse = null, maxSubagents = null) {
   const base = toml.parse(fs.readFileSync(path.join(codexHome, 'config.toml'), 'utf8'));
   const overrides = codexPermissionOverrides(policy, base, computerUse);
+  const nativeLimit = Number.isSafeInteger(maxSubagents) && maxSubagents > 0;
+  if (nativeLimit) {
+    const key = base.agents?.max_threads !== undefined ? 'max_threads' : 'max_concurrent_threads_per_session';
+    const configured = base.agents?.[key];
+    overrides[`agents.${key}`] = Number.isSafeInteger(configured) && configured > 0
+      ? Math.min(configured, maxSubagents) : maxSubagents;
+  }
   const home = prepareCodexTerminalHome({ projectRoot, codexHome, effort: level, env: env || {}, overrides });
-  if ((policy?.enforced && policy.mode !== 'plan') || Object.keys(overrides).some(key => key.startsWith('mcp_servers.'))) {
+  const explicitPolicy = policy?.enforced && policy.mode !== 'plan';
+  const explicitMcp = Object.keys(overrides).some(key => key.startsWith('mcp_servers.'));
+  if (explicitPolicy || explicitMcp || nativeLimit) {
     // An explicit embedded launch gives these overrides precedence over project-layer
     // config. Legacy shared-daemon launches retain their zero-override contract.
     const args = ['--no-daemon'];
@@ -206,9 +215,11 @@ function codexTerminalLaunchOptions(projectRoot, codexHome, level = null, env = 
     // Codex CLI dotted keys do not parse quoted TOML identifiers. Override each
     // whole affected table using the same serializer as scoped chat MCP configs.
     for (const key of new Set(Object.keys(overrides).map(key => key.split('.')[0]))) {
+      if (!explicitPolicy && !explicitMcp && key !== 'agents') continue;
       args.push('-c', `${key}=${tomlValue(effective[key])}`);
     }
-    return { args, mode: 'embedded', reason: `permission-${policy?.mode || 'plan'}`, codexHome: home };
+    const reason = explicitPolicy || explicitMcp ? `permission-${policy?.mode || 'plan'}` : 'delegation-limit';
+    return { args, mode: 'embedded', reason, codexHome: home };
   }
   const terminalEnv = env && { ...env, CODEX_HOME: home };
   const parsed = toml.parse(fs.readFileSync(path.join(home, 'config.toml'), 'utf8'));

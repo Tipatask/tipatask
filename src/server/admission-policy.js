@@ -75,7 +75,7 @@ function resolveAdmissionPolicy({ env = process.env, directory, hardware, read =
     ? Math.max(out.unknownMiB, CODEX_UNKNOWN_DEFAULT_MIB) : out.unknownMiB;
   out.swapReopenMiB = Math.min(out.swapReopenMiB, out.swapCloseMiB);
   out.fingerprint = JSON.stringify({ ...Object.fromEntries(Object.keys(FIELDS).map(key => [key, out[key]])),
-    codexUnknownMiB: out.codexUnknownMiB });
+    codexUnknownMiB: out.codexUnknownMiB, rampBudgetVersion: out.mode === 'ramp' ? 2 : undefined });
   return out;
 }
 
@@ -114,10 +114,13 @@ function projectCapFloor(policy, projectCap) {
     ? Math.min(projectCap, DEVICE_SESSION_CAP_MAX) : 0;
 }
 
+function freshHostSample(host, policy, now) {
+  return host?.fresh && host.status === 'ok' && now >= host.sampledAt && now - host.sampledAt <= policy.staleMs;
+}
+
 function observePressure(state, telemetry, policy, now) {
   const host = telemetry?.host;
-  const fresh = host?.fresh && host.status === 'ok' && now >= host.sampledAt && now - host.sampledAt <= policy.staleMs;
-  if (!fresh) { state.normalSince = null; return { fresh: false, swapBytes: null }; }
+  if (!freshHostSample(host, policy, now)) { state.normalSince = null; return { fresh: false, swapBytes: null }; }
   const last = state.samples.at(-1);
   if (last && (host.sampledAt < last.at || (host.sampledAt === last.at && last.pressure !== 'normal' && host.pressure === 'normal'))) {
     return { fresh: false, swapBytes: null };
@@ -141,14 +144,17 @@ function observePressure(state, telemetry, policy, now) {
   return { fresh: true, swapBytes: covered ? growth : null };
 }
 
+function freshProcessSample(processes, policy, now) {
+  return processes?.fresh && ['ok', 'partial'].includes(processes.status)
+    && !processes.truncated && now >= processes.sampledAt && now - processes.sampledAt <= policy.staleMs;
+}
+
 function decideAdmission({ policy, state, telemetry, now, running, reservedBytes = 0, peakGapBytes = 0,
-  estimateBytes, coordinated = true, projectBlocked = false, projectCap = null }) {
+  rampBudget = null, estimateBytes, coordinated = true, projectBlocked = false, projectCap = null }) {
   const ramp = policy.mode === 'ramp';
   const observation = policy.mode !== 'static' || state.alarm
     ? observePressure(state, telemetry, policy, now) : { fresh: false, swapBytes: null };
-  const processFresh = telemetry?.processes?.fresh && ['ok', 'partial'].includes(telemetry.processes.status)
-    && !telemetry.processes.truncated && now >= telemetry.processes.sampledAt
-    && now - telemetry.processes.sampledAt <= policy.staleMs;
+  const processFresh = freshProcessSample(telemetry?.processes, policy, now);
   // The shared quiet window (ramp's step window, every mode's alarm recovery window) must
   // be coordinated with fresh process telemetry for its whole length, not just at the
   // moment it is checked: either one in doubt restarts it, as observePressure() already
@@ -159,17 +165,21 @@ function decideAdmission({ policy, state, telemetry, now, running, reservedBytes
   const host = telemetry?.host;
   // Whole bytes, rounded up: a RAM fraction such as 8% of a power-of-two size is fractional.
   const reserve = Math.max(policy.reserveMiB * MiB, Math.ceil((host?.physicalBytes || 0) * policy.reserveFraction));
-  const required = reserve + policy.burstMiB * MiB + peakGapBytes + reservedBytes + estimateBytes;
-  const margin = required + policy.recoveryExtraMiB * MiB;
-  // A ramp step budgets one more session, not the unspent peaks of every live
-  // session. Starts within the base cap still need the full reservation budget.
-  const rampStepRequiredBytes = reserve + policy.burstMiB * MiB + estimateBytes + policy.recoveryExtraMiB * MiB;
+  const launch = reserve + policy.burstMiB * MiB + estimateBytes;
+  const fullBudget = launch + peakGapBytes + reservedBytes;
+  const measured = ramp && observation.fresh && processFresh && coordinated ? rampBudget : null;
+  const rampStepRequiredBytes = launch + (measured?.launchBytes ?? 0) + policy.recoveryExtraMiB * MiB;
   const floor = projectCapFloor(policy, projectCap);
   const insideRampBase = ramp && running < Math.max(policy.staticCap, floor);
   const belowRampCeiling = ramp && (state.rampCap ?? policy.staticCap) < policy.rampCeiling;
   const useStepBudget = belowRampCeiling && !insideRampBase;
-  const headroomRequired = useStepBudget ? rampStepRequiredBytes : required;
-  const recoveryRequired = useStepBudget ? rampStepRequiredBytes : margin;
+  const insideHardwareCap = ramp && running < policy.staticCap;
+  const measuredBudget = measured ? launch + measured.launchBytes + measured.growthBytes : fullBudget;
+  const baseBudget = launch + (rampBudget?.launchBytes ?? reservedBytes);
+  const headroomRequired = useStepBudget ? rampStepRequiredBytes
+    : insideHardwareCap ? baseBudget : Math.max(fullBudget, measuredBudget);
+  const baseShortfall = insideHardwareCap && freshHostSample(host, policy, now) && host.reclaimableEstimateBytes < baseBudget;
+  const recoveryRequired = useStepBudget ? rampStepRequiredBytes : headroomRequired + policy.recoveryExtraMiB * MiB;
   // Quiet means: fresh coordinated normal-pressure host and process telemetry, a fully
   // observed minute with swap-outs under the reopen threshold, and headroom above the
   // admission threshold plus the recovery margin, held since `since` for `windowMs`.
@@ -178,14 +188,24 @@ function decideAdmission({ policy, state, telemetry, now, running, reservedBytes
     && observation.swapBytes !== null && observation.swapBytes < policy.swapReopenMiB * MiB
     && host.reclaimableEstimateBytes >= requiredHeadroom;
   const latchHeadroom = () => {
-    if (observation.fresh && host.reclaimableEstimateBytes < headroomRequired) { state.alarm = 'headroom'; state.normalSince = null; }
+    if (observation.fresh && host.reclaimableEstimateBytes < headroomRequired) {
+      // Ramp must retain a real alarm if the count later drops below the base cap.
+      if (!ramp || !state.alarm) state.alarm = 'headroom';
+      state.normalSince = null;
+    }
   };
   const recover = () => { if (state.alarm && quietFor(state.normalSince, policy.recoveryMs)) state.alarm = null; };
   if (ramp) {
     // Evaluate alarms and recovery even when the cap blocks a start. An alarm, stale
     // telemetry or coordination doubt resets the ramp and its quiet window.
-    latchHeadroom(); recover();
-    if (!observation.fresh || !processFresh || !coordinated || state.alarm) state.rampCap = null;
+    if (insideHardwareCap) {
+      // A stricter budget or an older owner may have latched headroom. Base
+      // starts use the current launch budget and no headroom recovery hold.
+      if (state.alarm === 'headroom') state.alarm = null;
+      if (baseShortfall) state.normalSince = null;
+    } else latchHeadroom();
+    recover();
+    if (!observation.fresh || !processFresh || !coordinated || state.alarm || baseShortfall) state.rampCap = null;
     else if (quietFor(state.normalSince, policy.rampStepMs, rampStepRequiredBytes)) {
       state.rampCap = Math.min((state.rampCap ?? policy.staticCap) + 1, policy.rampCeiling);
       state.normalSince = host.sampledAt;
@@ -211,12 +231,13 @@ function decideAdmission({ policy, state, telemetry, now, running, reservedBytes
     fallback: policy.mode === 'pressure' && !dynamic, swapBytes: observation.swapBytes,
     rampCap: ramp ? cap : null, rampCeiling: ramp ? Math.max(policy.rampCeiling, cap) : null,
     rampNextStepAt: cap > deviceCap ? null : rampNextStepAt,
-    requiredBytes: required, headroomBytes: host?.reclaimableEstimateBytes ?? null };
+    requiredBytes: headroomRequired, headroomBytes: host?.reclaimableEstimateBytes ?? null };
   const reject = reason => ({ ...result, reason });
   if (projectBlocked) return reject('project-cap');
   if (running >= cap) return reject('device-cap');
   if (policy.mode === 'static' && !state.alarm) return { ...result, allowed: true };
   if (state.alarm) return reject(state.alarm);
+  if (baseShortfall) return reject('headroom');
   // Base ramp slots skip spacing and can use the static count when host telemetry is unavailable.
   if (insideRampBase) return { ...result, allowed: true };
   if (dynamic && observation.swapBytes === null) return reject('swap-history');
@@ -227,4 +248,4 @@ function decideAdmission({ policy, state, telemetry, now, running, reservedBytes
 }
 
 module.exports = { MiB, GiB, DEVICE_DIRECTORY, FIELDS, readDeviceConfig, resolveAdmissionPolicy,
-  estimatePeak, resolveWorkload, initialPressureState, observePressure, projectCapFloor, decideAdmission };
+  estimatePeak, resolveWorkload, initialPressureState, observePressure, projectCapFloor, freshProcessSample, decideAdmission };

@@ -15,7 +15,10 @@ const { projectEnvExtras, augmentPathEnv } = require('./spawn-utils');
 const { buildHeadersHelperCommand } = require('./mcp-spawn-config');
 const helper = path.resolve(__dirname, '../mcp/auth-header-helper.js');
 const server = path.resolve(__dirname, '../..');
-const jwt = claims => `h.${Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600, ...claims })).toString('base64url')}.s`;
+// One expiry for every token of this file, an hour ahead so the auth guard reads it as live. jwt()
+// itself never reads the clock: the same claims give the same token in whatever second a call runs.
+const exp = Math.floor(Date.now() / 1000) + 3600;
+const jwt = claims => `h.${Buffer.from(JSON.stringify({ exp, ...claims })).toString('base64url')}.s`;
 test.after(() => fs.rmSync(sandbox, { recursive: true, force: true }));
 
 function project(name, base = 'https://one.test', id = 1) {
@@ -28,13 +31,17 @@ test('two projects share current account, other servers remain isolated, absent 
   const a = project('a');
   const b = project('b', 'https://one.test', 2);
   const c = project('c', 'https://two.test', 3);
-  writeAccountToken('https://one.test', jwt({ id: 10 }));
-  writeAccountToken('https://two.test', jwt({ id: 20 }));
+  // A stored token is compared with the value that was stored, never with a second jwt() call.
+  const t10 = jwt({ id: 10 });
+  const t20 = jwt({ id: 20 });
+  writeAccountToken('https://one.test', t10);
+  writeAccountToken('https://two.test', t20);
   assert.equal(getApiCredentials(a).token, getApiCredentials(b).token);
   assert.notEqual(getApiCredentials(b).token, getApiCredentials(c).token);
-  writeAccountToken('https://one.test', jwt({ id: 11 }));
-  assert.equal(getApiCredentials(a).token, jwt({ id: 11 }));
-  assert.equal(getApiCredentials(c).token, jwt({ id: 20 }));
+  const t11 = jwt({ id: 11 });
+  writeAccountToken('https://one.test', t11);
+  assert.equal(getApiCredentials(a).token, t11);
+  assert.equal(getApiCredentials(c).token, t20);
   const prior = process.env.API_TOKEN;
   process.env.API_TOKEN = 'wrong-inherited-account';
   try {

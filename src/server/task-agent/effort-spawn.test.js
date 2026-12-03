@@ -47,6 +47,24 @@ const CLAUDE_CONFIG = {
   CLAUDE_BIN: 'claude',
 };
 
+test('Claude applies the scaled native delegation limit on supported versions', async t => {
+  const dir = makeProjectDir({});
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.mock.method(ClaudeAgent, '_cliHelpText', async () => '');
+  t.mock.method(ClaudeAgent, '_cliSupportsHeadersHelper', async () => false);
+  const agent = new ClaudeAgent();
+  const opts = { projectPath: dir, agentLimits: { maxSubagents: 2 } };
+  const key = 'CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS';
+  const prev = process.env[key];
+  t.after(() => { if (prev === undefined) delete process.env[key]; else process.env[key] = prev; });
+  process.env[key] = '8';
+  const spawn = cliVersion => agent.getSpawnSpec(CLAUDE_CONFIG, 'Read the fixture.', '', { ...opts, cliVersion });
+  assert.equal((await spawn('2.1.216')).env[key], '8');
+  assert.equal((await spawn('2.1.217')).env[key], '2');
+  process.env[key] = '1';
+  assert.equal((await spawn('2.1.335 (Claude Code)')).env[key], '1');
+});
+
 test('resolveEffort: canonical level or null', () => {
   const agent = new BaseTaskAgent('x', 'X');
   assert.equal(agent.resolveEffort(null), null);

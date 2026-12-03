@@ -646,11 +646,12 @@ test('styles.css: narrow windows get the whole width; the Create views take thei
   assert.match(css, /\.left-nav-btn--primary\.ready:not\(\.loading\):not\(\.running\) \.left-nav-icon::before \{[^}]*background: var\(--c-success\);/);
 });
 
-// (TPT9452) Two frames. Inside the dialog's edge the Objective view draws one outline of its own,
-// the composer's textarea. The transcript and the composer sit on the dialog's ground with no
-// panel, card or rule around or between them, and no control shows an outline at rest: each has
-// a transparent border (forced colours still draw it), a ground on hover and a 3:1 focus ring.
-// New Task keeps its card. Real Chrome proves the rendering; this pins the rules that make it.
+// (TPT9452) Two content frames. Inside the dialog's edge the Objective view draws one content
+// outline of its own, the composer's textarea. The transcript and the composer sit on the dialog's
+// ground with no panel, card or rule around or between them. New Task keeps its card.
+// (TPT9515) Buttons and selects are not frames: the heading row's buttons and the composer's
+// controls are bordered as everywhere else in the app; the session tabs, like the app's other tab
+// strips, are told apart by their ground. Real Chrome proves the rendering; this pins the rules.
 const plainCss = css.replace(/\/\*[\s\S]*?\*\//g, '');
 // Every innermost rule of the sheet as [selectors, body]; an @media wrapper is not a rule.
 const cssRules = [...plainCss.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
@@ -719,38 +720,69 @@ test('styles.css: the Objective view has two frames, the dialog\'s edge and the 
   }
 });
 
-test('styles.css: the Objective view\'s controls show no outline at rest, a ground on hover and a 3:1 focus ring', () => {
-  // No outline at rest: the border is there, transparent.
-  for (const selector of ['.chat-tab', '.chat-tab-add', '.btn-archive', '.chat-console-toggle', '.objective-help-btn', '.objective-example', '.chat-discuss-note', '.chat-retry-banner']) {
+test('styles.css: the Objective view\'s buttons and select are bordered as elsewhere in the app; tabs and notices have no outline', () => {
+  // (TPT9515) The heading row's (?), console and History buttons are bordered buttons with the
+  // edge, ground and radius of the composer's File and Import buttons — the tokens Task Edit's
+  // header buttons use too: a 1px --c-border edge on --c-bg-card. Hover is the accent tint.
+  const declaration = (body, property) => (body.match(new RegExp(`(?:^|[\\s;])${property}\\s*:\\s*([^;]+);`)) || [])[1];
+  const trigger = rulesFor('.embed-menu-trigger')[0];
+  assert.deepEqual(trigger[0], ['.embed-menu-trigger', '.import-menu-trigger'], 'File and Import share one base look');
+  assert.equal(declaration(trigger[1], 'border'), '1px solid var(--c-border)');
+  assert.equal(declaration(trigger[1], 'background'), 'var(--c-bg-card)');
+  assert.equal(declaration(baseRule('.modal-top-bar button'), 'border'), '1px solid var(--c-border)', 'Task Edit\'s header buttons');
+  assert.equal(declaration(baseRule('.modal-top-bar button'), 'background'), 'var(--c-bg-card)', 'Task Edit\'s header buttons');
+  for (const selector of ['.btn-archive', '.chat-console-toggle', '.objective-help-btn']) {
+    const body = baseRule(selector);
+    for (const property of ['border', 'background', 'border-radius']) {
+      assert.equal(declaration(body, property), declaration(trigger[1], property), `${selector}: the File button's ${property}`);
+    }
+  }
+
+  // (TPT9515) The composer's controls have their own bordered look, the one they have in the task
+  // chat, New Task and Task Edit: no rule scoped to the composer repaints their edge or clears
+  // their ground (TPT9452 had set both transparent there). Send stays the filled primary button.
+  const composerControl = /\.chat-input-area\b.*(?:\.chat-model-selector select|\.embed-menu-trigger|\.import-menu-trigger|\.btn-clear-draft|\.audio-rec-btn|\.btn-chat-(?:send|stop|retry))/;
+  const scoped = cssRules.filter(([selectors]) => selectors.some(sel => composerControl.test(sel)));
+  assert.ok(scoped.length >= 3, 'the composer keeps its open-menu, focus-ring and layout rules');
+  for (const [selectors, body] of scoped) {
+    assert.equal(/(?:^|[\s;])border(?:-(?:top|right|bottom|left))?(?:-(?:color|style|width))?\s*:/.test(body), false, `${selectors.join(', ')}: repaints no edge`);
+    assert.equal(/transparent|none|(?:^|[\s;])background\s*:/.test(body), false, `${selectors.join(', ')}: clears no ground`);
+  }
+  assert.equal(declaration(baseRule('.chat-model-selector select'), 'border'), '1px solid var(--c-border-input)');
+  assert.equal(declaration(baseRule('.chat-model-selector select'), 'background'), 'var(--c-bg-card)');
+  assert.equal(declaration(baseRule('.btn-clear-draft'), 'border'), '1px solid var(--c-danger-border)');
+  assert.equal(declaration(baseRule('.audio-rec-btn.voice-btn-emphasis'), 'border'), '1px solid var(--c-primary)');
+  const send = baseRule('.btn-chat-send');
+  assert.equal(declaration(send, 'border'), '1px solid var(--c-primary)');
+  assert.equal(declaration(send, 'background'), 'var(--c-primary)');
+  assert.equal(declaration(send, 'color'), 'var(--c-on-primary)');
+  // The close button is the one bare control, as Task Edit's and Settings' × are.
+  assert.equal(declaration(baseRule('.objective-modal-close'), 'border'), '0');
+  assert.match(baseRule('.modal-top-bar button.btn-modal-close'), /border-color: transparent;/);
+
+  // The session tabs and the add-tab button show no outline, like the app's other tab strips
+  // (Task Edit's segmented tabs, Settings' underline tabs): the selected tab is its tint. Notices
+  // are a ground, not a box, and the load-earlier row is bare.
+  for (const selector of ['.chat-tab', '.chat-tab-add', '.objective-example', '.chat-discuss-note', '.chat-retry-banner']) {
     const body = baseRule(selector);
     assert.match(body, /border: 1px solid transparent;/, `${selector}: transparent border`);
     assert.equal(/dashed|(?:^|[\s;])border-color\s*:/.test(body), false, `${selector}: no dashed or coloured edge`);
   }
   assert.match(ruleWith('.new-obj-upload-error', 'border').body, /border: 1px solid transparent;/);
   assert.equal(FRAME_PAINT.test(baseRule('.chat-history-banner')), false, 'the load-earlier row is bare');
-  const resting = ruleWith('.chat-input-area .chat-model-selector select', 'border-color');
-  assert.match(resting.body, /^\s*border-color: transparent;\s*$/);
-  assert.deepEqual(resting.selectors, [
-    '.chat-input-area .chat-model-selector select', '.chat-input-area .embed-menu-trigger', '.chat-input-area .import-menu-trigger',
-    '.chat-input-area .btn-clear-draft', '.chat-input-area .audio-rec-btn.voice-btn-emphasis',
-  ]);
-  const ground = ruleWith('.chat-input-area .chat-model-selector select', 'background-color');
-  assert.match(ground.body, /background-color: transparent;/);
-  assert.deepEqual(ground.selectors, ['.chat-input-area .chat-model-selector select', '.chat-input-area .embed-menu-trigger', '.chat-input-area .import-menu-trigger']);
+  assert.match(ruleWith('.chat-tab--active', 'background').body, /background: var\(--c-primary-light\);/);
 
-  // Hover, and an open menu, show the accent tint; no hover rule brings an edge back.
-  const hover = ruleWith('.chat-input-area .embed-menu-trigger:hover:not(:disabled)', 'background-color');
-  assert.match(hover.body, /background-color: var\(--c-primary-light\);/);
-  for (const selector of ['.chat-input-area .chat-model-selector select:hover:not(:disabled)', '.chat-input-area .import-menu-trigger:hover',
-    '.chat-input-area .embed-menu-trigger[aria-expanded="true"]', '.chat-input-area .import-menu-wrap:has(> .import-submenu) > .import-menu-trigger']) {
-    assert.equal(hover.selectors.includes(selector), true, `${selector} takes the tint`);
-  }
-  for (const selector of ['.chat-tab:hover', '.chat-tab-add:hover:not(:disabled)', '.btn-archive:hover', '.chat-console-toggle:hover', '.objective-example:hover']) {
+  // Hover is the accent tint and moves no edge; a File or Import menu that is open keeps it.
+  assert.match(baseRule('.embed-menu-trigger:hover'), /background: var\(--c-primary-light\);/);
+  for (const selector of ['.chat-tab:hover', '.chat-tab-add:hover:not(:disabled)', '.btn-archive:hover', '.chat-console-toggle:hover',
+    '.objective-help-btn:hover', '.objective-example:hover']) {
     const hoverBody = baseRule(selector);
     assert.match(hoverBody, /background: var\(--c-primary-light(?:er)?\);/, `${selector}: a ground`);
     assert.equal(/(?:^|[\s;])(?:border|outline)[\w-]*\s*:/.test(hoverBody), false, `${selector}: no edge`);
   }
-  assert.match(ruleWith('.chat-tab--active', 'background').body, /background: var\(--c-primary-light\);/);
+  const open = ruleWith('.chat-input-area .embed-menu-trigger[aria-expanded="true"]', 'background-color');
+  assert.deepEqual(open.selectors, ['.chat-input-area .embed-menu-trigger[aria-expanded="true"]', '.chat-input-area .import-menu-wrap:has(> .import-submenu) > .import-menu-trigger']);
+  assert.match(open.body, /background-color: var\(--c-primary-light\);\s*color: var\(--c-primary-text\);/);
 
   // Focus rings: --c-primary-border, the 3:1 non-text accent. The tab bar scrolls sideways and
   // clips its children, so a chip's ring is drawn inside it.

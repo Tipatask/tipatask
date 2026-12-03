@@ -39,6 +39,10 @@ test('A failed open says "Could not open task", only a lost request says "Networ
   assert.match(runDomRunner().stdout, /TPT665_OPEN_ERROR_LABEL_PASS/);
 });
 
+test('Cached Task Edit submits only text and closes cleanly after a queued save', () => {
+  assert.match(runDomRunner().stdout, /TPT9516_QUEUED_EDIT_PASS/);
+});
+
 test('Task Edit module imports without initializing board, cards, chat, or terminal', async () => {
   const editor = await import('./task-edit-modal.js');
   assert.equal(typeof editor.openTaskEditModal, 'function');

@@ -43,8 +43,8 @@ test('_renderTaskEditModal() no longer hides the Agent row (with its model and e
 
 test('_renderTaskEditModal() still hides Comments, Notifications, Start and the context-action bar for a preview task', () => {
   const body = sliceFunctionBody(editModalSrc, 'function _renderTaskEditModal(');
-  assert.match(body, /data-tab="comments"\$\{isPreviewTask \? ' hidden' : ''\}/);
-  assert.match(body, /data-tab="notifications"\$\{isPreviewTask \? ' hidden' : ''\}/);
+  assert.match(body, /data-tab="comments"\$\{isPreviewTask \|\| cachedForEdit \? ' hidden' : ''\}/);
+  assert.match(body, /data-tab="notifications"\$\{isPreviewTask \|\| cachedForEdit \? ' hidden' : ''\}/);
   assert.match(body, /const showStart = _shouldShowModalStart\(draft\);/);
   assert.match(sliceFunctionBody(editModalSrc, 'function _shouldShowModalStart('), /!callbacks\.preloadedTask/);
   assert.match(body, /class="modal-context-btns"\$\{isPreviewTask \? ' hidden' : ''\}/);

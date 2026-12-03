@@ -1,7 +1,7 @@
 'use strict';
 
 const { randomUUID, createHash } = require('node:crypto');
-const { MiB, resolveAdmissionPolicy, resolveWorkload, estimatePeak, projectCapFloor, decideAdmission } = require('./admission-policy');
+const { MiB, resolveAdmissionPolicy, resolveWorkload, estimatePeak, projectCapFloor, freshProcessSample, decideAdmission } = require('./admission-policy');
 const { createAdmissionCoordinator, parseServerCensus } = require('./admission-coordinator');
 const { createCommandRunner } = require('./host-memory');
 const { readProjectConfig } = require('./project-config');
@@ -14,12 +14,14 @@ function createSessionAdmission({ getSessions, getTelemetry, isRunning, resolveP
   const waiting = new Map();
   let timer = null, stopped = false, inFlight = null, census = null, censusAt = null, diagnostic = null;
   const projectKey = project => createHash('sha256').update(project || '').digest('hex');
-  function localSlots(telemetry, policy) {
+  function localSlots(telemetry, policy, time) {
     const live = new Set(getSessions().values());
     const rows = new Map((telemetry?.processes?.rows || []).map(row => [row.id, row]));
+    const fresh = freshProcessSample(telemetry?.processes, policy, time);
     for (const session of live) {
       if (!records.has(session) && (isRunning(session) || (session.alive && session.ptyPid))) {
-        records.set(session, { id: randomUUID(), estimate: estimatePeak(policy, session, telemetry?.history).bytes });
+        records.set(session, { id: randomUUID(), estimate: estimatePeak(policy, session, telemetry?.history).bytes,
+          launchCoveredAt: session.alive && session.ptyPid ? 0 : null });
       }
     }
     const slots = [];
@@ -27,7 +29,7 @@ function createSessionAdmission({ getSessions, getTelemetry, isRunning, resolveP
       if (!live.has(session) || (!isRunning(session) && !session.alive && !session._starting)) { records.delete(session); continue; }
       record.estimate = Math.max(record.estimate, estimatePeak(policy, session, telemetry?.history).bytes);
       const row = rows.get(session._memoryRunId);
-      const valid = telemetry?.processes?.fresh && row?.currentRssBytes != null;
+      const valid = fresh && row?.currentRssBytes != null;
       const observable = valid ? row.observableRssBytes : null;
       if (observable == null || (record.observedAt != null && now() - record.observedAt > policy.staleMs)) {
         record.coveredBytes = 0; record.observedAt = null;
@@ -44,9 +46,34 @@ function createSessionAdmission({ getSessions, getTelemetry, isRunning, resolveP
       const remainder = running ? Math.max(0, record.estimate - credit) : 0;
       if (valid) record.lastPeak = row.peakRssBytes || row.currentRssBytes;
       const gap = valid ? (row.peakMinusCurrentBytes || 0) : Math.max(record.estimate, record.lastPeak || 0);
+      // Require two distinct attributable samples. The requester must also have
+      // a host sample that covers the older one, including across coordinators.
+      const sampledAt = telemetry?.processes?.sampledAt;
+      if (!(observable > 0)) {
+        record.rampSample = null;
+        record.rampPrevious = null;
+      } else if (record.rampSample?.at !== sampledAt) {
+        const previous = record.rampSample;
+        record.rampPrevious = previous && sampledAt > previous.at && sampledAt - previous.at <= policy.staleMs
+          ? previous : null;
+        record.rampSample = { at: sampledAt, rssBytes: row.currentRssBytes };
+      }
+      let rampObservation;
+      if (record.rampPrevious) {
+        const host = telemetry?.host;
+        if (record.launchCoveredAt === null && host?.fresh && host.status === 'ok'
+          && host.sampledAt >= record.rampPrevious.at) record.launchCoveredAt = record.rampPrevious.at;
+        const recentGrowth = Math.max(0, row.currentRssBytes - record.rampPrevious.rssBytes);
+        // Allow a return to the observed peak or another interval of growth.
+        // Also cover the latest increase, which can postdate the host sample.
+        rampObservation = { coveredAt: record.rampPrevious.at, sampledAt,
+          growthBytes: Math.max(gap, recentGrowth) + recentGrowth };
+      }
       slots.push({ id: record.id, project: projectKey(session.projectPath), running,
         pid: session.alive ? session.ptyPid || null : null,
-        reservedBytes: remainder, gapBytes: Math.max(0, gap - remainder) });
+        reservedBytes: remainder, gapBytes: Math.max(0, gap - remainder),
+        rampUnobservedBytes: Math.max(record.estimate, record.lastPeak || 0),
+        rampLaunchCoveredAt: record.launchCoveredAt, rampObservation });
     }
     return slots;
   }
@@ -61,7 +88,7 @@ function createSessionAdmission({ getSessions, getTelemetry, isRunning, resolveP
     for (const s of waiting.keys()) if (!live.has(s) || !s._queued || s._terminated) waiting.delete(s);
     if (session && !waiting.has(session)) waiting.set(session, { id: randomUUID(), projectCap });
     if (session) waiting.get(session).projectCap = projectCap;
-    const local = localSlots(telemetry, policy);
+    const local = localSlots(telemetry, policy, time);
     const estimate = estimatePeak(policy, session || {}, telemetry?.history);
     const tx = coordinator.transaction((state, instance) => {
       const previousQueue = state.instances[instance]?.queued || [];
@@ -104,12 +131,27 @@ function createSessionAdmission({ getSessions, getTelemetry, isRunning, resolveP
       // (TPT9190) A project cap above the static cap raises that project's requests, except
       // under coordination doubt, which holds every request to the shared fallback above.
       const floorFor = cap => (unregistered || uncertain ? 0 : projectCapFloor(effective, cap));
+      const reservedBytes = slots.reduce((sum, s) => sum + s.reservedBytes, 0);
+      const extraGrowth = owners.reduce((sum, o) => sum + (o.extraGapBytes || 0), 0);
+      const peakGapBytes = slots.reduce((sum, s) => sum + s.gapBytes, extraGrowth);
+      const rampBudget = { launchBytes: 0, growthBytes: extraGrowth };
+      for (const slot of slots) {
+        const sample = slot.rampObservation;
+        const pendingLaunch = slot.rampLaunchCoveredAt === undefined ? slot.pid === null
+          : slot.rampLaunchCoveredAt === null || !(telemetry?.host?.sampledAt >= slot.rampLaunchCoveredAt);
+        if (slot.running && pendingLaunch) {
+          rampBudget.launchBytes += slot.rampUnobservedBytes ?? slot.reservedBytes;
+        } else if (sample && time >= sample.sampledAt && time - sample.sampledAt <= policy.staleMs
+          && telemetry?.host?.sampledAt >= sample.coveredAt) {
+          rampBudget.growthBytes += sample.growthBytes;
+        } else {
+          rampBudget.growthBytes += slot.rampUnobservedBytes ?? slot.reservedBytes + slot.gapBytes;
+        }
+      }
       let decision = decideAdmission({ policy: effective, state: state.pressure, telemetry, now: time,
         running, coordinated, projectBlocked: Number.isInteger(projectCap) && sameProject >= projectCap,
         projectCap: floorFor(projectCap) || null,
-        reservedBytes: slots.reduce((sum, s) => sum + s.reservedBytes, 0),
-        peakGapBytes: slots.reduce((sum, s) => sum + s.gapBytes, 0) + owners.reduce((sum, o) => sum + (o.extraGapBytes || 0), 0),
-        estimateBytes: estimate.bytes });
+        reservedBytes, peakGapBytes, rampBudget, estimateBytes: estimate.bytes });
       // Pressure mode cannot size dynamic expansion against unregistered/stale owners;
       // never give each instance an independent allowance there. Static mode already
       // counted them conservatively above.
@@ -129,10 +171,11 @@ function createSessionAdmission({ getSessions, getTelemetry, isRunning, resolveP
         if (eligible) decision = { ...decision, allowed: false, reason: 'fifo' };
       }
       if (reserve && decision.allowed) {
-        const record = { id: randomUUID(), estimate: estimate.bytes };
+        const record = { id: randomUUID(), estimate: estimate.bytes, launchCoveredAt: null };
         records.set(session, record);
         state.instances[instance].slots.push({ id: record.id, project: projectKey(session.projectPath),
-          running: true, pid: null, reservedBytes: estimate.bytes, gapBytes: 0 });
+          running: true, pid: null, reservedBytes: estimate.bytes, gapBytes: 0,
+          rampUnobservedBytes: estimate.bytes, rampLaunchCoveredAt: null });
         state.pressure.lastStartAt = time;
         state.instances[instance].queued = queued.filter(e => e.id !== waiting.get(session).id);
         waiting.delete(session);
@@ -141,7 +184,9 @@ function createSessionAdmission({ getSessions, getTelemetry, isRunning, resolveP
         coordinationReason: unregistered ? 'unregistered-server' : uncertain ? 'stale-or-orphaned-owner'
           : !censusFresh || !census?.includes(coordinator.pid) ? 'census-unavailable'
             : !coordinated ? 'mismatched-policy' : null,
-        reservedBytes: slots.reduce((sum, s) => sum + s.reservedBytes, 0) + (reserve && decision.allowed ? estimate.bytes : 0), policy,
+        reservedBytes: reservedBytes + (reserve && decision.allowed ? estimate.bytes : 0),
+        launchReservedBytes: rampBudget.launchBytes + (reserve && decision.allowed ? estimate.bytes : 0),
+        rampGrowthBytes: rampBudget.growthBytes, policy,
         alarm: state.pressure.alarm, instances: owners.length, detail: null,
         censusPidCount: censusFresh && census ? census.length : null,
         unregisteredPids, unregisteredCount: unregisteredPids?.length ?? null };

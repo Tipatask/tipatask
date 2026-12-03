@@ -129,7 +129,7 @@ function registerApiHandlers() {
     const backend = b(event);
     if (!backend) return null;
     const id = typeof arg === 'string' ? arg : arg && arg.id;
-    try { return await backend.getTask(id); }
+    try { return await backend.getTask(id, { allowCached: arg?.opts?.allowCached === true }); }
     catch (err) {
       // Electron's invoke bridge serializes Error.message but drops custom statusCode.
       // Return a marker so the renderer can show its localized unavailable-task message.
@@ -182,7 +182,7 @@ function registerApiHandlers() {
       delete patch.auto_register_tags;
     }
     const updateResult = await backend.updateTask(id, patch, { autoRegisterTags });
-    if (!updateResult) return null;
+    if (!updateResult || updateResult._pendingSync) return updateResult;
     const fresh = (await backend.getTask(id)) || updateResult;
     // The main process has no initialized WebSocket server. Its one window per project
     // receives this update from the return value; external edits arrive via task-change-poll.

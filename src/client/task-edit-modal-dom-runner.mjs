@@ -851,7 +851,7 @@ try {
   const openErrorBanner = () => document.getElementById('task-open-error-banner');
   const fetchBeforeOpenErrors = globalThis.fetch;
   let answerGet = null;
-  globalThis.fetch = async (url, options = {}) => (options.method === 'GET' && url === '/api/tasks/TPT1'
+  globalThis.fetch = async (url, options = {}) => (options.method === 'GET' && url === '/api/tasks/TPT1?allowCached=1'
     ? answerGet()
     : fetchBeforeOpenErrors(url, options));
   const stubbedTasksGet = api.tasks.get;
@@ -883,6 +883,43 @@ try {
   assert.equal(openErrorBanner(), null, 'a recovered open clears the banner');
   board.closeTaskEditModal(true);
   console.log('TPT665_OPEN_ERROR_LABEL_PASS');
+
+  const queuedEdit = task('TPT1', { _cachedForEdit: true, agentAssignee: 'pi', dependencies: ['TPT2'] });
+  api.tasks.get = async (id, opts) => {
+    assert.equal(id, queuedEdit.id);
+    assert.deepEqual(opts, { allowCached: true });
+    return queuedEdit;
+  };
+  const updateBeforeQueue = api.tasks.update;
+  const queuedWrites = [];
+  api.tasks.update = async (id, patch) => {
+    queuedWrites.push({ id, patch });
+    return { id, ...patch, _pendingSync: true };
+  };
+  const cachePatches = [];
+  const capturePatch = (event) => cachePatches.push(event.detail.tasks[0]);
+  document.addEventListener('tiptask:task-cache-patch', capturePatch);
+  await board.openTaskEditModal('TPT1');
+  assert.equal(modal().querySelector('.modal-title-input').value, queuedEdit.title);
+  assert.equal(modal().querySelector('.modal-status-select').disabled, true);
+  assert.ok(modal().querySelector('.modal-fields').hasAttribute('inert'));
+  assert.equal(modal().querySelector('[data-tab="comments"]').hidden, true);
+  const offlineTitle = modal().querySelector('.modal-title-input');
+  offlineTitle.value = 'Queued title';
+  offlineTitle.dispatchEvent(new Event('input', { bubbles: true }));
+  const offlineSave = modal().querySelector('.btn-modal-save');
+  offlineSave.click();
+  offlineSave.click();
+  await tick();
+  assert.deepEqual(queuedWrites, [{ id: 'TPT1', patch: { title: 'Queued title' } }]);
+  assert.equal(cachePatches.at(-1)?.title, 'Queued title');
+  assert.equal(offlineSave.disabled, true);
+  assert.equal(await board.requestCloseTaskEditModal(), true);
+  assert.equal(modal().hidden, true);
+  document.removeEventListener('tiptask:task-cache-patch', capturePatch);
+  api.tasks.get = stubbedTasksGet;
+  api.tasks.update = updateBeforeQueue;
+  console.log('TPT9516_QUEUED_EDIT_PASS');
 
   // (TPT9512) A read-only Task Edit (edit-locked, opened read-only from a chat's discuss card, or
   // under task-chat discussion) keeps its dependency chips without a remove button, also after the

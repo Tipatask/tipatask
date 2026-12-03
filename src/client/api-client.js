@@ -131,10 +131,10 @@ async function _transcribeError(res) {
 
 export const api = {
   tasks: {
-    async get(id) {
+    async get(id, { allowCached = false } = {}) {
       if (ipc) {
         // (TPT665) Failures as a value, like the task writes below; the 403 keeps its own marker.
-        const task = _rethrowIpcError(await ipc.tasks.get(id, { errorAsValue: true }));
+        const task = _rethrowIpcError(await ipc.tasks.get(id, { errorAsValue: true, ...(allowCached && { allowCached }) }));
         if (task?._taskAccessDenied) {
           const err = new Error('Task unavailable');
           err.statusCode = 403;
@@ -142,7 +142,7 @@ export const api = {
         }
         return task;
       }
-      return _http('GET', `/api/tasks/${encodeURIComponent(id)}`);
+      return _http('GET', `/api/tasks/${encodeURIComponent(id)}${allowCached ? '?allowCached=1' : ''}`);
     },
     async update(id, patch) {
       if (ipc) {

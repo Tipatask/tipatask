@@ -124,6 +124,17 @@ test('a successful update still returns the re-read task with parentRescheduled'
   });
 });
 
+test('a queued update returns its optimistic task without a detail request', async () => {
+  const queued = { id: 'TPT1', title: 'Queued title', _pendingSync: true };
+  const update = loadUpdateHandler({
+    async updateTask() { return queued; },
+    async getTask() { assert.fail('queued saves must not re-read the task'); },
+  });
+  assert.deepEqual(await update(event, {
+    id: queued.id, patch: { title: queued.title }, opts: { errorAsValue: true },
+  }), queued);
+});
+
 // (TPT660) The other write channels answer with the same envelope under opts.errorAsValue.
 
 const WRITE_CHANNELS = [

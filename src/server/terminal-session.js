@@ -2100,8 +2100,8 @@ async function _spawnTerminal(session, prompt, taskId, taskTags = [], opts = {})
   // can read task.effort through BaseTaskAgent#resolveEffort().
   const vcsSettings = vcsContext.vcs;
   console.log(`[vcs] ${taskId}: ${JSON.stringify(vcsContext)}`);
-  // The prompt gets a concurrency-scaled fan-out allowance; watchdog enforcement
-  // remains independent. See base-agent.js#buildResourceLimitsDirective.
+  // The kickoff and supported native delegation settings get the same scaled
+  // allowance. The process watchdog keeps independent thresholds.
   const activeCount = countActiveAgentSessions(opts.sessions || []) + 1;
   const agentLimits = scaleAgentLimitsForConcurrency(
     resolveAgentLimits(session.projectPath || config.PROJECT_ROOT), activeCount,
@@ -2138,7 +2138,7 @@ async function _spawnTerminal(session, prompt, taskId, taskTags = [], opts = {})
     });
     session._permissionGate.locale = sessionLocale(session);
   }
-  const spec = await agent.getSpawnSpec(config, finalPrompt, taskId, { taskTags, cachedTags, taskCommentsBlock, statusRoles, statusNames, vcsSettings, vcsContext, tagDescriptions, parentTaskBlock, agentLimits, kbMode, ciTests, harness, projectPath: session.projectPath, model: opts.model, discovery: opts.discovery, designMode: opts.designMode && !session.parentPreparation, task: opts.task || null, agentSessionId, permissionPolicy: session.permissionPolicy, permissionGate: session._permissionGate, backend: opts.backend, cowboyChain: session.cowboyChain, objectiveChain: session.objectiveChain, parentPreparation: session.parentPreparation, computerUse });
+  const spec = await agent.getSpawnSpec(config, finalPrompt, taskId, { taskTags, cachedTags, taskCommentsBlock, statusRoles, statusNames, vcsSettings, vcsContext, tagDescriptions, parentTaskBlock, agentLimits, cliVersion, kbMode, ciTests, harness, projectPath: session.projectPath, model: opts.model, discovery: opts.discovery, designMode: opts.designMode && !session.parentPreparation, task: opts.task || null, agentSessionId, permissionPolicy: session.permissionPolicy, permissionGate: session._permissionGate, backend: opts.backend, cowboyChain: session.cowboyChain, objectiveChain: session.objectiveChain, parentPreparation: session.parentPreparation, computerUse });
   if (session.objectiveChain && !session.parentPreparation) {
     // Admission can queue a child for some time. Recheck its tree after all launch gates.
     const parent = await opts.backend.getTask(session.objectiveChain.rootTaskId);
