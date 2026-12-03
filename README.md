@@ -8,7 +8,7 @@
 [![Test](https://github.com/Tipatask/tipatask/actions/workflows/test.yml/badge.svg)](https://github.com/Tipatask/tipatask/actions/workflows/test.yml)
 [![Latest release](https://img.shields.io/github/v/release/Tipatask/tipatask?include_prereleases)](https://github.com/Tipatask/tipatask/releases)
 
-TipΔTask is project management for teams and developers working with AI coding agents: it
+TipΔTask is project management toolkit for teams and developers working with AI coding agents: it
 turns plans into tasks that Claude Code, Codex or Pi carry out, with one shared view of the
 development pipeline for everyone involved. This repository is the desktop app: plan tasks on
 a board, hand them to an agent, and watch the work happen in one place. It also keeps a small
