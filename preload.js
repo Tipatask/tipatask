@@ -183,7 +183,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       list:              (opts)          => inv('api:tasks.list', opts),
       board:             (opts)          => inv('api:tasks.board', opts), // (C1259) sprint-windowed board list — { tasks, window }
       get:               (id, opts)      => inv('api:tasks.get', { id, opts }), // (TPT665) opts.errorAsValue — failure returned as { _ipcError }
-      create:            (task)          => inv('api:tasks.create', task),
+      create:            (task, opts)    => inv('api:tasks.create', opts ? { task, opts } : task),
       update:            (id, patch, opts) => inv('api:tasks.update', { id, patch, opts }), // (TPT9001) opts.errorAsValue — failure returned as { _ipcError }, see api-router.js
       delete:            (id, opts)      => inv('api:tasks.delete', { id, opts }), // (TPT660) opts.errorAsValue — failure returned as { _ipcError }
       saveAll:           (tasks)         => inv('api:tasks.saveAll', tasks),

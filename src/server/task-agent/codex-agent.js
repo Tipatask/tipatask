@@ -206,16 +206,15 @@ class CodexAgent extends BaseTaskAgent {
       // C1184: resolve the project's actual "complete" status name (role-based)
       // instead of the hardcoded literal "completed".
       opts.vcsContext
-        ? `- MANDATORY: supply ONE self-authored plain-English resolution to tipatask-local complete_task. Cover what changed and why, key files, checks, and follow-ups/caveats (none if absent). That tool posts the resolution and completion status together after verification. Never also call \`create_task_comment\` or \`update_task\` to complete the task. When it refuses, fix the blockers it lists (e.g. TASK_COMMIT_MISSING: commit first) and call it again. If a blocker cannot be cleared within this task, do not complete it: post the same report with \`create_task_comment(task_key, content, type="resolution")\` so it is not lost, then set the task on_fire (when available) and state the blocker. The automatic terminal-tail comment does not satisfy this requirement. ${BaseTaskAgent.buildFinishChecklist(opts)}`
-        : `- MANDATORY before marking this task \`${this.resolveStatusForRole('complete', opts)}\`: post ONE self-authored resolution comment via \`create_task_comment(task_key, content, type="resolution")\`. \`content\` must be a real report, written in plain English prose — do NOT use caveman style for this comment. Cover: what changed and why, key files touched, how to verify, and follow-ups/caveats (write "none" if there are none). Separate from and required IN ADDITION TO the auto-posted terminal-tail resolution comment (a raw log dump with no explanation, posted on session exit) — that one does not satisfy this step. Post it in the SAME tool-call batch as the final status update to \`${this.resolveStatusForRole('complete', opts)}\`.`,
+        ? `- MANDATORY: supply ONE self-authored resolution in plain prose in the reply language to tipatask-local complete_task. Cover what changed and why, key files, checks, and follow-ups/caveats (none if absent). That tool posts the resolution and completion status together after verification. Never also call \`create_task_comment\` or \`update_task\` to complete the task. When it refuses, fix the blockers it lists (e.g. TASK_COMMIT_MISSING: commit first) and call it again. If a blocker cannot be cleared within this task, do not complete it: post the same report with \`create_task_comment(task_key, content, type="resolution")\` so it is not lost, then set the task on_fire (when available) and state the blocker. The automatic terminal-tail comment does not satisfy this requirement. ${BaseTaskAgent.buildFinishChecklist(opts)}`
+        : `- MANDATORY before marking this task \`${this.resolveStatusForRole('complete', opts)}\`: post ONE self-authored resolution comment via \`create_task_comment(task_key, content, type="resolution")\`. \`content\` must be a real report, written in plain prose in the reply language — do NOT use caveman style for this comment. Cover: what changed and why, key files touched, how to verify, and follow-ups/caveats (write "none" if there are none). Separate from and required IN ADDITION TO the auto-posted terminal-tail resolution comment (a raw log dump with no explanation, posted on session exit) — that one does not satisfy this step. Post it in the SAME tool-call batch as the final status update to \`${this.resolveStatusForRole('complete', opts)}\`.`,
       ...directives,
       ...(harness.softwareOnly ? [`- ${grepNote}`] : []),
       '',
       ...(grepBundle ? [grepBundle, ''] : []),
       promptWithComments,
     ].join('\n');
-    const langDirective = this.getLanguageDirective(config, opts);
-    return `${langDirective ? `${langDirective}\n\n` : ''}${staticBundle}\n\n${body}`;
+    return `${staticBundle}\n\n${body}`;
   }
 
   async getSpawnSpec(config, prompt, taskId, opts = {}) {

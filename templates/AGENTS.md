@@ -63,7 +63,7 @@ Skipping this step = completed task with stale tags = broken architecture naviga
 
 ## Resolution Comment
 
-Pass one resolution report to `tipatask-local.complete_task(task_key, resolution)` (or `tt complete` for Pi), in plain English prose, covering: what was implemented and why, key files touched, how to verify, and any follow-ups/caveats (write "none" if there are none). The completion guard posts the resolution and status together. Never also post it with `create_task_comment` or write the completion status with `update_task`. When the guard refuses, fix the listed blockers (e.g. `TASK_COMMIT_MISSING`: commit first) and call it again; if a blocker cannot be cleared within the task, do not complete it — post the same report with `create_task_comment(task_key, content, type='resolution')` so it is not lost, then set `on_fire` when available and state the blocker. This is the executing agent explaining itself in the task, distinct from the Task App's automatic terminal-tail resolution comment posted on session end.
+Pass one resolution report to `tipatask-local.complete_task(task_key, resolution)` (or `tt complete` for Pi), in plain prose in the reply language, covering: what was implemented and why, key files touched, how to verify, and any follow-ups/caveats (write "none" if there are none). The completion guard posts the resolution and status together. Never also post it with `create_task_comment` or write the completion status with `update_task`. When the guard refuses, fix the listed blockers (e.g. `TASK_COMMIT_MISSING`: commit first) and call it again; if a blocker cannot be cleared within the task, do not complete it — post the same report with `create_task_comment(task_key, content, type='resolution')` so it is not lost, then set `on_fire` when available and state the blocker. This is the executing agent explaining itself in the task, distinct from the Task App's automatic terminal-tail resolution comment posted on session end.
 
 To read how earlier tagged tasks were resolved, call `list_task_resolutions(tags=[...])` — that is where per-task narrative is stored and read back, not `ai/architecture/*.md`.
 
@@ -90,7 +90,7 @@ tt verify "$TIPATASK_TASK_ID"
 tt complete "$TIPATASK_TASK_ID" < /path/to/resolution.txt
 ```
 
-Require live verified VCS settings before Git writes and successful completion verification before finishing. Use `tipatask-local.complete_task(task_key, resolution)` for MCP agents, or `tt complete` for Pi/REST recovery; both run the same guard and post one plain-English resolution plus the configured completion status. Never bypass this guard by directly PATCHing a completed status. If local verification is unavailable or requires a runtime restart, leave the task incomplete and report the reason.
+Require live verified VCS settings before Git writes and successful completion verification before finishing. Use `tipatask-local.complete_task(task_key, resolution)` for MCP agents, or `tt complete` for Pi/REST recovery; both run the same guard and post one resolution in plain prose in the reply language plus the configured completion status. Never bypass this guard by directly PATCHing a completed status. If local verification is unavailable or requires a runtime restart, leave the task incomplete and report the reason.
 
 
 ## Knowledge Base Hygiene
@@ -130,6 +130,8 @@ The project's Version Control setting (Task App Settings ▸ Version Control, or
 
 ## Communication & Taxonomy Rules (Codex Inline)
 
+For task runs, write the final reply, resolution report, and task comments in the language of the task description. If the description has no clear language, use the title's language, then the project language if the title is also unclear. Preserve code, commands, file paths, tool field names, and required protocol markers verbatim.
+
 Codex does not load Claude skills. The following rules are embedded here so Codex agents operate consistently with Claude agents on this project.
 
 ### Caveman-ultra output style (applies to all CODING task implementation)
@@ -143,7 +145,7 @@ Yes: "Bug in auth middleware. Token expiry check use `<` not `<=`. Fix:"
 
 **Auto-clarity:** drop caveman for security warnings, irreversible-action confirmations, multi-step sequences where fragment order risks misread, or when user asks to clarify. Resume caveman after clear part done.
 
-**Boundaries:** code/commits/PRs/docs: write normal. "stop caveman" or "normal mode": revert to normal prose. Self-authored resolution report (the `resolution` passed to `complete_task`, see "Resolution Comment" above): always plain English prose, never caveman — it's a report read later, not a live status update.
+**Boundaries:** code/commits/PRs/docs: write normal. "stop caveman" or "normal mode": revert to normal prose. Self-authored resolution report (the `resolution` passed to `complete_task`, see "Resolution Comment" above): always plain prose in the reply language, never caveman — it's a report read later, not a live status update.
 
 ### Tag taxonomy lookup
 

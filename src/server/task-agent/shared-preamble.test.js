@@ -7,11 +7,14 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const BaseTaskAgent = require('./base-agent');
 const ClaudeAgent = require('./claude-agent');
 const CodexAgent = require('./codex-agent');
 const PiAgent = require('./pi-agent');
 const { buildVcsDirective } = require('../vcs-settings');
+const { projectFixture } = require('./prompt-contract-assertions');
 
 const GIT_ALL_ON = { type: 'git', worktree: true, commit: true, pr: true };
 const BLANK_TAG_OPTS = { taskTags: ['tt-foo'], tagDescriptions: { 'tt-foo': '' } };
@@ -49,7 +52,7 @@ test('buildSharedPreamble: absent optional data emits no empty directive', () =>
     assert.equal(p.kbDiscovery, '');
     assert.equal(p.ciTests, '');
     assert.ok(p.cowboy.startsWith('Cowboy chain:'));
-    assert.deepEqual(p.directives, [p.processSafety, p.resourceLimits, p.kbHygiene, p.taskStatus, p.followUps, p.cowboy]);
+    assert.deepEqual(p.directives, [p.processSafety, p.resourceLimits, p.kbHygiene, p.taskStatus, p.replyLanguage, p.followUps, p.cowboy]);
     assert.ok(p.directives.every(d => typeof d === 'string' && d.trim().length > 0));
   }
 });
@@ -59,11 +62,11 @@ test('buildSharedPreamble: called with no argument at all -> same as empty opts'
   assert.deepEqual(agent.buildSharedPreamble(), agent.buildSharedPreamble({}));
 });
 
-test('buildSharedPreamble: fixed order vcs -> tagDesc -> processSafety -> resourceLimits -> kbHygiene -> taskStatus -> followUps', () => {
+test('buildSharedPreamble: fixed order vcs -> tagDesc -> processSafety -> resourceLimits -> kbHygiene -> taskStatus -> replyLanguage -> followUps', () => {
   for (const agent of [bareAgent(), new ClaudeAgent(), new CodexAgent(), new PiAgent()]) {
     const p = agent.buildSharedPreamble(ALL_OPTS);
     assert.ok(p.vcs && p.tagDesc, 'both optional directives must render for this fixture');
-    assert.deepEqual(p.directives, [p.vcs, p.tagDesc, p.processSafety, p.resourceLimits, p.kbHygiene, p.taskStatus, p.followUps, p.cowboy]);
+    assert.deepEqual(p.directives, [p.vcs, p.tagDesc, p.processSafety, p.resourceLimits, p.kbHygiene, p.taskStatus, p.replyLanguage, p.followUps, p.cowboy]);
   }
 });
 
@@ -73,7 +76,7 @@ test('buildSharedPreamble: a compose-mode CODING task adds the kbDiscovery slot 
   for (const agent of [bareAgent(), new ClaudeAgent(), new CodexAgent(), new PiAgent()]) {
     const p = agent.buildSharedPreamble({ ...ALL_OPTS, ...compose });
     assert.ok(p.kbDiscovery.startsWith('KB discovery:'), agent.id);
-    assert.deepEqual(p.directives, [p.vcs, p.tagDesc, p.processSafety, p.resourceLimits, p.kbHygiene, p.kbDiscovery, p.taskStatus, p.followUps, p.cowboy]);
+    assert.deepEqual(p.directives, [p.vcs, p.tagDesc, p.processSafety, p.resourceLimits, p.kbHygiene, p.kbDiscovery, p.taskStatus, p.replyLanguage, p.followUps, p.cowboy]);
     const variant = agent.getPreamblePolicy().compact ? { compact: true } : {};
     assert.equal(p.kbDiscovery, agent.buildKbDiscoveryDirective({ ...ALL_OPTS, ...compose, ...variant }));
     // A vcsContext gives it the guarded-completion deadline, like kbHygiene and followUps.
@@ -94,11 +97,11 @@ test('buildSharedPreamble: a resolved CI test suite adds the ciTests slot after 
   for (const agent of [bareAgent(), new ClaudeAgent(), new CodexAgent(), new PiAgent()]) {
     const p = agent.buildSharedPreamble({ ...ALL_OPTS, ...suite });
     assert.ok(p.ciTests.startsWith('CI-compatible tests:'), agent.id);
-    assert.deepEqual(p.directives, [p.vcs, p.tagDesc, p.processSafety, p.resourceLimits, p.kbHygiene, p.ciTests, p.taskStatus, p.followUps, p.cowboy]);
+    assert.deepEqual(p.directives, [p.vcs, p.tagDesc, p.processSafety, p.resourceLimits, p.kbHygiene, p.ciTests, p.taskStatus, p.replyLanguage, p.followUps, p.cowboy]);
     const variant = agent.getPreamblePolicy().compact ? { compact: true } : {};
     assert.equal(p.ciTests, agent.buildCiTestDirective({ ...suite, ...variant }));
     const both = agent.buildSharedPreamble({ ...ALL_OPTS, ...compose, ...suite });
-    assert.deepEqual(both.directives, [both.vcs, both.tagDesc, both.processSafety, both.resourceLimits, both.kbHygiene, both.kbDiscovery, both.ciTests, both.taskStatus, both.followUps, both.cowboy]);
+    assert.deepEqual(both.directives, [both.vcs, both.tagDesc, both.processSafety, both.resourceLimits, both.kbHygiene, both.kbDiscovery, both.ciTests, both.taskStatus, both.replyLanguage, both.followUps, both.cowboy]);
     // Every other project: no slot, and the remaining directives are untouched.
     assert.equal(agent.buildSharedPreamble({ ...ALL_OPTS, ciTests: null }).ciTests, '');
     assert.deepEqual(agent.buildSharedPreamble({ ...ALL_OPTS, ciTests: null }).directives, agent.buildSharedPreamble(ALL_OPTS).directives);
@@ -110,7 +113,7 @@ test('buildSharedPreamble: a bypass cowboy run adds the cowboy slot last, after 
     const permissionPolicy = agent.buildPermissionPolicy({ mode: 'bypass', source: 'task' });
     const p = agent.buildSharedPreamble({ ...ALL_OPTS, permissionPolicy, cowboyChain: true });
     assert.ok(p.cowboy.startsWith('Cowboy chain:'));
-    assert.deepEqual(p.directives, [p.vcs, p.tagDesc, p.processSafety, p.resourceLimits, p.kbHygiene, p.taskStatus, p.followUps, p.cowboy]);
+    assert.deepEqual(p.directives, [p.vcs, p.tagDesc, p.processSafety, p.resourceLimits, p.kbHygiene, p.taskStatus, p.replyLanguage, p.followUps, p.cowboy]);
     // Pi gets compact wording whatever the caller passes; the others follow the policy's variant.
     const variant = agent.getPreamblePolicy().compact ? { compact: true } : {};
     assert.equal(p.cowboy, agent.buildCowboyDirective({ ...ALL_OPTS, permissionPolicy, cowboyChain: true, ...variant }));
@@ -193,7 +196,7 @@ test('buildSharedPreamble: a policy override alone switches the variant', () => 
 });
 
 test('buildPrompt: independently specified semantic contracts reach every agent once', (t) => {
-  const { projectFixture, processSafety, resourceLimits, kbHygiene, taskStatus, followUps, tagBackfill, vcsOff } = require('./prompt-contract-assertions');
+  const { processSafety, resourceLimits, kbHygiene, taskStatus, followUps, tagBackfill, vcsOff } = require('./prompt-contract-assertions');
   const opts = {
     projectPath: projectFixture(t), vcsSettings: { type: 'off' }, agentLimits: { maxSubagents: 5 },
     taskTags: ['tt-fixture'], tagDescriptions: { 'tt-fixture': '' },
@@ -209,6 +212,48 @@ test('buildPrompt: independently specified semantic contracts reach every agent 
     vcsOff(prompt);
     assert.ok(prompt.trim().endsWith('Do the thing'), `${agent.id}: task prompt stays last`);
   }
+});
+
+test('Ukrainian task prose takes precedence over an English title and the project fallback in all kickoffs', (t) => {
+  const projectPath = projectFixture(t);
+  fs.writeFileSync(path.join(projectPath, '.tipatask', 'config.json'), JSON.stringify({ language: 'uk' }));
+  const englishProjectPath = projectFixture(t);
+  const task = { title: 'Audit references', description: 'Перевір джерела та опиши результат.' };
+  const taskPrompt = `${task.title}\n\n${task.description}`;
+  const vcsContext = { verified: true, vcs: { type: 'off' } };
+  const full = new ClaudeAgent().buildReplyLanguageDirective({ projectPath: englishProjectPath });
+
+  for (const [agent, transport] of [
+    [new ClaudeAgent(), {}], [new CodexAgent(), {}],
+    [new PiAgent(), {}], [new PiAgent(), { piMcpBridge: true }],
+  ]) {
+    const opts = { projectPath: englishProjectPath, task, ...transport };
+    const { replyLanguage } = agent.buildSharedPreamble(opts);
+    assert.match(replyLanguage, /task description.*final reply, resolution(?: report)? and task comments/i);
+    assert.match(replyLanguage, /title.*English/i);
+    assert.match(replyLanguage, /preserve code, commands, (file )?paths, tool field(s| names)/i);
+    assert.match(agent.buildSharedPreamble({ ...opts, projectPath }).replyLanguage, /Ukrainian/);
+
+    for (const completion of [{}, { vcsContext }]) {
+      const prompt = agent.buildPrompt(taskPrompt, { ...opts, ...completion });
+      assert.equal(count(prompt, 'Reply language:'), 1, agent.id);
+      assert.equal(count(prompt, replyLanguage), 1, agent.id);
+      assert.match(prompt, /plain prose in the reply language/);
+      assert.doesNotMatch(prompt, /plain[- ]English|speak English|communicate with the user in/i);
+      assert.ok(prompt.endsWith(taskPrompt));
+      if (agent.id === 'pi') {
+        assert.ok(replyLanguage.length < full.length, 'Pi gets compact language guidance');
+        assert.ok(prompt.length < 9900, `Pi kickoff: ${prompt.length} / 9900 chars`);
+      }
+    }
+  }
+
+  const opts = { projectPath, task };
+  const claude = new ClaudeAgent();
+  assert.doesNotMatch(claude._buildAppendSystemPrompt(opts), /Reply language:|communicate with the user in/i);
+  assert.doesNotMatch(new PiAgent()._buildAppendSystemPrompt(opts), /Reply language:|communicate with the user in/i);
+  assert.doesNotMatch(claude.buildPrompt(taskPrompt, { ...opts, designMode: true }), /Reply language:/);
+  assert.equal(count(claude._buildAppendSystemPrompt({ ...opts, designMode: true }), 'Reply language:'), 1);
 });
 
 test('buildPrompt: no blank directive gap when optional data is absent', () => {

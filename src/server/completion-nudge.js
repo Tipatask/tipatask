@@ -122,7 +122,7 @@ function summarizeBlockers(blockers) {
 function completionStep(taskKey, agent) {
   if (agent === 'pi') return `finish with the completion step from your kickoff (tipatask-local__complete_task, or tt complete ${taskKey} with the report on stdin)`;
   const tool = agent === 'claude' ? 'mcp__tipatask-local__complete_task' : 'complete_task';
-  return `call ${tool}(${taskKey}, resolution) with your plain-English report`;
+  return `call ${tool}(${taskKey}, resolution) with your report in plain prose in the reply language`;
 }
 
 function followUpStep(agent) {

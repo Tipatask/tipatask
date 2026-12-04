@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { killProcessGroup, AGENT_LIMIT_DEFAULTS } = require('../process-group');
-const { buildLanguageDirective, readProjectConfig, KB_MODE_COMPOSE } = require('../project-config');
+const { readProjectLanguage, LANGUAGE_NAMES, readProjectConfig, KB_MODE_COMPOSE } = require('../project-config');
 const { matchPromptLine, GENERIC_PROMPT_PATTERNS } = require('./prompt-detect');
 const { localizeAttachments } = require('./attachments');
 const { fetchStatusRoles, fetchStatusNames, LEGACY_STATUSES, LEGACY_ROLE_NAMES } = require('../status-roles');
@@ -217,11 +217,17 @@ class BaseTaskAgent {
 
   getInteractiveReadyMs() { return 1500; }
 
-  // Project-language directive for agent prompts (C942). Resolves the project
-  // root the same way getSpawnSpec does; '' when language is 'en' or unset.
-  getLanguageDirective(config, opts = {}) {
-    const projectRoot = opts.projectPath || (config && config.PROJECT_ROOT);
-    return buildLanguageDirective(projectRoot);
+  buildReplyLanguageDirective(opts = {}) {
+    const lang = readProjectLanguage(opts.projectPath || require('../config').PROJECT_ROOT);
+    const projectLanguage = LANGUAGE_NAMES[lang] || lang;
+    if (opts.compact) {
+      return `Reply language: task description for final reply, resolution and task comments. Fall back to title, then ${projectLanguage} (project). Overrides guide defaults. Preserve code, commands, paths, tool fields and protocol markers.`;
+    }
+    return [
+      'Reply language: use the language of the task description for the final reply, resolution report and task comments, or use the title if the description has no clear language.',
+      `If neither is clear, use the project language (${projectLanguage}). This rule takes precedence over generic language defaults in project guides.`,
+      'Write the resolution report in plain prose in that language. When reporting, preserve code, commands, file paths, tool field names and required protocol markers verbatim.',
+    ].join(' ');
   }
 
   // ── Workflow-role status resolution (C1184) ──
@@ -699,6 +705,7 @@ class BaseTaskAgent {
     const kbDiscovery = harness.softwareOnly ? this.buildKbDiscoveryDirective({ ...opts, ...completion }) : '';
     const ciTests = harness.software ? this.buildCiTestDirective({ ...opts, ...variant }) : '';
     const taskStatus = this.buildTaskStatusDirective(variant);
+    const replyLanguage = this.buildReplyLanguageDirective({ ...opts, ...variant });
     const followUps = this.buildFollowUpDirective(completion);
     const cowboy = this.buildCowboyDirective({ ...opts, ...variant });
     const parentPreparation = this.buildParentPreparationDirective({ ...opts, ...variant });
@@ -714,12 +721,13 @@ class BaseTaskAgent {
       kbDiscovery,
       ciTests,
       taskStatus,
+      replyLanguage,
       followUps,
       cowboy,
       parentPreparation,
       objectiveContinuation,
       preset,
-      directives: [vcs, tagDesc, preset, processSafety, resourceLimits, computerUse, kbHygiene, kbDiscovery, ciTests, taskStatus, followUps, cowboy, parentPreparation, objectiveContinuation].filter(Boolean),
+      directives: [vcs, tagDesc, preset, processSafety, resourceLimits, computerUse, kbHygiene, kbDiscovery, ciTests, taskStatus, replyLanguage, followUps, cowboy, parentPreparation, objectiveContinuation].filter(Boolean),
       clarify,
     };
   }

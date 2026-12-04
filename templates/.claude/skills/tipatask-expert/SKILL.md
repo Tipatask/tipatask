@@ -176,7 +176,7 @@ This is the most commonly skipped step. Capture anything surprising — but **wh
 Write it as one or two standing lines in a "Gotchas"/"Known issues" block in the relevant `tt-*.md` — no investigation log, no dates, no task keys, no evidence tables. Cross-project/reusable (a library pattern, a framework quirk) → save a `feedback_*.md` memory file in the project memory dir and add a pointer to `MEMORY.md` instead.
 
 **Task narrative → resolution comment, never the KB.** How you found it, what you tried first, evidence tables of observed values, dated findings, and any correction of your own earlier analysis:
-- Pass one plain-English report covering changes, reasons, key files, checks, and follow-ups/caveats to `tipatask-local.complete_task(task_key, resolution)` or `tt complete`. If completion is blocked and its blockers cannot be cleared within the task, preserve the report with `create_task_comment(task_key, content, type='resolution')` and leave the task incomplete.
+- Pass one report in plain prose in the task reply language with changes, reasons, key files, checks, and follow-ups/caveats to `tipatask-local.complete_task(task_key, resolution)` or `tt complete`. If completion is blocked and its blockers cannot be cleared within the task, preserve the report with `create_task_comment(task_key, content, type='resolution')` and leave the task incomplete.
 - To read how a past task went, call `list_task_resolutions(tags=[...])` — that is where this narrative lives, not `ai/architecture/*.md`.
 
 **Line test**: would this line still be worth reading a year from now, with this task long forgotten? Yes → KB. No → resolution comment. Naming a task key, a date, or what you personally tried is itself the answer: resolution comment.

@@ -31,7 +31,8 @@ test('template.html routes WS and IPC api-status / task:deleted through one hand
   assert.match(html, /_ipcOn\.apiStatus\(\(p\) => \{[\s\S]*?applyApiStatusFrame\(p, \{ banner \}\)/);
   assert.match(html, /_ipcOn\.taskUpdated\(\(p\) => \{ if \(p\?\.task\?\.id\) handleObjectiveTaskStateEvent\(\{ type: 'task:updated', task: p\.task \}\)/);
   assert.match(html, /_ipcOn\.taskDeleted\(\(p\) => applyTaskDeletedEvent\(p\?\.id\)\)/);
-  assert.match(html, /_ipcOn\.taskCreated\(\(\) => handleObjectiveTaskStateEvent\(\{ type: 'tasks-updated' \}\)\)/);
+  const created = html.match(/_ipcOn\.taskCreated\(\(p\) => \{([\s\S]*?)\n    \}\);/)[1];
+  assert.match(created, /handleObjectiveTaskStateEvent\(\{ type: 'tasks-updated' \}\)/);
 });
 
 test('Electron keeps unauthorized off the corner banner', () => {

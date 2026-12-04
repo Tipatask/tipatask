@@ -132,6 +132,20 @@ test('installed guide templates agree on task-local status, caveats, and relevan
   assert.equal(sections[0], sections[1]);
 });
 
+test('installed guides use the task description, title, and project language in that order', () => {
+  const templates = path.resolve(__dirname, '../../../templates');
+  const languageRules = ['AGENTS.md', 'CLAUDE.md'].map(name => {
+    const guide = fs.readFileSync(path.join(templates, name), 'utf8');
+    assert.doesNotMatch(guide, /speak English|plain[- ]English/i, name);
+    assert.match(guide, /plain prose in the reply language/, name);
+    const rule = guide.split('\n').find(line => line.includes('For task runs, write the final reply'));
+    assert.match(rule, /resolution report, and task comments.*task description.*title's language.*project language/, name);
+    assert.match(rule, /Preserve code, commands, file paths, tool field names, and required protocol markers verbatim/, name);
+    return rule.replace(/^- /, '');
+  });
+  assert.equal(languageRules[0], languageRules[1]);
+});
+
 test('installed guide templates carry the follow-up capture rules', () => {
   const templates = path.resolve(__dirname, '../../../templates');
   const guides = {

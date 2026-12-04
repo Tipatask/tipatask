@@ -16,7 +16,7 @@ test('create_task_comment sends completion reports through complete_task and kee
   assert.match(description, /type: "resolution".*completion status after verification/);
   assert.match(description, /only when completion is blocked.*on_fire/);
   assert.doesNotMatch(description, /SAME tool-call batch/i);
-  assert.match(description, /plain English prose/);
+  assert.match(description, /plain prose in the task's language, using the project language if unclear/);
   assert.match(description, /never in a compressed\/caveman style/);
   assert.match(description, /type='comment'/);
   assert.match(description, /type='spec'/);

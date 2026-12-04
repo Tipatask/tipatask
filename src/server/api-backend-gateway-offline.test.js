@@ -31,8 +31,9 @@ const APACHE_503 = '<!DOCTYPE HTML PUBLIC "-//IETF//DTD HTML 2.0//EN">\n<html><h
 // Fake API whose behaviour flips at runtime: 'ok' answers like the real API, 'gateway'
 // answers every request the way a proxy does with the API down, 'crash' answers a real 500.
 function fakeApi() {
-  const state = { mode: 'ok', gatewayStatus: 503, detailStatus: 200, patches: [], requests: 0 };
+  const state = { mode: 'ok', gatewayStatus: 503, detailStatus: 200, patches: [], creates: [], requests: 0 };
   const task = { id: 1, task_key: 'C1', title: 'before', status: 'pending', priority: 1, can_edit: false };
+  state.task = task;
   const handler = (req, res) => {
     state.requests += 1;
     if (state.mode === 'gateway') {
@@ -47,6 +48,20 @@ function fakeApi() {
     if (req.method === 'GET' && url.pathname.endsWith('/tasks')) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify({ tasks: [task] }));
+    }
+    if (req.method === 'POST' && url.pathname.endsWith('/tasks')) {
+      let body = '';
+      req.on('data', chunk => { body += chunk; });
+      return req.on('end', () => {
+        const task = JSON.parse(body);
+        state.creates.push(task);
+        res.writeHead(201, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ task: { ...task, id: 2, task_key: 'C2' } }));
+      });
+    }
+    if (req.method === 'GET' && url.pathname.endsWith('/tags')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ tags: [{ name: 'Quality', description: 'Quality checks' }] }));
     }
     if (req.method === 'GET' && url.pathname.endsWith('/tasks/C1')) {
       res.writeHead(state.detailStatus, { 'Content-Type': 'application/json' });
@@ -64,7 +79,7 @@ function fakeApi() {
     }
     if (req.method === 'GET' && url.pathname.endsWith('/sprints')) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ sprints: [] }));
+      return res.end(JSON.stringify({ sprints: [{ id: 3, number: 3, name: 'Sprint 3' }] }));
     }
     res.writeHead(404, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: 'not found' }));
@@ -210,6 +225,40 @@ test('502 and 504 are flagged the same way as 503', (t) => withFakeApi(async (ap
       return true;
     });
   }
+}));
+
+test('manual creates replay once with a real key, and a newly conflicting sprint is rejected', (t) => withFakeApi(async (api, projectRoot) => {
+  const { backend } = await connectedBackend(t, projectRoot);
+  const drained = [];
+  backend.onMutationsDrained((rows, remaining, dropped) => drained.push({ rows, remaining, dropped }));
+  api.mode = 'gateway';
+  const draft = { title: 'Queued task', priority: 3, assignee: 9, dependencies: ['C1'], tags: ['quality'] };
+  const opts = { stepPinned: true, autoRegisterTags: true };
+  const saved = await backend.createTask(draft, opts);
+  const rejected = await backend.createTask({ ...draft, title: 'Conflicting task', priority: 2 }, opts);
+  assert.match(saved.id, /^tmp-/);
+  assert.notEqual(saved.id, rejected.id);
+  assert.equal(saved._pendingSync, true);
+  assert.equal(backend.getPendingMutationCount(), 2);
+  assert.deepEqual(api.creates, []);
+
+  api.task.priority = 2;
+  api.mode = 'ok';
+  await fireReconnect(t, 2000, () => backend.getConnectionState() === 'connected');
+  assert.equal(drained.length, 1);
+  const [{ rows: [real], remaining, dropped: [failure] }] = drained;
+  assert.equal(remaining, 0);
+  assert.equal(real.id, 'C2');
+  assert.equal(real._replacedTmpId, saved.id);
+  assert.equal(failure.taskId, rejected.id);
+  assert.equal(failure.code, 'step_dependency_conflict');
+  assert.equal(api.creates.length, 1);
+  const [body] = api.creates;
+  assert.ok(!Object.hasOwn(body, 'task_key'));
+  assert.equal(body.priority, 3);
+  assert.equal(body.assignee, 9);
+  assert.deepEqual(body.dependencies, ['C1']);
+  assert.deepEqual(body.tags, ['Quality']);
 }));
 
 test('a real 500 from the API stays a plain error: nothing queued, still connected', (t) => withFakeApi(async (api, projectRoot) => {

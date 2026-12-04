@@ -27,6 +27,7 @@ function harness(tab = 'board') {
   const context = vm.createContext({
     state, console, Map, Set, Date,
     _boardTaskCache: new Map([['root', cached]]), _boardTaskRefreshes: new Map(),
+    pendingManualCreates: new Map(),
     _boardTaskCacheGeneration: 0, _loadAndRenderGeneration: 0,
     _syncNavStatusesInFlight: null, _syncNavStatusesPending: false, boardRefreshTimer: null,
     _cloneBoardJson: value => JSON.parse(JSON.stringify(value)),
@@ -142,6 +143,15 @@ test('a delete removes the row from caches so switching tabs cannot resurrect it
   h.send({ type: 'task:deleted', id: 'TPT9070' });
   assert.deepEqual(h.calls.removed, ['TPT9070']);
   assert.equal(h.cached.tasks.length, 0);
+});
+
+test('a replay can retire a temporary card before Confirm receives the queued result', () => {
+  const h = harness('new_task');
+  h.state.manualTaskState = { saving: true };
+  h.context.pendingManualCreates.set('tmp-1', {});
+  h.send({ type: 'task:deleted', id: 'tmp-1' });
+  assert.equal(h.context.pendingManualCreates.has('tmp-1'), false);
+  assert.ok(h.state.manualTaskState.retiredTemporaryIds.has('tmp-1'));
 });
 
 test('a delete in the same burst cannot swallow the refresh needed for a newly created task', async () => {

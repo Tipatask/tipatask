@@ -37,7 +37,7 @@
    - If a touched module has no `tt-*` tag: call `create_system_tag(tag_name, description, architecture_hint)` — auto-creates stub at `ai/architecture/{tag}.md` + registers in DB
    - Call `update_task` with final tag list (3–5 tags: ≥1 feature/module + 1 action + 1+ detail)
    - **KB hygiene**: before touching any `ai/architecture/*.md`, apply the line test in § KB Hygiene below. Standing system concepts only.
-3.6. Prepare one plain-English resolution covering changes, key files, verification, and follow-ups/caveats (step 3.7). It is the `resolution` you pass to `complete_task` in step 4, which posts it as the task's `type: "resolution"` comment together with the completion status — do not also post it with `create_task_comment`, and never write the completion status with `update_task`.
+3.6. Prepare one resolution in plain prose in the reply language. Cover changes, key files, verification, and follow-ups/caveats (step 3.7). It is the `resolution` you pass to `complete_task` in step 4, which posts it as the task's `type: "resolution"` comment together with the completion status — do not also post it with `create_task_comment`, and never write the completion status with `update_task`.
 3.7. **Follow-up capture** (after implementation, before step 4 — never while planning, which forbids task writes): Zero follow-ups is the normal result. Only capture a defect, data risk or security issue in shipped behavior, or a manual step the user must take. Never file improvements, refactors, extra tests, doc ideas, nice-to-haves or things already covered by this task.
    - **Search first, never duplicate**: for an eligible finding, only outstanding tasks count — `pending` and `on_fire` (the project's not-started and urgent statuses). Call `list_tasks` for each of those statuses, then `get_task` on likely matches. Never file a duplicate of an existing task.
    - **Prefer a comment on an existing outstanding task**: `create_task_comment(task_key, content, type: "comment")` naming this task's key, the finding and its consequence for that task. Edit its description only when one of its steps is now wrong. Never touch `in_progress`, `completed` or `canceled` tasks.
@@ -86,7 +86,7 @@ Re-ran 3x, all green. Next agent: check this before trusting the cache.
   3. Tags accurate? → `list_system_tags` checked, `tt-*` tags assigned to all touched modules, missing tags created via `create_system_tag`
   4. Updated arch docs? → standing system facts only — task narrative goes in the resolution comment, never in a `tt-*.md` (§ KB Hygiene)
   5. Follow-ups captured? → step 3.7: zero is normal; only evidenced shipped defects, data risks, security issues or required manual user steps qualify. No improvements, refactors, extra tests, doc ideas, nice-to-haves or own-scope work. Prefer existing outstanding-task comments; search first, never duplicate; at most 2 new tasks per run, each with one sentence of evidence. List filed or updated keys in resolution and reply, or "none".
-  6. Task completed? → through `tipatask-local.complete_task(task_key, resolution)`, with your own self-authored report as `resolution` — full report, plain English, not caveman-styled. No separate `create_task_comment` and no `update_task` completion write; only when completion is blocked does the report go through `create_task_comment` (step 4)
+  6. Task completed? → through `tipatask-local.complete_task(task_key, resolution)`, with your own self-authored report as `resolution` — full report, plain prose in the reply language. No separate `create_task_comment` and no `update_task` completion write; only when completion is blocked does the report go through `create_task_comment` (step 4)
 - Skipping status update = incomplete work. User WILL notice. Do not skip.
 
 ### View task board
@@ -169,7 +169,7 @@ tt verify "$TIPATASK_TASK_ID"
 tt complete "$TIPATASK_TASK_ID" < /path/to/resolution.txt
 ```
 
-Require live verified VCS settings before Git writes and successful completion verification before finishing. Use `tipatask-local.complete_task(task_key, resolution)` for MCP agents, or `tt complete` for Pi/REST recovery; both run the same guard and post one plain-English resolution plus the configured completion status. Never bypass this guard by directly PATCHing a completed status. If local verification is unavailable or requires a runtime restart, leave the task incomplete and report the reason.
+Require live verified VCS settings before Git writes and successful completion verification before finishing. Use `tipatask-local.complete_task(task_key, resolution)` for MCP agents, or `tt complete` for Pi/REST recovery; both run the same guard and post one resolution in plain prose in the reply language plus the configured completion status. Never bypass this guard by directly PATCHing a completed status. If local verification is unavailable or requires a runtime restart, leave the task incomplete and report the reason.
 
 
 ## Conventions
@@ -177,7 +177,7 @@ Require live verified VCS settings before Git writes and successful completion v
 - Never change existing DB migrations — add new ones.
 - Don't break existing.
 - Don't revert user's manual changes.
-- Speak English.
+- For task runs, write the final reply, resolution report, and task comments in the language of the task description. If the description has no clear language, use the title's language, then the project language if the title is also unclear. Preserve code, commands, file paths, tool field names, and required protocol markers verbatim.
 - Don't create instruction/doc files unless asked.
 - Update `README.md` when adding user-facing CLI commands, setup steps, or workflow changes worth documenting.
 - Missing functions/data to understand context? Ask — don't guess.
@@ -197,7 +197,7 @@ The project's Version Control setting (Task App Settings ▸ Version Control, or
 
 ## Communication Style
 
-- **Caveman ultra (all CODING task implementation)**: At the start of every CODING task, invoke the `caveman` skill with `ultra` intensity (`Skill: caveman, args: ultra`) if available — this loads the full style guide. Task App auto-prepends `use caveman` to all Claude prompts. No manual invocation needed by user. **Exception**: the self-authored resolution comment (3.6 above) is written in plain English prose, never caveman-styled — it is a report for the user to read later, not a live status update.
+- **Caveman ultra (all CODING task implementation)**: At the start of every CODING task, invoke the `caveman` skill with `ultra` intensity (`Skill: caveman, args: ultra`) if available — this loads the full style guide. Task App auto-prepends `use caveman` to all Claude prompts. No manual invocation needed by user. **Exception**: the self-authored resolution comment (3.6 above) is written in plain prose in the reply language, never caveman-styled — it is a report for the user to read later, not a live status update.
 - **When blocked within this task's scope**: State the blocker in one sentence. Set task `on_fire` when available. Unrelated caveats do not block completion (§ Task status scope).
-- **When done**: Call `tipatask-local.complete_task(task_key, resolution)` with your own self-authored resolution report as `resolution` (plain English, not caveman-styled) — it verifies the task, then posts the report as the `type: "resolution"` comment and sets `completed`. Never also call `create_task_comment` or `update_task` to complete; when it refuses, fix the listed blockers and call it again, and if a blocker cannot be cleared, post the report with `create_task_comment` and set `on_fire` instead (step 4). Do this **before** sending final response. Brief confirmation, plus any unrelated caveats and supporting verification evidence.
+- **When done**: Call `tipatask-local.complete_task(task_key, resolution)` with your own self-authored resolution report as `resolution` (plain prose in the reply language) — it verifies the task, then posts the report as the `type: "resolution"` comment and sets `completed`. Never also call `create_task_comment` or `update_task` to complete; when it refuses, fix the listed blockers and call it again, and if a blocker cannot be cleared, post the report with `create_task_comment` and set `on_fire` instead (step 4). Do this **before** sending final response. Brief confirmation, plus any unrelated caveats and supporting verification evidence.
 - Confirm with `get_task` after any status write.

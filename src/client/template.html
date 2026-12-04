@@ -1188,6 +1188,9 @@ const _delegateRoots = new WeakSet();
 // "serve tasks from the cache", not "skip fetching tasks". See _loadAndRenderImpl()'s
 // New-section guard on refreshBoardSnapshotInBackground() for the other half of this fix.
 const BOARD_TASK_CACHE_TABS = new Set(['board', 'list', 'todo', 'backlog', 'objective', 'new_task']);
+// IPC creates can outlive a board snapshot, including a drill-down without a
+// cached backend children list. Overlay the returned row until replay retires it.
+const pendingManualCreates = new Map();
 const BOARD_TASK_CACHE_LIMIT = 24;
 // (C1259) Minimum age before a cache-hit render also fires a background refetch — see
 // refreshBoardSnapshotInBackground(). Without this, EVERY cache-hit render paid a second
@@ -1777,7 +1780,7 @@ function renderTaskLoadError(err) {
     return;
   }
   if (state.lastLoadedTaskCount > 0) {
-    showApiStatusBanner('disconnected', err.message || t('board.loadErrTitle'));
+    if (!state.pendingTaskIds.size) showApiStatusBanner('disconnected', err.message || t('board.loadErrTitle'));
     startOfflineRetry();
     // (C1387) app.innerHTML is untouched on this branch (cards + their rings survive), but the
     // caller's own updateClaudeButtons() call never runs since loadAndRender() returns before
@@ -1814,12 +1817,12 @@ function refreshBoardSnapshotInBackground(cacheKey, previousFingerprint, context
       if (cacheKey !== _boardTaskFilterHash()) return;
       if (nextFingerprint !== previousFingerprint) {
         await loadAndRender({ forceFresh: true, cacheKey, snapshot });
-      } else if (document.getElementById('api-status-banner')) {
+      } else if (!state.pendingTaskIds.size && document.getElementById('api-status-banner')) {
         showApiStatusBanner('connected');
       }
     } catch (err) {
       if (cacheKey === _boardTaskFilterHash() && state.lastLoadedTaskCount > 0) {
-        showApiStatusBanner('disconnected', err.message || t('board.loadErrTitle'));
+        if (!state.pendingTaskIds.size) showApiStatusBanner('disconnected', err.message || t('board.loadErrTitle'));
         startOfflineRetry();
       }
     } finally {
@@ -2574,6 +2577,9 @@ async function _loadAndRenderImpl(options = {}, renderGeneration = _loadAndRende
   if (!isCurrentLoadAndRender(renderGeneration)) {
     perfEnd(_larData, { source: _larDataSource, stale: true });
     return;
+  }
+  for (const { task, parentKey, project } of pendingManualCreates.values()) {
+    if (project === cacheContext.project && parentKey === cacheContext.parentKey) utils.upsertTaskEntry(tasks, task);
   }
   tasks = reconcileBoardTaskStatuses(tasks, boardRenderState.statusesAtReadStart);
   perfEnd(_larData, { source: _larDataSource });
@@ -3599,8 +3605,10 @@ async function _loadAndRenderImpl(options = {}, renderGeneration = _loadAndRende
 
   const newTaskConfirmBtn = document.getElementById('new-task-confirm');
   if (newTaskConfirmBtn) {
+    newTaskConfirmBtn.disabled = !!state.manualTaskState?.saving;
     newTaskConfirmBtn.addEventListener('click', async () => {
-      if (!state.manualTaskState || !state.manualTaskState.previewTask) return;
+      const form = state.manualTaskState;
+      if (!form?.previewTask || form.saving) return;
       const card = app.querySelector('.preview-card[data-task-id]');
       if (card) {
         const titleEl = card.querySelector('.preview-title');
@@ -3608,14 +3616,8 @@ async function _loadAndRenderImpl(options = {}, renderGeneration = _loadAndRende
         if (titleEl) state.manualTaskState.previewTask.title = titleEl.innerText.trim();
         if (descEl) state.manualTaskState.previewTask.description = (descEl.dataset.raw || descEl.innerText).trim();
       }
-      // (TPT624) Save a copy: saveTaskChange() strips _stepPinned from change.task, and a
-      // failed save retried from this same Preview must stay pinned to the chosen sprint.
-      // (TPT632) The copy drops the Preview's id: it is a guess from this board's partial
-      // task list, and a key inside the project's namespace would be saved as-is —
-      // overwriting a task or reservation this list can't see, or reusing a deleted key.
-      // saveTaskChange() gives the task a synthetic new-<ts>-<seq> id instead; the server
-      // drops every task_key on create anyway (api-backend.js _rawCreateTask(), TPT9004
-      // single-allocator rule), so the API allocates the real key atomically.
+      // Keep the Preview's sprint choice available for retry and leave its
+      // display-only key out of the create. The API allocates the persisted key.
       const { _sprintMove, id: _previewKeyGuess, ...previewTask } = state.manualTaskState.previewTask;
       const missing = piTaskPickError(previewTask, t);
       if (missing) { showToast(missing, 'error'); return; }
@@ -3638,30 +3640,48 @@ async function _loadAndRenderImpl(options = {}, renderGeneration = _loadAndRende
       // global, not scoped to this tab (C1245/B2).
       change._statusEdited = true;
       change._manual = true;
-      // (TPT623) The save registers tags the project doesn't have yet (the server writes each
-      // a description with the default LLM) — say so while that runs, it takes seconds.
-      const newTagCount = (await unregisteredProjectTags(change.task.tags || [])).length;
       const confirmLabel = newTaskConfirmBtn.textContent;
-      if (newTagCount > 0) {
-        newTaskConfirmBtn.disabled = true;
-        newTaskConfirmBtn.textContent = tc('common.registeringTags', newTagCount);
-      }
+      form.saving = true;
+      newTaskConfirmBtn.disabled = true;
       try {
-        await saveTaskChange(change);
-        if (newTagCount > 0) invalidateProjectTags();
+        // The registry lookup here only controls the progress label. The write
+        // and its replay do their own tag validation and registration.
+        void unregisteredProjectTags(change.task.tags || []).then(tags => {
+          if (form.saving && tags.length > 0) newTaskConfirmBtn.textContent = tc('common.registeringTags', tags.length);
+        }).catch(() => {});
+        const saved = await saveTaskChange(change);
+        // The invoke result and the queue pushes can arrive in either order.
+        // Keep the optimistic row unless its replay already retired that ID.
+        const queued = saved?._pendingSync === true && !form.retiredTemporaryIds?.has(saved.id);
+        if (queued) {
+          state.pendingTaskIds.add(saved.id);
+          pendingManualCreates.set(saved.id, {
+            task: { ...saved, parentDbId: _parentTaskKey ? state.subtaskParentTask?.dbId ?? null : null },
+            parentKey: _parentTaskKey,
+            project: window.electronAPI.getProjectPath(),
+          });
+        }
+        if (change.task.tags?.length && !queued) invalidateProjectTags();
         clearDraft(DRAFT_KEY_TASK);
         sessionStorage.removeItem(ACTIVE_NEW_TAB_KEY);
-        const priority = change.task.priority;
+        const priority = saved?.priority ?? change.task.priority;
         state.collapsedTiers.delete(priority);
         state.expandedTiers.add(priority);
         state.manualTaskState = null;
-        state.activeTab = 'board';
-        invalidateBoardTaskCache();
-        await loadAndRender({ scrollToTop: true, forceFresh: true });
+        state.activeTab = queued && getSprintsEnabled() && priority === 0 ? 'backlog' : 'board';
+        if (!queued) invalidateBoardTaskCache();
+        await loadAndRender({ scrollToTop: true, forceFresh: !queued });
       } catch (err) {
         showToast(t('modal.errSave', { msg: err.message }), 'error');
-        newTaskConfirmBtn.disabled = false;
-        newTaskConfirmBtn.textContent = confirmLabel;
+      } finally {
+        form.saving = false;
+        if (state.manualTaskState === form) {
+          const button = document.getElementById('new-task-confirm');
+          if (button) {
+            button.disabled = false;
+            button.textContent = confirmLabel;
+          }
+        }
       }
     });
   }
@@ -3669,6 +3689,7 @@ async function _loadAndRenderImpl(options = {}, renderGeneration = _loadAndRende
   const newTaskBackBtn = document.getElementById('new-task-back');
   if (newTaskBackBtn) {
     newTaskBackBtn.addEventListener('click', () => {
+      if (state.manualTaskState?.saving) return;
       if (state.manualTaskState) {
         state.manualTaskState.phase = 'form';
       }
@@ -4204,7 +4225,7 @@ async function _loadAndRenderImpl(options = {}, renderGeneration = _loadAndRende
 
   // Board loaded successfully — dismiss any offline/reconnecting banner + stop Electron retry loop
   // (TPT9389) Unless this Create render went on from the cached snapshot after its read failed.
-  if (!loadFailed) {
+  if (!loadFailed && !state.pendingTaskIds.size) {
     if (document.getElementById('api-status-banner')) showApiStatusBanner('connected');
     stopOfflineRetry();
   }
@@ -4506,14 +4527,22 @@ document.addEventListener('keydown', (e) => {
 function onMutationsDropped(entries) {
   const list = Array.isArray(entries) ? entries.filter(Boolean) : [];
   if (list.length === 0) return;
-  window.TipTask.apiConnection.handleMutationsDropped(list);
+  window.TipTask.apiConnection.handleMutationsDropped(list.map(entry => entry.sprintConflict
+    ? { ...entry, message: chatTaskPreview.manualSprintConflictText(entry.sprintConflict) }
+    : entry));
+  let removedCreate = false;
   for (const entry of list) {
     if (!entry.taskId) continue;
+    if (entry.op === 'create') {
+      applyTaskDeletedEvent(entry.taskId);
+      removedCreate = true;
+      continue;
+    }
     state.pendingTaskIds.delete(entry.taskId);
     const card = app.querySelector(`.card[data-id="${entry.taskId}"]`);
     if (card) card.classList.remove('pending-sync');
   }
-  if (state.activeTab === 'board' || state.activeTab === 'list' || state.activeTab === 'todo' || state.activeTab === 'backlog') {
+  if (!removedCreate && isTasksSectionTab()) {
     loadAndRender({ forceFresh: true });
   }
 }
@@ -4535,6 +4564,10 @@ function applyApiStatusFrame(msg, { banner = true } = {}) {
 // Idempotent: a card already gone is a no-op.
 function applyTaskDeletedEvent(id) {
   if (!id) return;
+  pendingManualCreates.delete(id);
+  if (String(id).startsWith('tmp-') && state.manualTaskState?.saving) {
+    (state.manualTaskState.retiredTemporaryIds ??= new Set()).add(id);
+  }
   if (!isDropInProgress()) invalidateLoadAndRender();
   staleBoardTaskCache();
   for (const entry of _boardTaskCache.values()) {
@@ -5118,7 +5151,10 @@ if (window.electronAPI) {
   }
   if (_ipcOn?.taskCreated) {
     // A replayed offline create: a fresh render swaps the tmp-id card for the real one.
-    _ipcOn.taskCreated(() => handleObjectiveTaskStateEvent({ type: 'tasks-updated' }));
+    _ipcOn.taskCreated((p) => {
+      if (p?.task?.tags?.length) invalidateProjectTags();
+      handleObjectiveTaskStateEvent({ type: 'tasks-updated' });
+    });
   }
   if (window.electronAPI.api?.connection?.onChanged) {
     window.electronAPI.api.connection.onChanged(async ({ state }) => {

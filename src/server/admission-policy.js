@@ -75,7 +75,7 @@ function resolveAdmissionPolicy({ env = process.env, directory, hardware, read =
     ? Math.max(out.unknownMiB, CODEX_UNKNOWN_DEFAULT_MIB) : out.unknownMiB;
   out.swapReopenMiB = Math.min(out.swapReopenMiB, out.swapCloseMiB);
   out.fingerprint = JSON.stringify({ ...Object.fromEntries(Object.keys(FIELDS).map(key => [key, out[key]])),
-    codexUnknownMiB: out.codexUnknownMiB, rampBudgetVersion: out.mode === 'ramp' ? 2 : undefined });
+    codexUnknownMiB: out.codexUnknownMiB, firstSlotVersion: 1, rampBudgetVersion: out.mode === 'ramp' ? 2 : undefined });
   return out;
 }
 
@@ -104,7 +104,9 @@ function resolveWorkload(config, env = process.env) {
 
 // rampCap null means "at the static cap"; it is shared state, so a reset never
 // stores an instance-local clamped number that another owner could inherit.
-function initialPressureState() { return { alarm: null, normalSince: null, samples: [], lastStartAt: null, rampCap: null }; }
+function initialPressureState() {
+  return { alarm: null, normalSince: null, pressureNormalSince: null, samples: [], lastStartAt: null, rampCap: null };
+}
 
 // (TPT9190) An explicit project session cap (AGENT_LIMITS_MAX_CONCURRENT_SESSIONS) stands in
 // for the hardware static cap on that project's own requests in static and ramp mode, up to
@@ -118,14 +120,32 @@ function freshHostSample(host, policy, now) {
   return host?.fresh && host.status === 'ok' && now >= host.sampledAt && now - host.sampledAt <= policy.staleMs;
 }
 
-function observePressure(state, telemetry, policy, now) {
+function observePressure(state, telemetry, policy, now, verifiedProcesses) {
   const host = telemetry?.host;
-  if (!freshHostSample(host, policy, now)) { state.normalSince = null; return { fresh: false, swapBytes: null }; }
-  const last = state.samples.at(-1);
-  if (last && (host.sampledAt < last.at || (host.sampledAt === last.at && last.pressure !== 'normal' && host.pressure === 'normal'))) {
+  // Older owners could overwrite pressure with swap or headroom in the same sample.
+  if (state.pressureNormalSince === undefined) {
+    if (state.alarm && state.samples.some(sample => sample.pressure !== 'normal')) state.alarm = 'pressure';
+    state.pressureNormalSince = null;
+  }
+  if (!verifiedProcesses) state.pressureNormalSince = null;
+  if (!freshHostSample(host, policy, now)) {
+    state.normalSince = null;
+    state.pressureNormalSince = null;
     return { fresh: false, swapBytes: null };
   }
+  const last = state.samples.at(-1);
+  if (last && (host.sampledAt < last.at || (host.sampledAt === last.at && last.pressure !== 'normal' && host.pressure === 'normal'))) {
+    // A peer's older normal reading cannot establish recovery. A still-fresh
+    // warning interrupts any normal interval that includes its timestamp.
+    if (host.pressure !== 'normal') {
+      state.alarm = 'pressure';
+      if (state.normalSince <= host.sampledAt) state.normalSince = null;
+      if (state.pressureNormalSince <= host.sampledAt) state.pressureNormalSince = null;
+    }
+    return { fresh: false, swapBytes: null, pressure: host.pressure === 'normal' ? last.pressure : host.pressure };
+  }
   if (!last || host.sampledAt > last.at) {
+    if (last && host.sampledAt - last.at > policy.staleMs) state.pressureNormalSince = null;
     if (last && (host.sampledAt - last.at > policy.staleMs || host.swapOutBytes < last.swap || host.pageSizeBytes !== last.page)) {
       state.samples = []; state.normalSince = null;
     }
@@ -134,14 +154,26 @@ function observePressure(state, telemetry, policy, now) {
     // never interpolate away a burst at either edge of the rolling minute.
     while (state.samples.length > 2 && state.samples[1].at <= host.sampledAt - 60000) state.samples.shift();
     state.samples = state.samples.slice(-128);
+  } else if (host.pressure !== 'normal') {
+    // Two owners can sample in the same millisecond. A normal peer reading at
+    // this timestamp must never cancel the warning the other owner observed.
+    last.pressure = host.pressure;
   }
   const first = state.samples[0];
   const growth = host.swapOutBytes - first.swap;
   const covered = host.sampledAt - first.at >= 60000;
   if (host.pressure !== 'normal') { state.alarm = 'pressure'; state.normalSince = null; }
   else if (state.normalSince === null) state.normalSince = host.sampledAt;
-  if (growth >= policy.swapCloseMiB * MiB) { state.alarm = 'swap'; state.normalSince = null; }
-  return { fresh: true, swapBytes: covered ? growth : null };
+  if (growth >= policy.swapCloseMiB * MiB) {
+    if (state.alarm !== 'pressure') state.alarm = 'swap';
+    state.normalSince = null;
+  }
+  // Swap resets the shared quiet window. Track continuous normal pressure
+  // independently so the first slot can recover while swap is still active.
+  if (state.alarm === 'pressure' && host.pressure === 'normal' && verifiedProcesses) {
+    state.pressureNormalSince ??= host.sampledAt;
+  } else state.pressureNormalSince = null;
+  return { fresh: true, swapBytes: covered ? growth : null, pressure: host.pressure };
 }
 
 function freshProcessSample(processes, policy, now) {
@@ -152,9 +184,9 @@ function freshProcessSample(processes, policy, now) {
 function decideAdmission({ policy, state, telemetry, now, running, reservedBytes = 0, peakGapBytes = 0,
   rampBudget = null, estimateBytes, coordinated = true, projectBlocked = false, projectCap = null }) {
   const ramp = policy.mode === 'ramp';
-  const observation = policy.mode !== 'static' || state.alarm
-    ? observePressure(state, telemetry, policy, now) : { fresh: false, swapBytes: null };
   const processFresh = freshProcessSample(telemetry?.processes, policy, now);
+  const observation = policy.mode !== 'static' || state.alarm
+    ? observePressure(state, telemetry, policy, now, processFresh && coordinated) : { fresh: false, swapBytes: null };
   // The shared quiet window (ramp's step window, every mode's alarm recovery window) must
   // be coordinated with fresh process telemetry for its whole length, not just at the
   // moment it is checked: either one in doubt restarts it, as observePressure() already
@@ -163,6 +195,8 @@ function decideAdmission({ policy, state, telemetry, now, running, reservedBytes
   if (!processFresh || !coordinated) state.normalSince = null;
   const dynamic = policy.mode === 'pressure' && observation.fresh && processFresh && coordinated;
   const host = telemetry?.host;
+  const firstSlot = policy.mode !== 'static' && running === 0 && coordinated && processFresh
+    && observation.fresh && host.pressure === 'normal';
   // Whole bytes, rounded up: a RAM fraction such as 8% of a power-of-two size is fractional.
   const reserve = Math.max(policy.reserveMiB * MiB, Math.ceil((host?.physicalBytes || 0) * policy.reserveFraction));
   const launch = reserve + policy.burstMiB * MiB + estimateBytes;
@@ -189,8 +223,8 @@ function decideAdmission({ policy, state, telemetry, now, running, reservedBytes
     && host.reclaimableEstimateBytes >= requiredHeadroom;
   const latchHeadroom = () => {
     if (observation.fresh && host.reclaimableEstimateBytes < headroomRequired) {
-      // Ramp must retain a real alarm if the count later drops below the base cap.
-      if (!ramp || !state.alarm) state.alarm = 'headroom';
+      // A budget dip restarts shared recovery without hiding an existing pressure or swap alarm.
+      if (!state.alarm) state.alarm = 'headroom';
       state.normalSince = null;
     }
   };
@@ -229,6 +263,7 @@ function decideAdmission({ policy, state, telemetry, now, running, reservedBytes
   const cap = Math.max(deviceCap, floor);
   const result = { allowed: false, reason: null, cap, deviceCap, mode: dynamic ? 'pressure' : ramp ? 'ramp' : 'static',
     fallback: policy.mode === 'pressure' && !dynamic, swapBytes: observation.swapBytes,
+    hostPressure: observation.pressure ?? 'unknown',
     rampCap: ramp ? cap : null, rampCeiling: ramp ? Math.max(policy.rampCeiling, cap) : null,
     rampNextStepAt: cap > deviceCap ? null : rampNextStepAt,
     requiredBytes: headroomRequired, headroomBytes: host?.reclaimableEstimateBytes ?? null };
@@ -236,11 +271,14 @@ function decideAdmission({ policy, state, telemetry, now, running, reservedBytes
   if (projectBlocked) return reject('project-cap');
   if (running >= cap) return reject('device-cap');
   if (policy.mode === 'static' && !state.alarm) return { ...result, allowed: true };
-  if (state.alarm) return reject(state.alarm);
+  if (firstSlot && host.reclaimableEstimateBytes < headroomRequired) return reject('headroom');
+  const firstSlotRecovered = firstSlot && (state.alarm === 'swap' || (state.alarm === 'pressure'
+    && state.pressureNormalSince !== null && host.sampledAt - state.pressureNormalSince >= policy.recoveryMs));
+  if (state.alarm && !firstSlotRecovered) return reject(state.alarm);
   if (baseShortfall) return reject('headroom');
   // Base ramp slots skip spacing and can use the static count when host telemetry is unavailable.
   if (insideRampBase) return { ...result, allowed: true };
-  if (dynamic && observation.swapBytes === null) return reject('swap-history');
+  if (dynamic && !firstSlot && observation.swapBytes === null) return reject('swap-history');
   if ((policy.mode === 'pressure' || ramp) && state.lastStartAt !== null && now - state.lastStartAt < policy.startIntervalMs) {
     result.retryAfterMs = policy.startIntervalMs - (now - state.lastStartAt); return reject('spacing');
   }

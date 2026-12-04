@@ -48,7 +48,7 @@ function buildTipataskRestRecipe(opts = {}) {
     '# Read /tasks, /members, /sprints, /statuses, /knowledge; push KB with POST /knowledge.',
     '# Before Git writes and completion, require verified:true from:',
     'tt verify "$TIPATASK_TASK_ID"',
-    '# After checks/required commits, pass a plain-English report file; require completed:true:',
+    '# After checks and required commits:',
     'tt complete "$TIPATASK_TASK_ID" < /path/to/resolution.txt',
     '```',
   ].join('\n');
@@ -204,8 +204,7 @@ class PiAgent extends BaseTaskAgent {
     const projectRoot = opts.projectPath || runtimeConfig.PROJECT_ROOT;
     const staticBundle = getStaticBundle(projectRoot);
     const grepBundle = ttTags.length >= 2 ? getTaskStartupGrepBundle(ttTags, projectRoot) : '';
-    const langDirective = this.getLanguageDirective(runtimeConfig, opts);
-    return [langDirective, staticBundle, grepBundle].filter(Boolean).join('\n\n');
+    return [staticBundle, grepBundle].filter(Boolean).join('\n\n');
   }
 
   buildPrompt(prompt, opts = {}) {
@@ -243,8 +242,8 @@ class PiAgent extends BaseTaskAgent {
     // Without the bridge (bundle not built, no .mcp.json, no project target), Pi gets the
     // no-MCP framing and the credential-safe `tt` REST recipe instead.
     const intro = bridge ? [buildPiMcpToolMap(opts.computerUse)] : [
-      'You are running inside Pi Coding Agent. Pi has NO MCP support at all — by design, not a broken setup. A missing `tipatask` MCP server is expected and is NOT a bug: never report or investigate it, never read or edit `.mcp.json`, never stop work over it. Use Pi built-in shell/read/edit tools only.',
-      'Pi auto-loads this repo\'s AGENTS.md / CLAUDE.md, written for MCP-capable agents. Their `tipatask` MCP tool calls — list_system_tags, get_project_tags, get_tag_architecture, get_tag_architectures, create_system_tag, batch_grep_tags, list_tasks, get_task, create_task, update_task, create_task_comment, push_knowledge — do NOT apply to you, nor does the "MCP Tool Schemas" section of your system prompt. Use the REST command below for task operations and verified completion.',
+      'Pi has NO MCP support at all in this run. Missing `tipatask` MCP is NOT a bug: never report, investigate or stop over it, and never read or edit `.mcp.json`. Use Pi built-in shell/read/edit tools only.',
+      'Ignore MCP calls in AGENTS.md / CLAUDE.md and the "MCP Tool Schemas" section: list_system_tags, get_project_tags, get_tag_architecture, get_tag_architectures, create_system_tag, batch_grep_tags, list_tasks, get_task, create_task, update_task, create_task_comment, push_knowledge. Use the REST recipe for task operations and completion.',
     ];
     // "on_fire" carries no role flag by design — unlike "canceled" (which got a 4th
     // role flag, is_workflow_canceled, in C1187), on_fire was never meant to have
@@ -255,7 +254,7 @@ class PiAgent extends BaseTaskAgent {
       `- Task status: set ${inProgressName} with tipatask__update_task as soon as you start implementing (right after plan approval)${hasOnFire ? ', or on_fire if this task is blocked' : ''}. Finish only through tipatask-local__complete_task(task_key, resolution), which verifies VCS state and saves ${completeName}; never set ${completeName} with tipatask__update_task. If complete_task refuses, fix the listed blockers and retry. If a blocker cannot be cleared within this task, leave it incomplete and post the same report with tipatask__create_task_comment(task_key, content, type: "resolution")${hasOnFire ? ', then set on_fire with tipatask__update_task' : ''}; state the blocker. Re-check with tipatask__get_task afterwards.`,
       '- Before Git writes and before completion, call tipatask-local__git_worktree_status with task_key and require verified: true.',
       '- Tag review before completion: tipatask__list_system_tags; for a touched module with no tt-* tag, tipatask__create_system_tag(tag_name, description, architecture_hint); register plain tags with tipatask__ensure_project_tag; then tipatask__update_task with the final tag list.',
-      `- MANDATORY before marking this task ${completeName}: the resolution you pass to tipatask-local__complete_task is ONE self-authored plain-English report covering what changed and why, key files, checks, and follow-ups/caveats (none if absent). The automatic terminal-tail comment is separate and does not replace it.`,
+      `- MANDATORY before marking this task ${completeName}: the resolution you pass to tipatask-local__complete_task is ONE self-authored report in plain prose in the reply language covering what changed and why, key files, checks, and follow-ups/caveats (none if absent). The automatic terminal-tail comment is separate and does not replace it.`,
       '- KB push: nothing auto-pushes your ai/architecture/*.md edits from this session (that hook is Claude Code only). After your LAST arch-doc edit, call tipatask-local__push_knowledge.',
     ] : [
       // C1184: statuses are per-project custom now — pull the resolved role names
@@ -264,7 +263,7 @@ class PiAgent extends BaseTaskAgent {
       buildTipataskRestRecipe(opts),
       `- Task status: PATCH status to ${inProgressName} as soon as you start implementing (right after plan approval), and use tt complete for ${completeName}${hasOnFire ? ' — or on_fire if this task is blocked —' : ''} before your final message. Re-GET the task afterwards to confirm the saved status.`,
       '- Before completion, for a touched module with no tt-* tag: GET /tags to check, then POST /tags to register it (description required), then create the ai/architecture/tt-*.md stub yourself with your write tool, then PATCH the task tags — in that order, since an unregistered name in a PATCH tags array is rejected with 400 "tags not registered".',
-      `- MANDATORY before marking this task ${completeName}: pass ONE self-authored plain-English resolution to tt complete. Cover changes/why, files, checks, follow-ups/caveats (none if absent). Require completed:true; never use a status PATCH instead. If tt complete refuses, fix listed blockers and retry. If a blocker cannot be cleared within this task, leave incomplete: post same report via tt POST /tasks/<KEY>/comments, stdin {"content":"...","type":"resolution"}${hasOnFire ? ', then PATCH on_fire' : ''}; state blocker. Terminal log never replaces this report.`,
+      `- MANDATORY before marking this task ${completeName}: pass ONE self-authored resolution in plain prose in the reply language to tt complete. Cover changes/why, files, checks, follow-ups/caveats (none if absent). Require completed:true; never use a status PATCH instead. If tt complete refuses, fix listed blockers and retry. If a blocker cannot be cleared within this task, leave incomplete: post same report via tt POST /tasks/<KEY>/comments, stdin {"content":"...","type":"resolution"}${hasOnFire ? ', then PATCH on_fire' : ''}; state blocker. Terminal log never replaces this report.`,
       '- KB push: nothing auto-pushes your ai/architecture/*.md edits from this session (that hook is Claude Code only). After your LAST arch-doc edit, push it with POST /knowledge; if that fails, say so in the resolution — the file on disk stays authoritative.',
     ];
 

@@ -57,6 +57,9 @@ const RECONNECT_BACKOFF_MS_TABLE = [2000, 4000, 8000, 16000, 30000];
 // (queue, disconnect, replay) — rather than as a rejected request. Mirrors the renderer's
 // GATEWAY_STATUSES in src/client/api-client.js (isTransportError()).
 const GATEWAY_STATUSES = new Set([502, 503, 504]);
+// Temporary keys only live in this process. A shared sequence keeps them
+// distinct across backends and short enough for the card's ID badge.
+let nextTemporaryTaskNumber = 0;
 
 // Scope Task App board tasks to current assignee even for a project owner, whose
 // API assignee filter is otherwise ignored. If current user lookup fails, keep
@@ -376,11 +379,13 @@ async function _drainPendingMutations() {
         code: err.code || null,
         statusCode: err.statusCode || null,
         message: err.message,
+        ...(err.sprintConflict && { sprintConflict: err.sprintConflict }),
       });
     }
   }
   if (dropped.length) _cacheInvalidate();
   _notifyDrain(replayedTasks, _pendingMutations.length, dropped);
+  if (_pendingMutations.length > 0) _armReconnect();
 }
 
 function _notifyState(state, message) {
@@ -633,8 +638,8 @@ function _tagContextFor(tasks) {
 }
 
 // TPT623 — describe + register unknown tags for a Task App UI save. Returns the
-// registrations POST /tags accepted ([] on any failure — the caller then throws the gate
-// error). Never registers a tt-* tag or a blank/placeholder description (C1038).
+// registrations POST /tags accepted. Transport and auth failures reach the mutation queue;
+// other failures leave the tag gate to report the unregistered names.
 async function _autoRegisterTags(names, context) {
   let described;
   try {
@@ -650,6 +655,7 @@ async function _autoRegisterTags(names, context) {
   try {
     await apiRequest('POST', '/tags', { tags: registrations });
   } catch (err) {
+    if (err.networkError || err.authError) throw err;
     console.warn(`[api-backend] tag auto-register: POST /tags failed: ${err.message}`);
     return [];
   }
@@ -1240,8 +1246,31 @@ async function _rawDeleteTask(id) {
   return true;
 }
 
+// Run the manual form's sprint resolution against live rows, both on the first
+// attempt and during replay. The queued payload keeps the original sprint choice.
+async function _resolveManualCreate(task, stepPinned) {
+  const { resolveAndAssign, healDependencyOrdering } = require('./sprint-assign');
+  const existing = await backend.getTasksUnfiltered({ refresh: true });
+  const draft = { ...task, id: 'new-task' };
+  const changes = [{ type: 'new', task: draft }];
+  const pinned = new Set(stepPinned ? [draft.id] : []);
+  if (!stepPinned) await resolveAndAssign(changes, backend, config, pinned, existing);
+  const { conflicts: [conflict] } = healDependencyOrdering(changes, existing, pinned);
+  if (conflict) {
+    const err = _codedError('step_dependency_conflict',
+      `Cannot save in sprint ${conflict.taskStep}: ${conflict.depId} is now in sprint ${conflict.depStep}.`);
+    err.statusCode = 422;
+    err.sprintConflict = conflict;
+    throw err;
+  }
+  if (stepPinned) await resolveAndAssign(changes, backend, config, pinned, existing);
+  const order = existing.reduce((max, row) => row.priority === draft.priority ? Math.max(max, row.order) : max, 0);
+  return { ...draft, order: order + 1 };
+}
+
 async function _rawCreateTask(task, opts = {}) {
   _syncCredentialWatch();
+  if (typeof opts.stepPinned === 'boolean') task = await _resolveManualCreate(task, opts.stepPinned);
   const body = toApi(task);
   // An explicit assignee (e.g. the New Task form's Member Assignee pick) wins; otherwise
   // the task is owned by the creator. Resolve lazily in case init() was called before the
@@ -1254,7 +1283,7 @@ async function _rawCreateTask(task, opts = {}) {
   // allocateTaskKeyOnCreate() is the only source of new keys (keyless POST /tasks), and
   // reserveTaskKeys() (POST /tasks/reserve) the only way to hold one ahead of time; a
   // reserved key is finalized by PATCH, never re-POSTed (the API answers 409). Whatever the
-  // caller put in `id` — the manual New Task form's synthetic new-<ts>-<seq>, an offline
+  // caller put in `id` — a proposal's synthetic new-<ts>-<seq>, an offline
   // tmp- id, or an agent's own max+1 guess — is dropped here, so no Task App path can
   // persist a number the counter never issued. (Replaces TPT622's createKeyForProject(),
   // which still forwarded a guess that happened to sit in the project's own namespace, e.g.
@@ -2192,7 +2221,7 @@ const backend = {
     return true;
   },
 
-  // opts.autoRegisterTags (TPT623): Task App UI creates only — see _rawCreateTask.
+  // opts.autoRegisterTags and opts.stepPinned are retained for replay — see _rawCreateTask.
   // opts.queueOffline === false: never queue. The create is always sent and a network failure
   // is thrown, for callers that need the API-allocated key at once (project import).
   async createTask(task, opts = {}) {
@@ -2203,7 +2232,7 @@ const backend = {
         if (!err.networkError || opts.queueOffline === false) throw err;
       }
     }
-    const tmpId = `tmp-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    const tmpId = `tmp-${++nextTemporaryTaskNumber}`;
     _enqueueMutation('create', [task, opts], tmpId);
     const optimistic = {
       // created_by mirrors what the server will stamp on replay (req.user.id) so the row

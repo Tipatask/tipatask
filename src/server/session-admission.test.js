@@ -162,6 +162,67 @@ test('independent registries share launch spacing, reservations and FIFO tickets
   assert.equal(b.queue.snapshot('/a').running, 3);
 });
 
+for (const mode of ['ramp', 'pressure']) {
+  test(`${mode}: queued first ticket recovers once; the other instance waits for its pre-PID reservation to release`, async t => {
+    const h = harness(t, { mode });
+    const a = h.instance(1000), b = h.instance(2000);
+    await h.advance(0);
+    h.host.pressure = 'critical';
+    h.host.swapOutBytes = GiB;
+    h.host.reclaimableEstimateBytes = 11 * GiB; // exact launch budget, below shared recovery margin
+    await h.advance(5000);
+    let starts = 0;
+    const first = a.request('first', '/a', () => { starts++; }); // still preparing, without a PID
+    b.request('second', '/b');
+    const row = i => i.queue.snapshot().queued[0];
+    assert.deepEqual([row(a).position, row(a).reason, row(a).hostPressure], [1, 'pressure', 'critical']);
+    h.host.pressure = 'normal';
+    for (let at = 10000; at < 40000; at += 5000) {
+      await h.advance(at);
+      assert.deepEqual([row(a).reason, row(a).hostPressure, starts], ['pressure', 'normal', 0]);
+    }
+    h.clock.at = 40000;
+    await b.admission.poll(); // B sees recovery first; A owns the earlier eligible ticket.
+    assert.equal(row(b).reason, 'fifo');
+    await a.admission.poll();
+    await tick();
+    assert.equal(starts, 1);
+    assert.equal(a.queue.size(), 0);
+    assert.equal(first.session.ptyPid, undefined);
+    await b.admission.poll();
+    assert.deepEqual([b.queue.countRunning(), row(b).running, row(b).reason], [0, 1, 'pressure']);
+    await h.advance(45000);
+    first.session._launching = false; // release before a PID is assigned
+    await h.advance(50000);
+    await h.advance(55000);
+    assert.equal(starts, 1);
+    assert.deepEqual(b.started, ['second']);
+    assert.equal(b.queue.size(), 0);
+    assert.equal(b.admission.snapshot().alarm, 'pressure');
+  });
+}
+
+test('a queued swap notice clears on release; an earlier oversized ticket reports headroom and lets a fitting first launch through', async t => {
+  const h = harness(t, { mode: 'ramp', projectConfigs: { '/b': { AGENT_ADMISSION_WORKLOAD_CLASS: 'ordinary' } } });
+  const a = h.instance(1000), b = h.instance(2000);
+  await h.advance(0);
+  const holder = a.request('holder');
+  await holder.result.done;
+  h.host.swapOutBytes = GiB;
+  await h.advance(5000);
+  a.request('large');
+  b.request('small', '/b');
+  assert.equal(a.queue.snapshot().queued[0].reason, 'swap');
+  assert.equal(b.queue.snapshot().queued[0].reason, 'swap');
+  holder.session._completionEmitted = true;
+  h.host.reclaimableEstimateBytes = 9 * GiB;
+  await h.advance(10000);
+  assert.equal(a.queue.snapshot().queued[0].reason, 'headroom');
+  assert.deepEqual(b.started, ['small']);
+  assert.equal(b.queue.size(), 0);
+  assert.equal(b.admission.snapshot().alarm, 'swap');
+});
+
 test('completed memory holders keep gaps, paused holders keep slots, observed memory retires reservation without double counting', async t => {
   const h = harness(t); const a = h.instance(1000); await h.warm();
   const { session } = a.request('A'); await tick(); session._memoryRunId = 'run-a';
@@ -784,25 +845,26 @@ test('retained tree peak and stale process estimates cannot block a healthy base
 });
 
 for (const alarm of ['pressure', 'swap']) {
-  test(`default ramp holds base slots during ${alarm} and resumes after recovery`, async t => {
+  test(`default ramp holds additional base slots during ${alarm} and resumes after recovery`, async t => {
     const h = harness(t, { mode: 'ramp', pinned: false });
     const a = h.instance(1000); await h.warm();
+    await a.request('running').result.done;
     for (let at = 65000; at <= 85000; at += 5000) {
       if (alarm === 'swap') h.host.swapOutBytes = ((at - 60000) / 5000) * 128 * MiB;
       else h.host.pressure = 'warning';
       await h.advance(at);
     }
     a.request('held'); await tick();
-    assert.deepEqual(a.started, []);
+    assert.deepEqual(a.started, ['running']);
     assert.equal(a.queue.snapshot('/a').queued[0].reason, alarm);
     h.host.pressure = 'normal';
     const recovery = alarm === 'swap' ? 160000 : 120000;
     for (let at = 90000; at < recovery; at += 5000) {
       await h.advance(at);
-      assert.deepEqual(a.started, [], `started before recovery at ${at}`);
+      assert.deepEqual(a.started, ['running'], `started before recovery at ${at}`);
     }
     await h.advance(recovery);
-    assert.deepEqual(a.started, ['held']);
+    assert.deepEqual(a.started, ['running', 'held']);
     assert.equal(a.admission.snapshot().alarm, null);
   });
 }

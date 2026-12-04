@@ -176,6 +176,7 @@ try {
   let savedRows = [];
   let writes = 0;
   const errors = [];
+  const pendingManualCreates = new Map();
   const response = body => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
   globalThis.fetch = async (url, options = {}) => {
     if (String(url).startsWith('./TODO.md')) return new Response('```json\n' + JSON.stringify({ tasks: savedRows }) + '\n```');
@@ -200,7 +201,9 @@ try {
       currentActiveSprintPriority: () => 1, sprintRecordMax: () => 0, startName: () => 'pending',
       nextTaskKeyGuess: () => 'TST999', fetchNextTaskKey: async () => null,
       loadAndRender: renderManual, saveTaskChange, _currentUser: { id: 7 },
-      unregisteredProjectTags: async () => [], invalidateProjectTags() {},
+      pendingManualCreates,
+      unregisteredProjectTags: () => window.electronAPI?.api ? new Promise(() => {}) : Promise.resolve([]),
+      invalidateProjectTags() {},
       clearDraft() {}, DRAFT_KEY_TASK: DRAFT_KEY, ACTIVE_NEW_TAB_KEY: 'new-tab',
       invalidateBoardTaskCache() {}, showToast: message => errors.push(message),
       t: (key, params) => `${key} ${params?.msg || ''}`, tc: key => key,
@@ -259,6 +262,46 @@ try {
     assert.ok(document.querySelector('.card[data-id="TST1"]'), `${choice.name} saved card renders on board`);
   }
   assert.equal(writes, cases.length, 'one write per Confirm');
+
+  // The same Confirm handler uses IPC on desktop even when the snapshot routes fail.
+  // Keep the tag progress lookup pending to ensure it cannot block a queued result.
+  reset(7);
+  state.activeTab = 'new_task';
+  savedRows = [];
+  renderManual();
+  document.querySelector('#new-task-title').value = 'Queued desktop task';
+  document.querySelector('#new-task-preview').click();
+  await tick();
+  state.manualTaskState.previewTask.tags = ['quality'];
+  window.electronAPI = { api: {}, getProjectPath: () => '/scratch' };
+  globalThis.fetch = async (url) => {
+    assert.doesNotMatch(String(url), /TODO\.md|\/api\/(todo|resolve-sprints)/);
+    return response({});
+  };
+  const manualCalls = [];
+  api.tasks.create = async (task, opts) => {
+    manualCalls.push({ task, opts });
+    const row = { ...task, id: 'tmp-desktop', _pendingSync: true };
+    savedRows = [row];
+    return row;
+  };
+  const confirm = document.querySelector('#new-task-confirm');
+  confirm.click();
+  confirm.click();
+  for (let attempt = 0; state.activeTab !== 'board' && !errors.length && attempt < 50; attempt++) await tick();
+  assert.deepEqual(errors, []);
+  assert.equal(manualCalls.length, 1, 'repeat clicks cannot enqueue twice');
+  const [{ task, opts }] = manualCalls;
+  assert.equal(task.title, 'Queued desktop task');
+  assert.equal(task.assignee, 7);
+  assert.deepEqual(task.tags, ['quality']);
+  assert.equal(task.auto_register_tags, true);
+  assert.ok(!Object.hasOwn(task, 'id'));
+  assert.deepEqual(opts, { stepPinned: false });
+  assert.ok(state.pendingTaskIds.has('tmp-desktop'), 'an IPC response can precede its status push');
+  assert.equal(pendingManualCreates.get('tmp-desktop').task.title, task.title);
+  assert.ok(document.querySelector('.card.pending-sync[data-id="tmp-desktop"]'));
+  assert.equal(writes, cases.length, 'desktop Confirm makes no snapshot writes');
   await tick();
   assert.deepEqual(unhandled, []);
 

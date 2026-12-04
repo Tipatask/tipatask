@@ -3,6 +3,26 @@ import assert from 'node:assert/strict';
 import { LOCALES, setLocale, t } from './i18n.js';
 import { queueReasonText } from './queue-reason.js';
 
+for (const locale of ['en', 'uk', 'zh', 'es']) {
+  test(`${locale}: queued terminal notice follows swap, current pressure, recovery and immediate headroom`, () => {
+    setLocale(locale);
+    try {
+      for (const [reason, hostPressure, key] of [
+        ['swap', 'normal', 'swap'], ['pressure', 'warning', 'pressure'], ['pressure', 'critical', 'pressure'],
+        ['pressure', 'normal', 'pressure-recovery'], ['pressure', 'unknown', 'pressure-recovery'],
+        ['headroom', 'normal', 'headroom'],
+      ]) {
+        const notice = queueReasonText({ reason, hostPressure, alarm: 'pressure' });
+        assert.equal(notice, LOCALES[locale][`queue.reason.${key}`]);
+        assert.ok(notice && !notice.includes('queue.'));
+      }
+      assert.notEqual(t('queue.reason.pressure'), t('queue.reason.pressure-recovery'));
+      const cap = queueReasonText({ reason: 'device-cap', rampCap: 6, rampCeiling: 8, alarm: 'pressure', hostPressure: 'normal' });
+      assert.ok(cap.includes(LOCALES[locale]['queue.ramp.reason.pressure-recovery']));
+    } finally { setLocale('en'); }
+  });
+}
+
 for (const locale of ['en', 'uk']) {
   test(`${locale}: queue details translate all coordination causes without fallback`, () => {
     setLocale(locale);

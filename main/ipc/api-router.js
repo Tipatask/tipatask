@@ -53,6 +53,7 @@ function ipcErrorValue(err) {
     code: err && typeof err.code === 'string' ? err.code : null,
     statusCode: err && Number.isInteger(err.statusCode) ? err.statusCode : null,
     networkError: !!(err && err.networkError),
+    ...(err?.sprintConflict && { sprintConflict: err.sprintConflict }),
   };
 }
 
@@ -138,9 +139,11 @@ function registerApiHandlers() {
     }
   }));
 
-  ipcMain.handle('api:tasks.create', async (event, task) => {
+  ipcMain.handle('api:tasks.create', withErrorEnvelope(async (event, arg) => {
     const backend = b(event);
     if (!backend) throw new Error('No project loaded');
+    const opts = arg?.opts;
+    let task = opts ? arg.task : arg;
     // TPT623: client-only directive — register unknown tags with an LLM-written description.
     let autoRegisterTags = false;
     if (task && 'auto_register_tags' in task) {
@@ -148,8 +151,8 @@ function registerApiHandlers() {
       task = { ...task };
       delete task.auto_register_tags;
     }
-    return backend.createTask(task, { autoRegisterTags });
-  });
+    return backend.createTask(task, { autoRegisterTags, stepPinned: opts?.stepPinned });
+  }));
 
   async function handleTaskUpdate(event, { id, patch }) {
     const backend = b(event);

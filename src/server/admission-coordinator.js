@@ -18,7 +18,8 @@ function validState(state) {
   const p = state?.pressure;
   if (state?.version !== 1 || !state.instances || Array.isArray(state.instances)
     || Object.keys(state.instances).length > 128 || !p || !['pressure', 'swap', 'headroom', null].includes(p.alarm)
-    || !time(p.normalSince) || !time(p.lastStartAt) || !Array.isArray(p.samples) || p.samples.length > 128
+    || !time(p.normalSince) || (p.pressureNormalSince !== undefined && !time(p.pressureNormalSince))
+    || !time(p.lastStartAt) || !Array.isArray(p.samples) || p.samples.length > 128
     || !(p.rampCap === undefined || p.rampCap === null || (natural(p.rampCap) && p.rampCap > 0 && p.rampCap <= RAMP_CAP_MAX))
     || (state.nextTicket !== undefined && !natural(state.nextTicket))) return false;
   if (!p.samples.every(s => natural(s.at) && natural(s.swap) && natural(s.page) && s.page > 0

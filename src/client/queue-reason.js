@@ -1,11 +1,16 @@
 import { LOCALES, getLocale, t } from './i18n.js';
 
+function displayedReason(reason, hostPressure) {
+  return reason === 'pressure' && (hostPressure === 'normal' || hostPressure === 'unknown')
+    ? 'pressure-recovery' : reason;
+}
+
 // Ramp admission: the cap a device-cap wait is measured against and when the shared ramp
 // may raise it. Only well-formed integers render; anything else adds nothing.
-function rampText({ rampCap, rampCeiling, rampNextStepAt, alarm, coordinationReason, detail }, now, coordination) {
+function rampText({ rampCap, rampCeiling, rampNextStepAt, alarm, hostPressure, coordinationReason, detail }, now, coordination) {
   if (!Number.isSafeInteger(rampCap) || !Number.isSafeInteger(rampCeiling) || rampCap < 1 || rampCap > rampCeiling) return '';
   if (rampCap === rampCeiling) return '';
-  const alarmKey = `queue.ramp.reason.${alarm}`;
+  const alarmKey = `queue.ramp.reason.${displayedReason(alarm, hostPressure)}`;
   const reason = Object.hasOwn(LOCALES.en, alarmKey) ? t(alarmKey)
     : coordination || (alarm === 'coordination' || coordinationReason || detail ? t('queue.ramp.reason.coordination') : '');
   if (reason) return t('queue.ramp.held', { cap: rampCap, reason });
@@ -32,7 +37,7 @@ function coordinationText(diagnostic) {
 
 export function queueReasonText(diagnostic = {}, now = Date.now()) {
   const reason = diagnostic.reason || 'device-cap';
-  const reasonKey = `queue.reason.${reason}`;
+  const reasonKey = `queue.reason.${displayedReason(reason, diagnostic.hostPressure)}`;
   let base = t(Object.hasOwn(LOCALES.en, reasonKey) ? reasonKey : 'queue.reason.coordination');
   const coordination = coordinationText(diagnostic);
   if (reason === 'device-cap') {
@@ -44,5 +49,6 @@ export function queueReasonText(diagnostic = {}, now = Date.now()) {
     if (ramp) return `${base} ${ramp}`;
     if (Number.isSafeInteger(diagnostic.rampCap) && diagnostic.rampCap > 0 && diagnostic.rampCap === diagnostic.rampCeiling) return base;
   }
-  return coordination ? (reason === 'coordination' ? coordination : `${base} ${coordination}`) : base;
+  if (reason === 'coordination') return coordination || base;
+  return reason === 'device-cap' && coordination ? `${base} ${coordination}` : base;
 }

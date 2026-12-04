@@ -105,11 +105,12 @@ test('default ramp budgets the ninth Codex start against live headroom and reser
   assert.equal(pressured.run(5000, { fresh: false }, start).reason, 'pressure');
 });
 
-test('fresh normal pressure needs a full swap window; allocated swap alone never blocks', () => {
+test('only additional pressure-mode starts need a full swap window; allocated swap alone never blocks', () => {
   const h = harness();
-  assert.equal(h.run(0, { swapOutBytes: 100 * GiB }).reason, 'swap-history');
+  assert.equal(h.run(0, { swapOutBytes: 100 * GiB }).allowed, true);
+  assert.equal(h.run(0, { swapOutBytes: 100 * GiB }, { running: 1 }).reason, 'swap-history');
   for (let at = 5000; at <= 60000; at += 5000) h.run(at, { swapOutBytes: 100 * GiB });
-  assert.equal(h.run(60000, { swapOutBytes: 100 * GiB }).allowed, true);
+  assert.equal(h.run(60000, { swapOutBytes: 100 * GiB }, { running: 1 }).allowed, true);
 });
 
 test('project cap and device cap are independent; start spacing never admits a burst', () => {
@@ -162,13 +163,13 @@ test('pressure headroom dip at the device cap restarts a latched alarm recovery 
   }
   assert.equal(h.state.normalSince, 70000); // recovery would otherwise finish at 100 s
   assert.equal(h.run(90000, { reclaimableEstimateBytes: 11 * GiB - 1 }, { running: 8 }).reason, 'device-cap');
-  assert.deepEqual([h.state.alarm, h.state.normalSince], ['headroom', null]);
+  assert.deepEqual([h.state.alarm, h.state.normalSince], ['pressure', null]);
   for (let at = 95000; at <= 120000; at += 5000) {
     assert.equal(h.run(at, {}, { running: 8 }).reason, 'device-cap');
-    assert.equal(h.state.alarm, 'headroom');
+    assert.equal(h.state.alarm, 'pressure');
   }
   assert.equal(h.state.normalSince, 95000);
-  assert.equal(h.run(124999, {}, { running: 7 }).reason, 'headroom');
+  assert.equal(h.run(124999, {}, { running: 7 }).reason, 'pressure');
   assert.equal(h.run(125000, {}, { running: 7 }).allowed, true);
   assert.equal(h.state.alarm, null);
 });
@@ -207,13 +208,39 @@ test('static mode recovers an inherited alarm at its cap and then ignores memory
   assert.equal(h.run(105000, { pressure: 'critical', reclaimableEstimateBytes: 0 }, { policy: stat(), running: 5 }).allowed, true);
 });
 
-test('swap burst closes even before a minute; reset cannot invent a quiet minute', () => {
-  const h = harness();
-  h.run(0);
-  assert.equal(h.run(5000, { swapOutBytes: 512 * MiB }).reason, 'swap');
-  assert.equal(h.run(10000, { swapOutBytes: 0 }).reason, 'swap');
-  for (let at = 15000; at < 70000; at += 5000) assert.equal(h.run(at).allowed, false);
-  assert.equal(h.run(70000).allowed, true);
+test('first slot fits during a swap burst; additional starts still need full shared recovery', () => {
+  for (const p of [pressure(), policy()]) {
+    const h = harness(p);
+    h.run(0);
+    const burst = { swapOutBytes: 512 * MiB, reclaimableEstimateBytes: 11 * GiB };
+    const first = h.run(5000, burst);
+    assert.deepEqual([first.allowed, first.swapBytes, h.state.alarm], [true, null, 'swap']);
+    assert.equal(h.run(5000, burst, { running: 1 }).reason, 'swap');
+    assert.equal(h.run(5000, burst, { coordinated: false }).allowed, false);
+    assert.equal(h.run(5000, { ...burst, reclaimableEstimateBytes: 11 * GiB - 1 }).reason, 'headroom');
+    assert.equal(h.run(5000, { ...burst, fresh: false }).allowed, false);
+    assert.equal(h.run(10000, { swapOutBytes: 0 }, { running: 1 }).reason, 'swap');
+    for (let at = 15000; at < 70000; at += 5000) assert.equal(h.run(at, {}, { running: 1 }).allowed, false);
+    assert.equal(h.run(70000, {}, { running: 1 }).allowed, true);
+  }
+});
+
+test('warning and critical outrank concurrent swap and headroom; first-slot recovery uses fresh pressure and the immediate budget', () => {
+  for (const p of [policy(), pressure()]) for (const level of ['warning', 'critical']) {
+    const h = harness(p);
+    h.run(0);
+    const normal = { swapOutBytes: GiB, reclaimableEstimateBytes: 11 * GiB };
+    const low = { ...normal, reclaimableEstimateBytes: 11 * GiB - 1 };
+    assert.equal(h.run(5000, { ...low, pressure: level }).reason, 'pressure');
+    assert.equal(h.run(5000, normal).allowed, false, 'conflicting normal sample at the alarm timestamp');
+    for (let at = 10000; at <= 30000; at += 5000) assert.equal(h.run(at, normal).allowed, false);
+    assert.equal(h.run(35000, { ...normal, sampledAt: 10000 }).allowed, false, 'stale sample restarts recovery');
+    for (let at = 40000; at < 70000; at += 5000) assert.equal(h.run(at, normal).allowed, false);
+    assert.equal(h.run(70000, low).reason, 'headroom');
+    assert.equal(h.run(70001, normal).allowed, true);
+    assert.equal(h.run(70001, normal, { running: 1 }).allowed, false);
+    assert.equal(h.state.alarm, 'pressure');
+  }
 });
 
 test('swap recovery is strict below 64 MiB, pressure recovery is at least thirty seconds', () => {
@@ -249,6 +276,26 @@ test('older peer samples cannot clear or backdate a newer pressure alarm', () =>
   h.run(65000, { pressure: 'critical' });
   assert.equal(h.run(65000, { sampledAt: 60000 }).allowed, false);
   assert.equal(h.state.normalSince, null);
+});
+
+test('an older but fresh critical peer sample blocks the first start even after another owner sampled normal', () => {
+  const h = harness(policy());
+  h.run(10000);
+  const alert = h.run(11000, { sampledAt: 9000, pressure: 'critical' });
+  assert.deepEqual([alert.reason, alert.hostPressure], ['pressure', 'critical']);
+  assert.equal(h.run(15000).allowed, false);
+  assert.equal(h.state.pressureNormalSince, 15000);
+});
+
+test('legacy swap latch that masked a warning requires fresh pressure recovery', () => {
+  const h = harness(policy());
+  delete h.state.pressureNormalSince;
+  h.state.alarm = 'swap';
+  h.state.samples = [{ at: 0, swap: 0, page: 16384, pressure: 'warning' }];
+  const burst = { swapOutBytes: GiB };
+  for (let at = 5000; at < 35000; at += 5000) assert.equal(h.run(at, burst).reason, 'pressure');
+  assert.equal(h.run(35000, burst).allowed, true);
+  assert.equal(h.run(35000, burst, { running: 1 }).allowed, false);
 });
 
 test('freshness of host alone cannot enable expansion when process telemetry is unavailable', () => {

@@ -114,12 +114,18 @@ test('buildComputerUseDirective: no line can false-trigger line or tail attentio
 
 test('buildSharedPreamble: the computerUse slot sits after resourceLimits, before kbHygiene, and is empty without computer use', () => {
   for (const agent of [bareAgent(), new ClaudeAgent(), new CodexAgent(), new PiAgent()]) {
-    const p = agent.buildSharedPreamble({ agentLimits: { maxSubagents: 3 }, computerUse: available(agent.id === 'x' ? 'claude' : agent.id) });
+    const opts = { agentLimits: { maxSubagents: 3 } };
+    const computerUse = available(agent.id === 'x' ? 'claude' : agent.id);
+    const p = agent.buildSharedPreamble({ ...opts, computerUse });
+    const without = agent.buildSharedPreamble(opts);
     assert.ok(p.computerUse.startsWith('Computer use:'));
-    assert.deepEqual(p.directives, [p.processSafety, p.resourceLimits, p.computerUse, p.kbHygiene, p.taskStatus, p.followUps, p.cowboy]);
+    const index = p.directives.indexOf(p.computerUse);
+    assert.equal(p.directives[index - 1], p.resourceLimits);
+    assert.equal(p.directives[index + 1], p.kbHygiene);
+    assert.deepEqual(p.directives.filter((_, i) => i !== index), without.directives);
     const variant = agent.getPreamblePolicy().compact ? { compact: true } : {};
-    assert.equal(p.computerUse, agent.buildComputerUseDirective({ computerUse: available(agent.id === 'x' ? 'claude' : agent.id), ...variant }));
-    assert.equal(agent.buildSharedPreamble({}).computerUse, '');
+    assert.equal(p.computerUse, agent.buildComputerUseDirective({ computerUse, ...variant }));
+    assert.equal(without.computerUse, '');
   }
 });
 

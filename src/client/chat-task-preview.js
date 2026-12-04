@@ -1181,8 +1181,25 @@ function parseTodoJson(text) {
   }
 }
 
-// ── Save a single task change to TODO.md ──
+export function manualSprintConflictText(conflict) {
+  return translate('form.sprintDepConflict', {
+    sprint: groupTitle(conflict.taskStep), dep: conflict.depId, depSprint: groupTitle(conflict.depStep),
+  });
+}
+
+// ── Save a single task change ──
 export async function saveTaskChange(change, { msg } = {}) {
+  if (change._manual && change.type === 'new' && window.electronAPI?.api) {
+    normalizeCardDescription(change);
+    const { _stepPinned, ...task } = change.task;
+    try {
+      return await api.tasks.create({ ...task, auto_register_tags: true }, { stepPinned: !!_stepPinned });
+    } catch (err) {
+      const conflict = err.sprintConflict;
+      if (!conflict) throw err;
+      throw new Error(manualSprintConflictText(conflict), { cause: err });
+    }
+  }
   const cs = state.chatState; // capture at call time; mid-save tab-switch must not redirect spec read
   // (C1110) Intentionally scoped (no `?scope=all`) — same reasoning as the bulk-save read
   // above: `data` here feeds the PUT /api/todo body. The absent-target PATCH fallback below
@@ -1282,7 +1299,7 @@ export async function saveTaskChange(change, { msg } = {}) {
         const body = await resolveRes.json().catch(() => ({}));
         const c = Array.isArray(body.conflicts) ? body.conflicts[0] : null;
         manualConflict = c
-          ? translate('form.sprintDepConflict', { sprint: groupTitle(c.taskStep), dep: c.depId, depSprint: groupTitle(c.depStep) })
+          ? manualSprintConflictText(c)
           : (body.error || 'step_dependency_conflict');
       }
     } catch { /* graceful degradation — keep AI's priority */ }

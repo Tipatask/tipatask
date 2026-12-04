@@ -166,7 +166,11 @@ function createSessionAdmission({ getSessions, getTelemetry, isRunning, resolveP
           // Caps differ per project once one raises its own: an earlier request whose
           // device-wide cap is already full cannot start either, so it never holds this one.
           if (running >= Math.max(decision.deviceCap, floorFor(e.projectCap))) return false;
-          return decision.mode !== 'pressure' || decision.headroomBytes >= decision.requiredBytes - estimate.bytes + e.estimateBytes;
+          // A smaller first launch can fit while an earlier project's ticket still
+          // lacks headroom. Apply the same immediate budget to both estimates.
+          const checksHeadroom = decision.mode === 'pressure'
+            || (decision.mode === 'ramp' && running === 0 && decision.hostPressure === 'normal' && coordinated);
+          return !checksHeadroom || decision.headroomBytes >= decision.requiredBytes - estimate.bytes + e.estimateBytes;
         });
         if (eligible) decision = { ...decision, allowed: false, reason: 'fifo' };
       }

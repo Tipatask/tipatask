@@ -90,6 +90,7 @@ function _rethrowIpcError(result) {
   if (info.code) err.code = info.code;
   if (info.statusCode != null) err.statusCode = info.statusCode;
   if (info.networkError) err.networkError = true;
+  if (info.sprintConflict) err.sprintConflict = info.sprintConflict;
   throw err;
 }
 
@@ -131,6 +132,9 @@ async function _transcribeError(res) {
 
 export const api = {
   tasks: {
+    async create(task, { stepPinned } = {}) {
+      return _rethrowIpcError(await ipc.tasks.create(task, { stepPinned, errorAsValue: true }));
+    },
     async get(id, { allowCached = false } = {}) {
       if (ipc) {
         // (TPT665) Failures as a value, like the task writes below; the 403 keeps its own marker.

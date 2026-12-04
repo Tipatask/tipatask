@@ -257,7 +257,7 @@ test('ClaudeAgent.buildPrompt: vcsContext -> finish through complete_task, never
   assert.match(prompt, /When it refuses, fix the blockers it lists \(e\.g\. TASK_COMMIT_MISSING: commit first\) and call it again\./);
   // A blocker the agent cannot clear still leaves the report on the task.
   assert.match(prompt, /cannot be cleared within this task, do not complete it: post the same report with `mcp__tipatask__create_task_comment\(task_key, content, type: "resolution"\)` so it is not lost/);
-  assert.match(prompt, /plain English prose — do NOT use caveman style/);
+  assert.match(prompt, /plain prose in the reply language — do NOT use caveman style/);
   assert.equal([...prompt.matchAll(/MANDATORY to finish this task/g)].length, 1, 'exactly one resolution mandate');
   assert.ok(prompt.indexOf('MANDATORY to finish this task') < prompt.indexOf('Version control (git) is enabled'), 'mandate precedes the VCS directive');
   assert.ok(prompt.trim().endsWith('Do the thing'), 'task prompt must still be the last thing in the string');
@@ -333,7 +333,7 @@ test('CodexAgent.buildPrompt: vcsContext mandate retries on refusal and keeps th
   const agent = new CodexAgent();
   const prompt = agent.buildPrompt('Do the thing', { vcsContext: VCS_CONTEXT, vcsSettings: VCS_CONTEXT.vcs });
   const lines = prompt.split('\n');
-  const mandate = lines.find((line) => line.startsWith('- MANDATORY: supply ONE self-authored plain-English resolution to tipatask-local complete_task.'));
+  const mandate = lines.find((line) => line.startsWith('- MANDATORY: supply ONE self-authored resolution in plain prose in the reply language to tipatask-local complete_task.'));
   assert.ok(mandate, 'Codex vcsContext resolution mandate present');
   assert.match(mandate, /Never also call `create_task_comment` or `update_task` to complete the task\./);
   assert.match(mandate, /fix the blockers it lists \(e\.g\. TASK_COMMIT_MISSING: commit first\) and call it again/);

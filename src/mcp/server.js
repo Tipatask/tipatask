@@ -707,7 +707,7 @@ async function main() {
 
   server.tool(
     'create_task_comment',
-    `Post a comment on a task. Defaults to type='resolution'. Pass a task-completion report (what was implemented and why, key files touched, how to use/verify the result, any follow-ups/caveats) to complete_task(task_key, resolution), which posts it as a type: "resolution" comment together with this project's completion status after verification. Use this tool for that report only when completion is blocked (then set on_fire when available). Write resolution comments in plain English prose, never in a compressed/caveman style, even if the rest of the session is running in one — this is a report read later, not a live status update. Pass type='comment' explicitly for regular discussion, or type='spec' for original objective/spec captures. ${projectScopeNote}`,
+    `Post a comment on a task. Defaults to type='resolution'. Pass a task-completion report (what was implemented and why, key files touched, how to use/verify the result, any follow-ups/caveats) to complete_task(task_key, resolution), which posts it as a type: "resolution" comment together with this project's completion status after verification. Use this tool for that report only when completion is blocked (then set on_fire when available). Write resolution comments in plain prose in the task's language, using the project language if unclear, never in a compressed/caveman style, even if the rest of the session is running in one — this is a report read later, not a live status update. Pass type='comment' explicitly for regular discussion, or type='spec' for original objective/spec captures. ${projectScopeNote}`,
     {
       task_key: z.string().describe('Task key, e.g. "C192"'),
       content: z.string().min(1).describe('Comment body (non-empty)'),
@@ -1244,7 +1244,7 @@ async function main() {
   server.tool(
     'complete_task',
     `Verify live VCS settings, the required task commit and local merges, then post one resolution report and set the project's completion status. Refuses a missing task commit (commits on), unmerged/dirty task branches, conflicts, incorrect gitlinks, and unknown verification. Run relevant checks first. Does not perform git writes. Every successful completion returns cowboyNext: { started, reason, skipped? }. With a run token it asks Task App for the live chain decision, including not_cowboy; without one it reports no_run_capability. ${projectScopeNote}`,
-    { task_key: z.string(), resolution: z.string().min(1).describe('Plain-English report: changes, files, verification results, follow-ups/caveats') },
+    { task_key: z.string(), resolution: z.string().min(1).describe("Report in plain prose in the task's language (project language if unclear): changes, files, verification results, follow-ups/caveats") },
     async ({ task_key, resolution }) => {
       const since = Date.now();
       await ensureBackend();
