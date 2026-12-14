@@ -4,6 +4,9 @@
 // picker the New Task form shares with the Task Edit modal, the card's agent-assign modal and the
 // bulk start modal. A tool-less row can never run a task, so none of them may offer it.
 // The launch modal's title and Remember label are also checked in English and Ukrainian.
+// (TPT9581) None of the three dialogs picks an effort level: a Pi button saves its model with the
+// task's own level, else the level remembered for that Pi model, and with neither opens Task
+// Edit's Agent menu to pick one.
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -19,6 +22,10 @@ for (const key of [
 ]) Object.defineProperty(globalThis, key, { value: window[key], configurable: true });
 for (const key of ['window', 'self']) Object.defineProperty(globalThis, key, { value: window, configurable: true });
 Object.defineProperty(globalThis, 'navigator', { value: window.navigator, configurable: true });
+// (TPT9581) An error toast (utils.js showToast()) fades in on the next frame.
+for (const key of ['requestAnimationFrame', 'cancelAnimationFrame']) {
+  Object.defineProperty(globalThis, key, { value: window[key].bind(window), configurable: true });
+}
 
 class TestIntersectionObserver {
   observe() {}
@@ -31,7 +38,12 @@ window.IntersectionObserver = TestIntersectionObserver;
 // The launch modal fetches the provider list itself when it opens before one arrived.
 const providerFetches = [];
 let providersPayload = { objectiveProviders: [] };
+const agentModels = {
+  claude: { models: [{ id: 'claude-default' }, { id: 'claude-remembered' }], defaults: { model: 'claude-default', effort: 'high' } },
+  codex: { models: [{ id: 'gpt-default' }, { id: 'gpt-remembered' }], defaults: { model: 'gpt-default', effort: 'medium' } },
+};
 globalThis.fetch = async (url) => {
+  if (url === '/api/agent-models') return { ok: true, json: async () => ({ agents: agentModels }) };
   const isProviders = String(url).includes('/api/objective/providers');
   if (isProviders) providerFetches.push(String(url));
   return { ok: true, status: 200, json: async () => (isProviders ? providersPayload : {}) };
@@ -64,8 +76,10 @@ try {
         export * as modal from './src/client/console-modal.js';
         export { setLocale, t } from './src/client/i18n.js';
         export { shortModelName } from './src/client/utils.js';
+        export { ensureAgentModels } from './src/client/constants.js';
         export { default as state } from './src/client/state.js';
-        export { api } from './src/client/api-client.js';`,
+        export { api } from './src/client/api-client.js';
+        export * as memory from './src/client/agent-pick-memory.js';`,
       resolveDir: root,
     },
     bundle: true,
@@ -75,7 +89,7 @@ try {
     loader: { '.css': 'empty' },
   });
   writeFileSync(bundlePath, bundled.outputFiles[0].contents);
-  const { board, card, modal, state, api, setLocale, t, shortModelName } = await import(pathToFileURL(bundlePath).href);
+  const { board, card, modal, state, api, memory, setLocale, t, shortModelName, ensureAgentModels } = await import(pathToFileURL(bundlePath).href);
 
   // A ReferenceError inside a fire-and-forget `.then()` would otherwise surface only as an
   // unhandled rejection, so collect them and assert none at the end.
@@ -255,6 +269,271 @@ try {
   assert.deepEqual(bulkOptions(), ['', 'human', 'claude'], 'no Pi row can run a task: Pi is not offered');
   escape();
   assert.equal(document.querySelector('.bulk-agent-start-overlay'), null);
+
+  // ── (TPT9581) The effort level: no dialog picks one ──
+  const SECOND = 'deepseek/deepseek-r1';
+  const THIRD = 'qwen/qwen3-coder';
+  const TWO_LEVELS = [claude, pi([CAPABLE, SECOND, THIRD], [])];
+  const patches = [];
+  const savePick = async (id, body) => { patches.push([id, body]); return { id }; };
+  api.tasks.update = savePick;
+  // openTerminal() hands a task's terminal to its workspace (template.html's bridge) ...
+  const launches = [];
+  window.TipTask = { openTaskWorkspace: (id, opts) => { launches.push([id, opts.pane, opts.terminal?.opts]); } };
+  // ... and Task Edit's Agent menu opens through the workspace opener (openTaskAgentPicker()).
+  const agentMenus = [];
+  board.registerTaskWorkspaceOpener((id, opts) => { agentMenus.push([id, opts.initialPane, opts.focusField]); });
+  const errorToasts = () => [...document.querySelectorAll('.tt-toast--error .tt-saving-label')].map((el) => el.textContent);
+  const reset = () => {
+    patches.length = 0;
+    launches.length = 0;
+    agentMenus.length = 0;
+    for (const toast of document.querySelectorAll('.tt-toast--error')) toast.remove();
+  };
+  const settle = async () => { for (let i = 0; i < 10; i++) await tick(); };
+  const effortControls = (overlay) => overlay.querySelectorAll('select, [class*="effort"]').length;
+  const noLevel = t('terminal.error.ESTART.pi_pick_effort');
+  localStorage.clear();
+  state.objectiveProviders = TWO_LEVELS;
+  state.availableAgents = ['claude', 'codex', 'pi'];
+  state.agentStatuses = [];
+  // Step 2: each Pi model keeps its own remembered level.
+  memory.rememberAgentPick('pi', { model: CAPABLE, effort: 'high' });
+  memory.rememberAgentPick('pi', { model: SECOND, effort: 'low' });
+  assert.equal(memory.lastAgentPick('pi', CAPABLE).effort, 'high');
+  assert.equal(memory.lastAgentPick('pi', SECOND).effort, 'low');
+  assert.equal(memory.lastAgentPick('pi', THIRD).effort, undefined);
+
+  // Step 1, the start dialog: only agent buttons and the Remember box, for every agent.
+  const startDialog = () => document.querySelector('.agent-selector-overlay');
+  const startButton = (agent, model) => startDialog().querySelector(`.agent-selector-btn[data-agent="${agent}"]${model ? `[data-model="${model}"]` : ''}`);
+  for (const remember of [false, true]) {
+    const result = modal.openAgentSelectorModal('TPT7', 'Title', 'Desc', 'pending', {}, { piModel: CAPABLE });
+    startDialog().querySelector('.agent-selector-remember-cb').checked = remember;
+    startButton('pi', SECOND).click();
+    assert.deepEqual(await result, { agent: 'pi', model: SECOND, effort: 'low' });
+    assert.equal(state.sessionAgent, remember ? 'pi' : null);
+    state.sessionAgent = state.sessionAgentModel = null;
+  }
+  reset();
+  card.startTaskWithAgentSelector('TPT7', 'Title', 'Desc', 'pending', {}, {});
+  assert.deepEqual(launchButtons().map((b) => b.agent + (b.model ? `:${b.model}` : '')),
+    [`pi:${CAPABLE}`, `pi:${SECOND}`, `pi:${THIRD}`, 'claude', 'codex']);
+  assert.equal(effortControls(startDialog()), 0, 'no effort control for any agent');
+  assert.deepEqual([...startDialog().querySelectorAll('input')].map((el) => el.className), ['agent-selector-remember-cb']);
+  assert.doesNotMatch(startDialog().textContent, /effort/i);
+  // A Pi button with no task level: the level remembered for its model.
+  startButton('pi', SECOND).click();
+  await settle();
+  assert.deepEqual(patches, [['TPT7', { agent_assignee: 'pi', pi_model: SECOND, effort: 'low' }]]);
+  assert.deepEqual(launches, [['TPT7', 'terminal', { agent: 'pi', model: SECOND, effort: 'low' }]]);
+  assert.equal(startDialog() === null, true, 'the start dialog closed');
+  assert.equal(memory.lastAgentPick('pi').model, SECOND, 'the button is a model pick');
+  assert.deepEqual(memory.lastAgentPick('pi').efforts, { [CAPABLE]: 'high', [SECOND]: 'low' }, 'and changes no level');
+  reset();
+  card.startTaskWithAgentSelector('TPT7', 'Title', 'Desc', 'pending', {}, {});
+  startButton('pi', CAPABLE).click();
+  await settle();
+  assert.deepEqual(patches, [['TPT7', { agent_assignee: 'pi', pi_model: CAPABLE, effort: 'high' }]], 'each Pi model its own level');
+  // The task's own level wins, as it does for every agent.
+  reset();
+  card.startTaskWithAgentSelector('TPT8', 'Title', 'Desc', 'pending', {}, { effort: 'max' });
+  startButton('pi', SECOND).click();
+  await settle();
+  assert.deepEqual(patches, [['TPT8', { agent_assignee: 'pi', pi_model: SECOND, effort: 'max' }]]);
+  assert.deepEqual(launches, [['TPT8', 'terminal', { agent: 'pi', model: SECOND, effort: 'max' }]]);
+  // Neither: nothing is saved or started; Task Edit's Agent menu opens to pick the level.
+  reset();
+  card.startTaskWithAgentSelector('TPT9', 'Title', 'Desc', 'pending', {}, { effort: null });
+  startButton('pi', THIRD).click();
+  await settle();
+  assert.deepEqual(patches, []);
+  assert.deepEqual(launches, []);
+  assert.equal(startDialog() === null, true, 'the start dialog closed');
+  assert.deepEqual(errorToasts(), [noLevel]);
+  assert.deepEqual(agentMenus, [['TPT9', 'edit', 'modal-agent-trigger']]);
+  assert.equal(memory.lastAgentPick('pi').model, THIRD, 'the menu opens on the model the button named');
+  // Claude Code and Codex save their available defaults when memory is empty, and each
+  // agent's own remembered pair once picked.
+  await ensureAgentModels();
+  for (const [agent, model, effort, rememberedModel] of [
+    ['claude', 'claude-default', 'high', 'claude-remembered'],
+    ['codex', 'gpt-default', 'medium', 'gpt-remembered'],
+  ]) {
+    reset();
+    card.startTaskWithAgentSelector('TPT10', 'Title', 'Desc', 'pending', {}, {});
+    startButton(agent).click();
+    await settle();
+    assert.deepEqual(patches, [['TPT10', { agent_assignee: agent, [`${agent}_model`]: model, effort }]]);
+    assert.deepEqual(launches, [['TPT10', 'terminal', { agent, model, effort }]]);
+
+    reset();
+    memory.rememberAgentPick(agent, { model: rememberedModel, effort: 'max' });
+    card.startTaskWithAgentSelector('TPT10', 'Title', 'Desc', 'pending', {}, {});
+    startButton(agent).click();
+    await settle();
+    assert.deepEqual(patches, [['TPT10', { agent_assignee: agent, [`${agent}_model`]: rememberedModel, effort: 'max' }]]);
+    assert.deepEqual(launches, [['TPT10', 'terminal', { agent, model: rememberedModel, effort: 'max' }]]);
+  }
+
+  reset();
+  let finishSave;
+  api.tasks.update = (id, body) => new Promise(resolve => {
+    finishSave = () => resolve(savePick(id, body));
+  });
+  card.startTaskWithAgentSelector('TPT10', 'Title', 'Desc', 'pending', {}, {});
+  startDialog().querySelector('.agent-selector-remember-cb').checked = true;
+  startButton('codex').click();
+  assert.deepEqual(launches, [], 'the terminal waits for the save');
+  assert.equal(state.sessionAgent, null, 'the session pick waits for the save too');
+  finishSave();
+  await settle();
+  assert.deepEqual(patches, [['TPT10', { agent_assignee: 'codex', codex_model: 'gpt-remembered', effort: 'max' }]]);
+  assert.equal(state.sessionAgent, 'codex');
+  assert.deepEqual(launches, [['TPT10', 'terminal', { agent: 'codex', model: 'gpt-remembered', effort: 'max' }]]);
+  reset();
+  state.sessionAgent = null;
+  api.tasks.update = async () => { throw new Error('Write refused'); };
+  card.startTaskWithAgentSelector('TPT10', 'Title', 'Desc', 'pending', {}, {});
+  startDialog().querySelector('.agent-selector-remember-cb').checked = true;
+  startButton('codex').click();
+  await settle();
+  assert.deepEqual(launches, []);
+  assert.equal(state.sessionAgent, null);
+  assert.ok(startDialog(), 'a failed save leaves the dialog available for retry');
+  assert.deepEqual(errorToasts(), [t('modal.errSave', { msg: 'Write refused' })]);
+  escape();
+  api.tasks.update = savePick;
+
+  // template.html's wiring of the card Start.
+  card.registerCardCallbacks({
+    onOpenTerminal: (...args) => modal.openTerminal(...args),
+    onOpenAgentSelectorModal: modal.openAgentSelectorModal,
+  });
+  reset();
+  state.sessionAgent = 'codex';
+  await card.startTaskById('TPT10B', {}, { id: 'TPT10B', status: 'pending', effort: 'low' });
+  assert.deepEqual(patches, [['TPT10B', { agent_assignee: 'codex', codex_model: 'gpt-remembered', effort: 'low' }]]);
+  assert.deepEqual(launches, [['TPT10B', 'terminal', { agent: 'codex' }]]);
+  reset();
+  state.sessionAgent = null;
+  const cardHost = document.createElement('div');
+  cardHost.innerHTML = card.renderCard({
+    id: 'TPT10C', title: 'Own model', description: '', status: 'pending', category: 'CODING',
+    codexModel: 'gpt-default', dependencies: [], tags: [],
+  });
+  document.body.appendChild(cardHost);
+  card.setupCardInteractions(cardHost);
+  cardHost.querySelector('.btn-claude').click();
+  startButton('codex').click();
+  await settle();
+  assert.deepEqual(patches, [['TPT10C', { agent_assignee: 'codex', codex_model: 'gpt-default', effort: 'max' }]]);
+  assert.match(cardHost.querySelector('.agent-badge--codex').title, /gpt-default/);
+  assert.equal(cardHost.querySelector('.effort-badge').textContent, 'max');
+  cardHost.remove();
+
+  reset();
+  // The card's Start without a pinned agent passes the task's level to the dialog.
+  const startHost = document.createElement('div');
+  startHost.innerHTML = `<div class="card" data-id="TPT11" data-status="pending" data-agent-assignee="" data-pi-model="" data-effort="medium"><div class="card-title">Card</div></div>`;
+  document.body.appendChild(startHost);
+  const start = card.startTaskById('TPT11', {}, { id: 'TPT11', title: 'Card', description: '', status: 'pending', agentAssignee: null, piModel: null, effort: 'medium' });
+  startButton('pi', CAPABLE).click();
+  await start;
+  assert.deepEqual(patches, [['TPT11', { agent_assignee: 'pi', pi_model: CAPABLE, effort: 'medium' }]]);
+  startHost.remove();
+
+  // "Remember for this session" with a Pi button: the next start runs that model the same way.
+  reset();
+  card.startTaskWithAgentSelector('TPT12', 'Title', 'Desc', 'pending', {}, {});
+  startDialog().querySelector('.agent-selector-remember-cb').checked = true;
+  startButton('pi', SECOND).click();
+  await settle();
+  assert.equal(state.sessionAgent, 'pi');
+  assert.equal(state.sessionAgentModel, SECOND);
+  reset();
+  await card.startTaskById('TPT13', {}, { id: 'TPT13', title: 'Next', description: '', status: 'pending', agentAssignee: null, piModel: null, effort: null });
+  await settle();
+  assert.deepEqual(patches, [['TPT13', { agent_assignee: 'pi', pi_model: SECOND, effort: 'low' }]]);
+  assert.deepEqual(launches, [['TPT13', 'terminal', { agent: 'pi', model: SECOND }]]);
+  assert.deepEqual(errorToasts(), []);
+  reset();
+  const unchanged = card.startTaskWithAgentSelector('TPT14', 'Own', '', 'pending', {}, { agentAssignee: 'pi', piModel: SECOND, effort: 'low' });
+  startButton('pi', SECOND).click();
+  await unchanged;
+  assert.deepEqual(patches, [], 'a task that already holds the pick needs no write');
+  assert.deepEqual(launches, [['TPT14', 'terminal', { agent: 'pi', model: SECOND, effort: 'low' }]]);
+  reset();
+  const readOnly = card.startTaskWithAgentSelector('TPT15', 'Read only', '', 'pending', {}, { canEdit: false });
+  startButton('pi', SECOND).click();
+  await readOnly;
+  assert.deepEqual(patches, [], 'the start never edits a read-only task');
+  assert.deepEqual(launches, [['TPT15', 'terminal', { agent: 'pi', model: SECOND, effort: 'low' }]]);
+  state.sessionAgent = null;
+  state.sessionAgentModel = null;
+
+  // The card's assign dialog: no level either.
+  const assignDialog = () => document.querySelector('.agent-assign-overlay');
+  const assignHost = document.createElement('div');
+  assignHost.innerHTML = '<div class="card" data-id="TPT15" data-effort=""></div><div class="card" data-id="TPT16" data-effort="max"></div>';
+  document.body.appendChild(assignHost);
+  reset();
+  board.openAgentAssignModal('TPT15', 'claude', 'pending', null);
+  assert.equal(effortControls(assignDialog()), 0);
+  assignDialog().querySelector(`.agent-assign-option[data-value="pi"][data-pi-model="${SECOND}"]`).click();
+  await settle();
+  assert.deepEqual(patches, [['TPT15', { agent_assignee: 'pi', pi_model: SECOND, effort: 'low' }]]);
+  reset();
+  board.openAgentAssignModal('TPT16', 'claude', 'pending', null);
+  assignDialog().querySelector(`.agent-assign-option[data-value="pi"][data-pi-model="${CAPABLE}"]`).click();
+  await settle();
+  assert.deepEqual(patches, [['TPT16', { agent_assignee: 'pi', pi_model: CAPABLE, effort: 'max' }]], 'the card keeps its own level');
+  reset();
+  board.openAgentAssignModal('TPT15', 'claude', 'pending', null);
+  assignDialog().querySelector(`.agent-assign-option[data-value="pi"][data-pi-model="${THIRD}"]`).click();
+  await settle();
+  assert.deepEqual(patches, []);
+  assert.equal(assignDialog() === null, true, 'the assign dialog closed');
+  assert.deepEqual(errorToasts(), [noLevel]);
+  assert.deepEqual(agentMenus, [['TPT15', 'edit', 'modal-agent-trigger']]);
+  assignHost.remove();
+
+  // The bulk start dialog: each task keeps its own level, else runs the one remembered for the model.
+  const bulkDialog = () => document.querySelector('.bulk-agent-start-overlay');
+  const pickBulk = (agent, model) => {
+    bulkDialog().querySelector('.agent-picker-trigger').click();
+    const modelAttr = model ? `[data-pi-model="${model}"]` : '';
+    document.querySelector(`.agent-picker-dropdown[data-portaled] .agent-picker-option[data-value="${agent}"]${modelAttr}`).click();
+  };
+  reset();
+  const confirmed = [];
+  const batch = [{ id: 'B1', effort: null }, { id: 'B2', effort: 'max' }];
+  board.showBulkAgentStartModal(batch, (agent, picksFor) => confirmed.push([agent, batch.map(picksFor)]));
+  assert.equal(effortControls(bulkDialog()), 0);
+  pickBulk('pi', SECOND);
+  bulkDialog().querySelector('.bulk-agent-start-confirm').click();
+  assert.deepEqual(confirmed, [['pi', [{ pi_model: SECOND, effort: 'low' }, { pi_model: SECOND, effort: 'max' }]]]);
+  assert.equal(bulkDialog() === null, true, 'the bulk dialog closed');
+  // A task left with no level keeps the dialog open.
+  reset();
+  confirmed.length = 0;
+  board.showBulkAgentStartModal(batch, (agent, picksFor) => confirmed.push([agent, batch.map(picksFor)]));
+  pickBulk('pi', THIRD);
+  bulkDialog().querySelector('.bulk-agent-start-confirm').click();
+  assert.deepEqual(confirmed, []);
+  assert.deepEqual(errorToasts(), [noLevel]);
+  assert.equal(bulkDialog() !== null, true, 'the bulk dialog stays open');
+  escape();
+  confirmed.length = 0;
+  board.showBulkAgentStartModal(batch, (agent, picksFor) => confirmed.push([agent, batch.map(picksFor)]));
+  pickBulk('codex');
+  bulkDialog().querySelector('.bulk-agent-start-confirm').click();
+  assert.deepEqual(confirmed, [['codex', [
+    { codex_model: 'gpt-remembered', effort: 'max' },
+    { codex_model: 'gpt-remembered', effort: 'max' },
+  ]]]);
+  escape();
+  delete window.TipTask;
 
   await tick();
   assert.deepEqual(unhandled, []);

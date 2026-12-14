@@ -1,9 +1,10 @@
 // (TPT9411) Runs the real Task Edit modal in a DOM process isolated from node:test globals: the
 // rendered description shows an image mid-sentence as a block of its own and a file link as an
-// inline chip; a click on the chip downloads it through the system browser (file-attach.js) and
+// inline chip; a click on the chip downloads its bytes in the same window (file-attach.js) and
 // never opens the editor, Enter on the focused chip is left to the link, a click on the image opens
 // the lightbox, and a click on the text still opens the editor.
 import assert from 'node:assert/strict';
+import { resolveObjectURL } from 'node:buffer';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -41,12 +42,11 @@ class FakeWebSocket {
 Object.defineProperty(globalThis, 'WebSocket', { value: FakeWebSocket, configurable: true, writable: true });
 
 document.body.innerHTML = '<div id="task-edit-modal" hidden></div>';
-globalThis.fetch = async url => ({
-  ok: true,
-  json: async () => url === '/api/config'
-    ? { AVAILABLE_AGENTS: ['claude', 'codex'] }
-    : url === '/api/sessions' ? { sessions: [] } : {},
-});
+globalThis.fetch = async url => {
+  if (url === '/api/files/2/7') return new Response('File contents');
+  if (url === '/api/config') return Response.json({ AVAILABLE_AGENTS: ['claude', 'codex'] });
+  return Response.json(url === '/api/sessions' ? { sessions: [] } : {});
+};
 
 const API = 'http://127.0.0.1:4454/api/projects/2';
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -102,10 +102,13 @@ try {
 
   await board.openTaskEditModal('TPT1');
   await settle();
-  // The app binds the download handler at boot (index.js); the system browser is a recorder here.
+  // The app binds the download handler at boot. Capture the native save action.
   ensureFileLinkHandler();
-  const opened = [];
-  window.electronAPI = { openExternal: href => opened.push(href) };
+  const saved = new Promise(resolve => {
+    window.HTMLAnchorElement.prototype.click = function () {
+      resolve({ filename: this.download, bytes: resolveObjectURL(this.href) });
+    };
+  });
   // Runs after every handler: records what they left, then stops happy-dom's own navigation.
   let followed = null;
   document.addEventListener('click', (e) => {
@@ -139,7 +142,9 @@ try {
   const chip = display().querySelector('a.file-attachment-link');
   click(chip.querySelector('.file-attachment-name'));
   assert.equal(editor(), null, 'a chip click never opens the editor');
-  assert.deepEqual(opened, ['http://localhost:4455/api/files/2/7'], 'downloaded through the system browser');
+  const { filename, bytes } = await saved;
+  assert.equal(filename, 'notes.txt');
+  assert.equal(await bytes.text(), 'File contents');
   assert.equal(followed, false, 'the download handler took the click');
 
   // 3. Enter on the focused chip is the link's: the description does not take it for the editor.

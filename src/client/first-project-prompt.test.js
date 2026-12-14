@@ -354,7 +354,9 @@ test('index.js runs the check after each board render with the two openers', () 
 });
 
 test('template.html: the shared New Objective opener and the post-render event', () => {
-  assert.match(templateSrc, /async function openNewObjectiveForm\(\{ focus = false \} = \{\}\) \{\n  state\.activeTab = 'objective';\n  sessionStorage\.setItem\(ACTIVE_NEW_TAB_KEY, 'objective'\);\n  await loadAndRender\(\{ scrollToTop: true \}\);/);
+  // The form is the new-objective prompt (chat-ui.js showNewObjectivePrompt()), never a session
+  // that is planning or waiting; with no room for a prompt nothing opens.
+  assert.match(templateSrc, /async function openNewObjectiveForm\(\{ focus = false \} = \{\}\) \{\n  if \(!showNewObjectivePrompt\(\)\) return;\n  state\.activeTab = 'objective';\n  sessionStorage\.setItem\(ACTIVE_NEW_TAB_KEY, 'objective'\);\n  await loadAndRender\(\{ scrollToTop: true \}\);/);
   assert.match(templateSrc, /window\.TipTask\.openNewObjectiveForm = openNewObjectiveForm;/);
   assert.match(templateSrc, /emptyObjectiveBtn\.addEventListener\('click', \(\) => \{ void openNewObjectiveForm\(\); \}\);/);
   // 'tiptask:rendered' fires only at the end of a successful full render, after the offline

@@ -631,6 +631,10 @@ function _renderSignIn(body, footer) {
             clearInterval(interval);
             window.removeEventListener('message', msgHandler);
             if (event.data.token) resolve(event.data.token);
+            // An account with two-factor sign-in on: this window cannot ask for the code, and the
+            // API hands it nothing (GET /api/auth/google/callback). The desktop app's sign-in
+            // goes through the web sign-in page, which can.
+            else if (event.data.requires_2fa) reject(new Error(t('setup.googleNeedsCode')));
             else reject(new Error(t('setup.noTokenInResponse')));
           };
           window.addEventListener('message', msgHandler);

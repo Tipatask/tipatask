@@ -4,32 +4,37 @@
 // until it is killed, so closing this window only detaches: reopening restores the transcript
 // from `chat-history-reset` and picks a running turn back up. A chat with no session yet waits
 // behind the start gate: nothing is sent to the server until the user picks a model and Starts.
+// (TPT9583) Only the × asks whether to end the session too (requestClose()); Escape and a click
+// beside the window keep collapsing it without asking.
 // (TPT466) A task's chat is shown on the Chat pane of its workspace modal (task-edit-modal.js),
 // mounted there through mount(); open() routes to that workspace. The project chat (left menu
 // "Start Chat") stays a window of its own.
 import { buildWsUrl, wsSend, terminateTaskSession, WS_SEND_TYPES, WS_RECV_TYPES } from './ws-client.js';
-import { renderMarkdown, escapeAttr, autoGrowTextarea, projectHeader, showToast, setValueKeepingCaret } from './utils.js';
-import { modelLabel, CHAT_BUBBLE_SVG } from './constants.js';
+import { renderMarkdown, escapeAttr, autoGrowTextarea, projectHeader, showToast, setValueKeepingCaret, isMacPlatform } from './utils.js';
+import { modelLabel, CHAT_BUBBLE_SVG, EFFORT_LEVELS } from './constants.js';
 import state from './state.js';
 import { activateDialogFocus } from './dialog-focus.js';
 import { t, getLocale } from './i18n.js';
 import { renderCard } from './task-card.js';
 import { openTaskEditModal } from './task-edit-modal.js';
-import { attachImagePaste } from './task-board.js';
+import {
+  attachImagePaste, renderAgentPicker, mountAgentPicker, closeOpenAgentPicker, objectiveAgentMenu, objectiveAgentOptions,
+} from './task-board.js';
+import { lastAgentPick } from './agent-pick-memory.js';
 import { attachAudioRecorder } from './audio-recorder.js';
 import { embedMenuHtml, attachEmbedMenu, attachFileDrop, closeOpenEmbedMenu, renderAttachmentStrip } from './embed-menu.js';
 import { createPreviewDrawer } from './preview-drawer.js';
 import { openChatFileLink, linkTranscriptImages, scrollToFileLine } from './chat-file-preview.js';
 import { writeClipboardText } from './clipboard-write.js';
 import {
-  taskChatProviders, pickSelection, isSelectable, buildModelOptionsHtml, stripAskUserFence,
+  taskChatProviders, pickSelection, isSelectable, pickerChoice, chatEffort, stripAskUserFence,
   visibleHistory, upsertById, shortToolName, hasWidgets, collapseTaskEvents,
   dialogSubmission, localAnswer, dialogWidgetHtml, toolChipHtml,
   userMessageHtml, stripPendingImageRefs, messageCopyText,
   replyBlocks, replyHasNotes, withBreak,
   dialogState, lastTurnMessage, isDialogAnswerTurn, answeredDialog,
   resumedIndicator, providerName, historyQuery, historyRowHtml, historyFocusIndex,
-  TASK_CHAT_MODEL_STORAGE_KEY,
+  TASK_CHAT_MODEL_STORAGE_KEY, readCloseChoice, writeCloseChoice, closeDialogHtml,
 } from './task-chat-model.js';
 
 const SESSION_PREFIX = 'taskChat:';
@@ -41,6 +46,8 @@ const STICK_THRESHOLD_PX = 64;
 const FRESH_START_TIMEOUT_MS = 3000;
 const HISTORY_SEARCH_DEBOUNCE_MS = 250;
 const COPIED_LABEL_MS = 1500;
+// The window's dialog-focus portals (renderWindow()): body children that stay usable beside it.
+const WINDOW_PORTALS = '.agent-picker-dropdown[data-portaled="1"], #left-nav-panel';
 
 const ICON_SEND = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4 20-7z"/></svg>';
 const ICON_STOP = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>';
@@ -62,10 +69,16 @@ let viewer = null;
 let messages = [];          // [{ role, content, streaming?, error?, retry?, dialogs, tools, taskEvents, breaks, el }]
 let providers = [];
 let selection = '';         // "provider:model" sent with the next turn
+// (TPT9551) The effort picked with `selection`, sent beside it: a level, 'inherit' (Claude Code and
+// Codex: the CLI's own default) or null — none, so the server runs its default. undefined while a
+// chat that has not started has no pick: it then runs its agent's remembered effort (sentEffort()).
+let effort;
 let running = false;        // a turn is in progress on the server
 let connected = false;
 let sawReset = false;       // this socket attached to an existing session
 let resetSelection = '';
+let resetEffort = null;     // the effort that session runs at (chat-history-reset `objectiveEffort`)
+let selectorLocked = null;  // whether the Model pickers were last drawn locked (a turn running)
 let ended = false;          // the server confirmed this session is gone
 let wantFresh = false;      // discard whatever session exists and start a new chat
 let freshTimer = null;
@@ -99,6 +112,7 @@ let embedded = null;        // { host, onOpenTask, onClosed } while mounted in a
 let uploadsPending = 0;     // attachments uploading into the composer; Send waits for them
 let uploadGen = 0;          // bumped per built window; a late upload callback of an old one is ignored
 let voiceRecorder = null;  // belongs to this composer, never reused across chat windows
+let closeAsk = null;       // (TPT9583) the × dialog while it is open: { finish(answer) }
 // (TPT469) Per project, the chat Start Chat opens: kept until its first user message gives it a
 // title, so repeated clicks land on the same untouched draft instead of piling up new ones.
 // localStorage carries it across a renderer reload, together with that chat's composer text.
@@ -135,8 +149,10 @@ function launchOf(opts) {
 // The returned handle: show()/hide() for pane switches (transcript, scroll and typed text stay
 // as they are), dispose() to detach (the server chat keeps running), taskEdited(key) to tell
 // the agent about a save made in the Edit pane, launch({ model }) to preselect a model later
-// (TPT9268/TPT9271). `onOpenTask(key)` handles a task card click; `onClosed()` fires if the chat
-// closes on its own (another window took it over). `launch` is the model this pane opened with.
+// (TPT9268/TPT9271), requestClose(collapse, { askAgain }) for the workspace's × while the Chat pane
+// shows (TPT9583: see requestClose(); `collapse` closes the workspace and answers whether it did).
+// `onOpenTask(key)` handles a task card click; `onClosed()` fires if the chat closes on its own
+// (another window took it over). `launch` is the model this pane opened with.
 export function mount(host, taskId, { onOpenTask, onClosed, launch } = {}) {
   const key = String(taskId || '').trim();
   if (!host || !key) return null;
@@ -169,6 +185,10 @@ export function mount(host, taskId, { onOpenTask, onClosed, launch } = {}) {
     },
     launch(next) {
       if (live()) applyLaunch(launchOf(next));
+    },
+    requestClose(collapse, { askAgain = false } = {}) {
+      if (live()) return requestClose({ collapse, askAgain });
+      return typeof collapse === 'function' ? collapse() : undefined;
     },
   };
 }
@@ -207,7 +227,7 @@ function pickProjectChatId(projectId) {
   if (remembered && untitled(remembered)) {
     if (!failedDraft(meta.get(remembered))) return remembered;
     forgetDraftChat(projectId, remembered);
-    endFailedDraft(remembered);
+    endChat(remembered);
   }
   const serverDraft = [...meta.entries()]
     .filter(([id, row]) => projectIdOfChat(id) === projectId && id !== PROJECT_SESSION_PREFIX + projectId
@@ -218,9 +238,10 @@ function pickProjectChatId(projectId) {
   return id;
 }
 
-// The left menu's End control, for a chat that has no row: the server drops the session (its
-// history entry, if any, stays resumable), then the session list is read again.
-function endFailedDraft(id) {
+// The left menu's End control, for a chat that has no row or a window that already closed (a
+// failed draft, the × answered Terminate): the server drops the session (its history entry, if
+// any, stays resumable), then the session list is read again.
+function endChat(id) {
   Promise.resolve(terminateTaskSession(id, { timeoutMs: 5000 }))
     .catch(() => {})
     .finally(() => refreshSessionsNav(true));
@@ -317,11 +338,14 @@ function openChat(target, embedOpts = null) {
   messages = [];
   providers = taskChatProviders(state.objectiveProviders);
   selection = pickSelection({ providers, stored: readStoredSelection(), fallback: state.objectiveModel });
+  effort = undefined;
   running = false;
   connected = false;
   sawReset = false;
   ended = false;
   resetSelection = '';
+  resetEffort = null;
+  selectorLocked = null;
   resuming = false;
   wantFresh = false;
   awaitingStart = false;
@@ -339,13 +363,26 @@ function isProjectChat() {
   return !!chat && chat.kind === 'project';
 }
 
+// (TPT9606) The window leaves the left menu usable beside it. A navigation there that would open
+// a view of its own — Project Board, a Create pick (template.html leaveTaskSurfacesForNav()) —
+// collapses the window first, as Escape does (the session runs on), so the view never opens
+// hidden behind it. Answers whether there was a window to collapse. A chat inside the task
+// workspace is the workspace's to close.
+export function closeWindow() {
+  if (!chat || !root || embedded) return false;
+  close();
+  return true;
+}
+
 export function close() {
+  closeAsk?.finish(null); // the window going away answers its × dialog with Cancel
   voiceRecorder?.setLocked(true);
   voiceRecorder?.stop();
   voiceRecorder = null;
   const wasEmbedded = embedded;
   embedded = null;
   closeOpenEmbedMenu();
+  if (root) closeOpenAgentPicker(root);
   uploadsPending = 0;
   uploadGen++;
   detachSocket();
@@ -372,6 +409,8 @@ export function close() {
   sawReset = false;
   ended = false;
   resetSelection = '';
+  resetEffort = null;
+  selectorLocked = null;
   wantFresh = false;
   awaitingStart = false;
   starting = false;
@@ -387,6 +426,88 @@ export function close() {
   historySearch = '';
   historyError = '';
   if (wasProject) refreshSessionsNav();
+}
+
+// ── Close: the × (TPT9583) ──
+
+// The chat's × — the window's own, or the task workspace's while its Chat pane shows (mount()'s
+// handle) — asks whether to end the chat's session (Terminate) or only collapse the window, the
+// session running on so it reopens with its transcript (Minimize). "Remember my choice" saves the
+// answer (TASK_CHAT_CLOSE_CHOICE_STORAGE_KEY) and the × applies it from then on without asking;
+// `askAgain` (Alt / Option held on the ×) asks over a saved choice, its box ticked, and an answer
+// with the box cleared forgets it. Only the × comes here: Escape and a click beside the window call
+// close() (the workspace: requestCloseTaskEditModal()) and never end a session, whatever is saved.
+// A chat with no session to end — the start gate, an ended chat — closes without asking.
+// `collapse` closes the window (default close()); a workspace passes its own closer, whose false
+// answer (an unsaved Edit draft kept) leaves the chat and its session as they were.
+export async function requestClose({ collapse = close, askAgain = false } = {}) {
+  const target = chat;
+  if (!target || !root || closeAsk) return;
+  if (!hasSessionToEnd()) { await collapse(); return; }
+  const storage = browserStorage();
+  const saved = readCloseChoice(storage);
+  let choice = askAgain ? '' : saved;
+  if (!choice) {
+    const answer = await askCloseChoice(saved);
+    if (!answer || chat !== target) return; // Cancel, or the window went away meanwhile
+    choice = answer.choice;
+    if (answer.remember) writeCloseChoice(storage, choice);
+    else if (saved) writeCloseChoice(storage, '');
+  }
+  const closed = await collapse();
+  if (choice !== 'terminate' || closed === false) return;
+  if (target.kind === 'project') forgetDraftChat(target.key, target.sessionId); // Start Chat opens a new one
+  endChat(target.sessionId);
+}
+
+// A server session the × could end: this socket attached to one, or Start (or a resume) went out
+// from this window — and the server has not ended it.
+function hasSessionToEnd() {
+  return !!chat && !ended && !awaitingStart && (sawReset || starting);
+}
+
+function browserStorage() {
+  try { return localStorage; } catch { return null; }
+}
+
+// The × dialog over the chat: Terminate / Cancel / Minimize and "Remember my choice". Resolves
+// { choice, remember }, or null for Cancel, Escape, a click beside it, or the chat closing under it.
+// Minimize takes the focus; the focus goes back to the × when it closes.
+function askCloseChoice(saved) {
+  return new Promise((resolve) => {
+    const overlay = document.createElement('div');
+    // The tier names what it stacks over (styles.css): the chat window, or the task workspace.
+    overlay.className = `modal-overlay ${embedded ? 'modal-overlay--over-modal' : 'modal-overlay--over-chat'} task-chat-close-overlay`;
+    overlay.innerHTML = closeDialogHtml({ t, remembered: saved, modifier: isMacPlatform() ? 'Option' : 'Alt' });
+    document.body.appendChild(overlay);
+    const focus = activateDialogFocus({ root: overlay, initialFocus: '[data-close-choice="minimize"]' });
+    const ask = {
+      finish(answer) {
+        if (closeAsk !== ask) return;
+        closeAsk = null;
+        document.removeEventListener('keydown', onKey, true);
+        overlay.remove();
+        focus.close();
+        resolve(answer);
+      },
+    };
+    // Capture phase, as the window's own Escape: the dialog is the top layer, so Escape is its
+    // Cancel and goes no further (the workspace's document-level closer never sees it).
+    function onKey(event) {
+      if (event.key !== 'Escape' || !focus.isTop()) return;
+      event.preventDefault();
+      event.stopPropagation();
+      ask.finish(null);
+    }
+    closeAsk = ask;
+    document.addEventListener('keydown', onKey, true);
+    overlay.addEventListener('click', (event) => { if (event.target === overlay) ask.finish(null); });
+    overlay.querySelector('.btn-cancel').addEventListener('click', () => ask.finish(null));
+    const remember = overlay.querySelector('.task-chat-close-remember-box');
+    for (const button of overlay.querySelectorAll('[data-close-choice]')) {
+      button.addEventListener('click', () => ask.finish({ choice: button.dataset.closeChoice, remember: remember.checked }));
+    }
+  });
 }
 
 // ── Window ──
@@ -457,6 +578,7 @@ function renderWindow() {
   (host || document.body).appendChild(root);
   viewer = createPreviewDrawer(root.querySelector('.task-chat-panel'), {
     hostClass: 'task-chat-panel--with-drawer', onSelect: scrollToFileLine, onLayoutChange: keepTranscriptPosition,
+    surface: chatSurface,
   });
   listEl().addEventListener('click', onFileLinkClick);
 
@@ -466,8 +588,11 @@ function renderWindow() {
     document.documentElement.style.overflowY = 'hidden';
     // Lifts the Task Edit Modal (opened from a task widget) above this window — see styles.css.
     document.body.classList.add('task-chat-open');
+    // (TPT9583) A click beside the window collapses it, as Escape does; only the × asks.
     root.querySelector('.task-chat-backdrop').addEventListener('click', close);
-    root.querySelector('.task-chat-close').addEventListener('click', close);
+    root.querySelector('.task-chat-close').addEventListener('click', (event) => {
+      void requestClose({ askAgain: !!event.altKey });
+    });
   }
 
   const input = root.querySelector('.task-chat-input');
@@ -520,10 +645,16 @@ function renderWindow() {
     // An open Embed menu takes Escape for itself (embed-menu.js). (TPT9344) An Escape a layer
     // above already handled is skipped: Settings' capture-phase closer was registered first and
     // runs first, so once it has closed Settings this window is top again — without the
-    // defaultPrevented check the same key would close the chat too.
+    // defaultPrevented check the same key would close the chat too. (TPT9551) So does an open
+    // Model menu: its own keys close it or step back a level (task-board.js _wireAgentMenu()) —
+    // this capture-phase handler runs first, so it only closes the menu when the key comes from
+    // anywhere else.
     const embedMenuOpen = () => !!(root && root.querySelector('.embed-menu-wrap .import-submenu'));
     keyHandler = (e) => {
-      if (e.key === 'Escape' && !e.defaultPrevented && focusHandle && focusHandle.isTop() && !embedMenuOpen()) close();
+      if (e.key !== 'Escape' || e.defaultPrevented || !focusHandle || !focusHandle.isTop() || embedMenuOpen()) return;
+      const picker = openModelPicker();
+      if (!picker) { close(); return; }
+      if (!picker.contains(e.target) && !picker._portaledDropdown.contains(e.target)) closeOpenAgentPicker(picker);
     };
     document.addEventListener('keydown', keyHandler, true);
   }
@@ -539,7 +670,11 @@ function renderWindow() {
 
   // The composer is hidden until the chat is known to exist or has been started (dialog-focus
   // skips a hidden target), so Close takes focus while connecting; focusComposer() moves it on.
-  if (!host) focusHandle = activateDialogFocus({ root, initialFocus: () => input });
+  // (TPT9551) The Model menu moves to <body> while it is open (task-board.js initAgentPicker()):
+  // it belongs to this layer, or the layer would make it inert and take the focus back.
+  // (TPT9606) So does the left menu: the window starts at its edge (styles.css), and the menu
+  // stays usable beside it — its session rows, Create, Start chat — as beside the task workspace.
+  if (!host) focusHandle = activateDialogFocus({ root, initialFocus: () => input, portals: WINDOW_PORTALS });
   applyChromeLabels();
   renderSelector();
   renderTranscript();
@@ -552,18 +687,30 @@ function onFileLinkClick(event) {
   openChatFileLink(event, link, viewer);
 }
 
-// The drawer docking or leaving switches the panel's layout — the standalone window grows to
-// the whole app window with the chat in a slim column, and back — and the transcript reflows at
-// its new width. A transcript at its end stays at its end; otherwise the line being read stays
-// where it was in the transcript's view. The composer re-measures its text at the new width.
+// (TPT9607) What the drawer's layout switch resizes, moving it between its card and the board
+// area: the window's panel, or in a workspace pane the workspace's panel (styles.css § Preview
+// drawer). The same nodes move — focus, typed text, the transcript and the open tabs stay put.
+function chatSurface() {
+  const panel = root && root.querySelector('.task-chat-panel');
+  return (embedded && panel && panel.closest('.task-edit-panel--tabs')) || panel;
+}
+
+// The drawer docking or leaving switches the panel's layout — the window, or the workspace the
+// pane is in, grows to the board area (right of the left menu, below the top nav) with the chat
+// in a slim column, and back — and the transcript reflows at its new width. A transcript at its
+// end stays at its end; otherwise the line being read stays where it was in the transcript's
+// view. The composer re-measures its text at the new width. (TPT9607) While the surface moves
+// (chatSurface()) the transcript is placed again on every frame (`frame`), as its width follows
+// the edges; the composer only at the switch and once the move settles, so text being typed
+// never shifts under the caret mid-move.
 function keepTranscriptPosition() {
   const scroller = root && root.querySelector('.task-chat-scroll');
   if (!scroller) return null;
   const stick = stickToBottom;
   const anchor = stick ? null : transcriptAnchor(scroller);
-  return () => {
+  return ({ frame = false } = {}) => {
     if (!root || !root.contains(scroller)) return;
-    if (!composerHidden) growInput();
+    if (!frame && !composerHidden) growInput();
     if (stick) {
       scrollToBottom(false);
     } else if (anchor && anchor.el.isConnected) {
@@ -739,29 +886,68 @@ function applyProviders(list, serverSelection = '') {
   renderSelector();
 }
 
-// Two selects drive the one `selection`: the composer's, and the start gate's.
+// (TPT9551) The effort the next start, message or answer frame carries beside `selection`: the
+// one picked in this window or adopted from the server, else — a chat not started yet — the level
+// last picked for its agent in this project (agent-pick-memory.js lastAgentPick(); (TPT9581) for Pi
+// the level remembered for the selected model), as a New Objective
+// tab without a conversation runs its agent's (chat-ui.js objectiveEffortFor()). null: none, so
+// the server runs its default — OBJECTIVE_EFFORT for Claude Code and Codex, none for Pi.
+function sentEffort() {
+  const agent = selection.split(':')[0];
+  const level = effort !== undefined ? effort : lastAgentPick(agent, selection.slice(agent.length + 1)).effort;
+  return chatEffort(selection, level, EFFORT_LEVELS);
+}
+
+// (TPT9551) Two Model pickers drive the one `selection` and its effort: the composer's and the
+// start gate's. Each is the shared agent picker (task-board.js renderAgentPicker()) with the New
+// Objective Model field's menu (objectiveAgentMenu()): a provider row named as Task Edit names
+// that agent, its models, and each model's effort levels, one pick naming all three.
 const SELECTOR_SLOTS = [
-  ['.task-chat-selector-slot', 'task-chat-model-select'],
-  ['.task-chat-start-model', 'task-chat-start-model-select'],
+  { slot: '.task-chat-selector-slot', name: 'taskChatModel', id: 'task-chat-model' },
+  { slot: '.task-chat-start-model', name: 'taskChatStartModel', id: 'task-chat-start-model' },
 ];
 
-function renderSelector() {
+// Draws both pickers from the state. The trigger names the provider, the model and the effort
+// the next turn is sent with (or the level a turn runs at with none: objectiveAgentMenu()); the
+// menu checks the picks the agent menus remember (agentPickChecks()). Locked while a turn runs —
+// a locked picker is drawn unwired, so the lock is drawn again when it lifts (syncComposer()).
+// An open menu closes first; a trigger that had the focus, or the one of the `focus` slot (the
+// picker a pick came from), has it afterwards.
+function renderSelector({ focus = '' } = {}) {
   if (!root) return;
-  const options = buildModelOptionsHtml(providers, selection, modelLabel);
-  for (const [slotSel, id] of SELECTOR_SLOTS) {
+  selectorLocked = running;
+  const choice = pickerChoice(providers, selection);
+  for (const { slot: slotSel, name, id } of SELECTOR_SLOTS) {
     const slot = root.querySelector(slotSel);
     if (!slot) continue;
-    if (!options) { slot.innerHTML = ''; continue; }
-    slot.innerHTML = `<div class="chat-model-selector"><label for="${id}">${escapeAttr(t('field.model'))}</label>`
-      + `<select id="${id}"${running ? ' disabled' : ''}>${options}</select></div>`;
-    const select = slot.querySelector('select');
-    // Set the value outright as well as through `selected`, which some DOMs drop from innerHTML.
-    if (selection && [...select.options].some(o => o.value === selection)) select.value = selection;
-    // Nothing matched `selection` (model no longer offered): adopt what the select fell back to.
-    if (select.value && select.value !== selection) selection = select.value;
-    select.addEventListener('change', () => setSelection(select.value));
+    closeOpenAgentPicker(slot);
+    const hadFocus = slot.contains(document.activeElement);
+    if (!choice) { slot.innerHTML = ''; continue; }
+    const { offered, agent, model } = choice;
+    const picker = renderAgentPicker(name, agent, running, objectiveAgentOptions(offered), null, {
+      menu: objectiveAgentMenu(offered, { agent, model, effort: sentEffort() }),
+      triggerClass: 'task-chat-model-trigger',
+    });
+    slot.innerHTML = `<div class="chat-model-selector" data-selection="${escapeAttr(selection)}">`
+      + `<label id="${id}-label" for="${id}-trigger">${escapeAttr(t('field.model'))}</label>${picker}</div>`;
+    const trigger = mountAgentPicker(slot.querySelector('.agent-picker'), {
+      labelId: `${id}-label`,
+      triggerId: `${id}-trigger`,
+      hint: t('taskChat.modelHint'),
+      // A provider row brings the model and level its flyouts check, a model row its checked
+      // level, a level row itself (task-board.js initAgentPicker()).
+      onPick: (picked, { model: pickedModel, effort: level } = {}) => {
+        if (pickedModel) setSelection(`${picked}:${pickedModel}`, { effort: level ?? null, focus: slotSel });
+      },
+    });
+    if ((hadFocus || focus === slotSel) && trigger && !trigger.disabled) trigger.focus({ preventScroll: true });
   }
   syncStartGate();
+}
+
+// The Model picker whose menu is open (its list sits on <body> meanwhile), else null.
+function openModelPicker() {
+  return root ? [...root.querySelectorAll('.agent-picker')].find(p => p._portaledDropdown) || null : null;
 }
 
 // The sticky choice, read back by pickSelection() on the next open.
@@ -770,15 +956,16 @@ function rememberSelection() {
   try { localStorage.setItem(MODEL_STORAGE_KEY, selection); } catch { /* private mode */ }
 }
 
-function setSelection(value, { remember = true } = {}) {
+// `effort` (TPT9551) is the level picked with `value` (a level, 'inherit' or null). Left out, a
+// chat keeps the level it has — for another agent, as far as that agent takes it — and a chat not
+// started yet without a pick keeps following the agent's remembered level. `focus`: renderSelector().
+function setSelection(value, { remember = true, effort: level, focus = '' } = {}) {
+  if (level !== undefined) effort = level;
+  else if (effort !== undefined && value.split(':')[0] !== selection.split(':')[0]) effort = chatEffort(value, effort, EFFORT_LEVELS);
   selection = value;
   launchMissed = ''; // a model is chosen now; the missed preselection no longer applies
   if (remember) rememberSelection();
-  for (const [, id] of SELECTOR_SLOTS) {
-    const select = root && root.querySelector(`#${id}`);
-    if (select && select.value !== value) select.value = value;
-  }
-  syncStartGate();
+  renderSelector({ focus });
 }
 
 // ── Start gate ──
@@ -833,6 +1020,8 @@ function beginChat() {
   historyError = '';
   launchMissed = '';
   rememberSelection(); // the model Start chat ran on is the next open's default (a preselection was not saved yet)
+  // (TPT9551) The chat keeps the level it starts at: a level remembered later moves it no more.
+  effort = sentEffort();
   // The server lists a task chat once its start is accepted, before the CLI reports a session.
   listOnTurn = chat.kind === 'task';
   syncStartGate();
@@ -895,9 +1084,10 @@ function launchModelName(raw) {
 }
 
 // A history pick continues that saved session: its historyId goes instead of the model.
+// (TPT9551) The effort picked with the model goes beside it (null: none, the server's default).
 function sendStartFrame(historyId = '') {
   const type = isProjectChat() ? WS_SEND_TYPES.START_PROJECT_CHAT : WS_SEND_TYPES.START_TASK_CHAT;
-  wsSend(ws, type, historyId ? { historyId } : { model: selection || undefined });
+  wsSend(ws, type, historyId ? { historyId } : { model: selection || undefined, effort: sentEffort() });
 }
 
 // ── History picker (TPT539) ──
@@ -1041,7 +1231,12 @@ function applyResumed(msg) {
   messages = visibleHistory(msg.messages);
   messages.push(resumedIndicator({ provider: msg.provider, transcriptUnavailable: msg.transcriptUnavailable }));
   if (msg.title) applyProjectChatTitle(msg.title);
-  if (msg.objectiveSelection) applyProviders(providers, msg.objectiveSelection);
+  // (TPT9551) The saved session runs the model it was recorded with, at the effort the server
+  // names beside it (none: its default).
+  if (msg.objectiveSelection) {
+    effort = msg.objectiveEffort ?? null;
+    applyProviders(providers, msg.objectiveSelection);
+  }
   running = false;
   renderTranscript();
   syncComposer();
@@ -1605,7 +1800,7 @@ function submitDialog(el, m, dialog) {
   if (!ws || widgetState(m, dialog) !== 'open') return;
   const submission = readDialog(el, dialog);
   if (!submission) return;
-  wsSend(ws, WS_SEND_TYPES.TASK_CHAT_ANSWER, { ...submission, model: selection || undefined });
+  wsSend(ws, WS_SEND_TYPES.TASK_CHAT_ANSWER, { ...submission, model: selection || undefined, effort: sentEffort() });
   // The server stores the same answer and starts the turn; show both right away. The dialog,
   // locked with the picks, stands for the answer: no user turn of its own under it.
   dialog.answer = localAnswer(dialog, submission);
@@ -1753,7 +1948,6 @@ function syncComposer() {
   const input = root.querySelector('.task-chat-input');
   const send = root.querySelector('.task-chat-send');
   const stop = root.querySelector('.task-chat-stop');
-  const select = root.querySelector('#task-chat-model-select');
   voiceRecorder?.setLocked(!connected || running || awaitingStart || resuming);
   send.hidden = running;
   stop.hidden = !running;
@@ -1763,7 +1957,9 @@ function syncComposer() {
   uploading.hidden = uploadsPending === 0;
   uploading.textContent = uploadsPending ? t('taskChat.embed.uploading') : '';
   root.querySelector('.task-chat-hint').hidden = uploadsPending > 0;
-  if (select) select.disabled = running;
+  // (TPT9551) The Model pickers lock while a turn runs: a model or effort picked now would apply
+  // to no turn, and the server refuses a switch mid-turn.
+  if (selectorLocked !== null && selectorLocked !== running) renderSelector();
   // No composer until there is a chat to type into: while the first connect is still deciding
   // between restore and the start gate, and while the gate is up.
   root.querySelector('.task-chat-panel').classList.toggle('task-chat-panel--connecting', !connected && !messages.length);
@@ -1783,7 +1979,7 @@ function sendMessage() {
   pushMessage({ role: 'user', content: text });
   pushMessage({ role: 'assistant', content: '', streaming: true });
   setRunning(true);
-  wsSend(ws, WS_SEND_TYPES.TASK_CHAT_MESSAGE, { content: text, model: selection || undefined });
+  wsSend(ws, WS_SEND_TYPES.TASK_CHAT_MESSAGE, { content: text, model: selection || undefined, effort: sentEffort() });
   clearDraft();
 }
 
@@ -1809,6 +2005,7 @@ function connect() {
   sawReset = false;
   ended = false;
   resetSelection = '';
+  resetEffort = null;
   pendingAnswer = null;
   awaitingStart = false;
   starting = false;
@@ -1921,6 +2118,8 @@ function handleFrame(msg) {
     case WS_RECV_TYPES.CHAT_HISTORY_RESET: {
       sawReset = true;
       resetSelection = msg.objectiveSelection || '';
+      // (TPT9551) The effort that session runs at, picked with its model; null: the server's default.
+      resetEffort = msg.objectiveEffort ?? null;
       // History without even the generated seed is a session that cannot continue.
       if (!msg.running && !(Array.isArray(msg.messages) && msg.messages.length)) wantFresh = true;
       messages = visibleHistory(msg.messages);
@@ -1943,6 +2142,8 @@ function handleFrame(msg) {
     // Last frame of every connect, fresh or reattached — the point where both are known.
     case 'config': {
       setConnected(true);
+      // (TPT9551) An existing chat shows and keeps the effort its session runs at, as its model.
+      if (sawReset) effort = resetEffort;
       applyProviders(
         Array.isArray(msg.objectiveProviders) ? msg.objectiveProviders : providers,
         sawReset ? resetSelection : '',

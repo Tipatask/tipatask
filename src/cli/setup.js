@@ -1362,8 +1362,10 @@ async function main() {
   if (presetSeedProblem) {
     console.log(`\n  ${RED}${BOLD}Starter tasks were not fully seeded${RESET}`);
     console.log(`  ${RED}${presetSeedProblem}${RESET}`);
-    console.log(`  ${RED}Those tasks exist only as blank "New task" placeholders and cannot be started by an agent.${RESET}`);
-    console.log(`  ${DIM}Re-run \`npm run setup\` to seed them again, or delete/finalize them from the task board.${RESET}`);
+    // (TPT9590) Setup seeds starter tasks only into a project it creates (selectedPreset stays
+    // 'none' for an existing one), and the board hides the unfinished reservation rows, so
+    // neither running setup again nor the board brings them back.
+    console.log(`  ${DIM}Plan the missing tasks in the Task App with Create ▸ New Objective. Running setup again does not create them for this project.${RESET}`);
   }
 
   console.log(`\n  Run ${CYAN}node todo-server.js${RESET} to start.\n`);

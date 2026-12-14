@@ -41,5 +41,5 @@ export function shouldRefreshProviders({ providers, lastFetchedAt, now, inFlight
 // per-provider field (defaultModel, models, reason, …) so a change that only touches a default
 // model — an Edit Agents model pick — still counts as a change.
 export function providersSignature(payload) {
-  return JSON.stringify([payload && payload.objectiveProviders, (payload && payload.objectiveSelection) || '']);
+  return JSON.stringify([payload?.objectiveProviders, payload?.objectiveSelection || '', payload?.projectPath || '']);
 }

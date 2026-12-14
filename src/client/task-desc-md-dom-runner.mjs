@@ -181,12 +181,13 @@ try {
   cardHost.innerHTML = renderCard(task('TPT1'), { proposal: { rootClass: 'new-task' } });
   assert.deepEqual(classes(cardHost.querySelector('.card-desc')), ['card-desc', SHARED, 'preview-desc']);
 
-  // 2. The editable modal: the same markup in a box with the same class; the display is the
-  // editor trigger.
+  // 2. The editable modal: the same markup in a box with the same class; a click on the display
+  // opens the editor, and (TPT9613) it stays text — no button role of its own.
   await board.openTaskEditModal('TPT1');
   assert.deepEqual(classes(display()), ['modal-desc-display', SHARED]);
   assert.equal(display().id, 'modal-desc-display');
-  assert.equal(display().getAttribute('role'), 'button');
+  assert.equal(display().hasAttribute('data-click-to-edit'), true);
+  assert.equal(display().hasAttribute('role'), false);
   assert.deepEqual(rendered(display()), EXPECTED);
 
   // 3. Click-to-edit swaps in the textarea with the raw Markdown; leaving it swaps the rendered
@@ -225,7 +226,7 @@ try {
   // Locked while the files are still held over it: the drop is left alone and the mark is cleared.
   setStatus('in_progress');
   assert.equal(display().classList.contains('field-locked'), true);
-  assert.equal(display().hasAttribute('role'), false, 'a locked description is no editor trigger');
+  assert.equal(display().hasAttribute('data-click-to-edit'), false, 'a locked description is no editor trigger');
   assert.equal(drag(display(), 'drop').defaultPrevented, false);
   assert.deepEqual(classes(display()), ['modal-desc-display', SHARED, 'field-locked']);
   await settle();
@@ -242,7 +243,7 @@ try {
   // takes no file.
   await board.openTaskEditModal('LOCKED');
   assert.deepEqual(classes(display()), ['modal-desc-display', SHARED, 'field-locked']);
-  assert.equal(display().hasAttribute('role'), false);
+  assert.equal(display().hasAttribute('data-click-to-edit'), false);
   assert.equal(display().hasAttribute('tabindex'), false);
   assert.deepEqual(rendered(display()), EXPECTED);
   click(display().querySelector('ol > li'));
@@ -262,7 +263,7 @@ try {
   await board.openTaskEditModal('OTHER');
   assert.equal(modal().querySelector('.modal-readonly-banner') !== null, true);
   assert.deepEqual(classes(display()), ['modal-desc-display', SHARED, 'field-locked']);
-  assert.equal(display().hasAttribute('role'), false);
+  assert.equal(display().hasAttribute('data-click-to-edit'), false);
   assert.deepEqual(rendered(display()), EXPECTED);
   click(display().querySelector('ol > li'));
   assert.equal(editor() === null, true);
@@ -285,8 +286,8 @@ try {
   assert.deepEqual(rendered(side('new')).inlineCode, ['node scripts/run-tests.js', '--no-git --dry-run', 'src/client/styles.css']);
   const added = side('new').querySelector('ins.diff-added');
   assert.equal(added !== null && added.closest('code') !== null, true, 'the added word is marked inside its chip');
-  assert.equal(side('old').hasAttribute('role'), false, 'CURRENT is no editor trigger');
-  assert.equal(side('new').getAttribute('role'), 'button');
+  assert.equal(side('old').hasAttribute('data-click-to-edit'), false, 'CURRENT is no editor trigger');
+  assert.equal(side('new').hasAttribute('data-click-to-edit'), true);
   click(side('new').querySelector('ol > li'));
   ta = editor();
   assert.equal(ta !== null, true);

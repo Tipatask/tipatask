@@ -6,8 +6,9 @@
 // `[filename](url)` markdown link in the host's textarea, not inline content. A coding agent gets
 // the file itself at session start: task-agent/file-attach.js (C1247) downloads every linked file.
 
+import { attachmentFromUrl } from './attachment-markup.js';
 import { api } from './api-client.js';
-import { insertAtCursor, showToast } from './utils.js';
+import { insertAtCursor, projectHeader, showToast } from './utils.js';
 import { t } from './i18n.js';
 
 const MAX_FILE_BYTES = 1024 * 1024; // 1 MB — mirrors api/src/routes/files.js MAX_FILE_BYTES
@@ -87,26 +88,47 @@ export async function uploadAttachmentFile(file, target, { taskKey = null } = {}
   }
 }
 
-// One delegated document-level click handler for every rendered file-attachment link. There is
-// no global anchor handler anywhere else in the app, so an unhandled click would navigate the
-// Electron renderer itself away from the app instead of downloading. Idempotent — safe to call
-// on every render cycle.
+// (TPT9605) The file name a download names in its Content-Disposition (`filename*` before
+// `filename`), or ''. An attachment link's own text need not be a file name ("Release notes").
+export function dispositionFilename(header) {
+  if (typeof header !== 'string') return '';
+  const encoded = /\bfilename\*\s*=\s*([\w-]+)'[^']*'([^;]+)/i.exec(header);
+  if (encoded && /^utf-8$/i.test(encoded[1])) {
+    try { return decodeURIComponent(encoded[2].trim()); } catch { /* fall back to filename= */ }
+  }
+  const plain = /\bfilename\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;\s]+))/i.exec(header);
+  return plain ? (plain[1] ?? plain[2]).replace(/\\(.)/g, '$1') : '';
+}
+
+// Outside a chat drawer, download the same-origin response inside the signed-in window.
 let _fileLinkHandlerBound = false;
 export function ensureFileLinkHandler() {
   if (_fileLinkHandlerBound) return;
   _fileLinkHandlerBound = true;
-  document.addEventListener('click', (e) => {
-    const link = e.target.closest?.('a.file-attachment-link');
-    if (!link) return;
-    // (TPT9411) A project artifact chip downloads in this window (`download`, attachment-markup.js):
-    // its address needs the window's own project session, which the system browser lacks.
-    if (link.hasAttribute('download')) return;
-    e.preventDefault();
-    const href = link.href;
-    if (window.electronAPI?.openExternal) {
-      window.electronAPI.openExternal(href);
-    } else {
-      window.open(href, '_blank');
+  const download = async (event) => {
+    if (event.type === 'auxclick' && event.button !== 1) return;
+    const link = event.target.closest?.('a.file-attachment-link');
+    if (!link || event.defaultPrevented || link.hasAttribute('download')) return;
+    event.preventDefault();
+    const ref = attachmentFromUrl(link.getAttribute('href'));
+    if (ref?.kind !== 'file') return;
+    try {
+      const response = await fetch(ref.href, { headers: projectHeader() });
+      if (!response.ok) throw new Error(String(response.status));
+      const save = document.createElement('a');
+      save.download = dispositionFilename(response.headers.get('Content-Disposition'))
+        || link.title || link.textContent.trim() || t('embed.strip.file');
+      const url = URL.createObjectURL(await response.blob());
+      try {
+        save.href = url;
+        save.click();
+      } finally {
+        setTimeout(() => URL.revokeObjectURL(url), 0);
+      }
+    } catch {
+      showToast(t('toast.fileDownloadFailed'), 'error');
     }
-  });
+  };
+  document.addEventListener('click', download);
+  document.addEventListener('auxclick', download);
 }

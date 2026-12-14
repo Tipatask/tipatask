@@ -10,6 +10,7 @@ import { sessionButtonMode, SESSION_BUTTON_MODES } from './session-button-state.
 import { hasTaskSession } from './dependency-status.js';
 import { escapeAttr, insertAtCursor, setValueKeepingCaret, caretMapper, renderMarkdown, renderSprintCombobox, initSprintCombobox, showToast, showBoardLoader, hideBoardLoader, showActionBanner, hideActionBanner, taskOpenErrorLabel, sprintRecordMax } from './utils.js';
 import { api, isTransportError, errorDetail } from './api-client.js';
+import { loadTaskForAction } from './task-fetch.js';
 import { isTaskDiscussing, lockIntentOf, lockMessageKey } from './discuss-lock.js';
 import { taskEditLockKey, isTaskEditRefusal } from './task-edit-rule.js';
 import { buildMentionCandidates, highlightMentionsInHtml, AGENT_HANDLES } from './mention-highlight.js';
@@ -33,7 +34,7 @@ import { activateDialogFocus } from './dialog-focus.js';
 import { openImageLightbox, isImageLightboxOpen } from './image-lightbox.js';
 import { embedMenuHtml, attachEmbedMenu, attachFileDrop, closeOpenEmbedMenu, renderAttachmentStrip } from './embed-menu.js';
 import { stripPendingImageRefsAt } from './task-chat-model.js';
-import { tidyImageBlocks } from './attachment-markup.js';
+import { findPendingImageRefs, tidyImageBlocks } from './attachment-markup.js';
 import { isTaskKeyLike } from '../server/task-key-format.js';
 
 let commands;
@@ -516,8 +517,8 @@ function _renderDescriptionHtml(raw) {
 // becomes a token while `render` runs, then an <img> of this page's own blob URL (nothing else is
 // let through). replaceModalImageBlobUrl() swaps the real URL in once the board socket answers.
 // (TPT9411) The <img> sits in the image block every rendered image gets (attachment-markup.js), on
-// lines of its own, so it does not jump to a new line when the upload lands.
-const _PENDING_IMAGE_REF_RE = /!\[[^\]\n]*\]\((blob:[^)\s]+)\)/g;
+// lines of its own, so it does not jump to a new line when the upload lands. findPendingImageRefs()
+// (attachment-markup.js) finds the placeholders in time linear in the description.
 function _ownBlobUrl(url) {
   try {
     const parsed = new URL(url);
@@ -528,11 +529,16 @@ function _ownBlobUrl(url) {
 }
 function _withPendingImages(raw, render) {
   const blobs = [];
-  const text = String(raw || '').replace(_PENDING_IMAGE_REF_RE, (match, url) => {
-    if (!_ownBlobUrl(url)) return match;
-    blobs.push(url);
-    return `TIPATASKPENDINGIMAGE${blobs.length - 1}X`;
-  });
+  const source = String(raw || '');
+  let text = '';
+  let kept = 0;
+  for (const ref of findPendingImageRefs(source)) {
+    if (!_ownBlobUrl(ref.url)) continue;
+    blobs.push(ref.url);
+    text += source.slice(kept, ref.index) + `TIPATASKPENDINGIMAGE${blobs.length - 1}X`;
+    kept = ref.end;
+  }
+  text += source.slice(kept);
   let html = render(text);
   blobs.forEach((url, i) => {
     html = html.split(`TIPATASKPENDINGIMAGE${i}X`).join(`<span class="md-image"><img class="modal-desc-pending-image" src="${escapeAttr(url)}" alt=""></span>`);
@@ -1175,6 +1181,7 @@ export function closeTaskEditModal(force = false, { keepRail = false } = {}) {
   closeOpenEmbedMenu(); // (TPT9346) the description's Embed menu and its document listeners
   document.body.classList.remove('task-modal-rail');
   const el = document.getElementById('task-edit-modal');
+  if (el) commands.closeOpenAgentPicker(el);
   if (el) { el.hidden = true; el.innerHTML = ''; delete el.dataset.taskId; delete el.dataset.pane; }
   clearTimeout(_modalState._diffTimer); // C1095 — no stray live-diff recompute after close
   _removeMentionDropdown();
@@ -1264,6 +1271,19 @@ export async function requestCloseTaskEditModal() {
   return true;
 }
 
+// (TPT9583) The workspace ✕. On the Chat pane it is the chat's own close control: the mounted chat
+// (task-chat.js mount() handle, requestClose()) may ask whether to end its session too, then closes
+// the workspace through requestCloseTaskEditModal() and ends the session only if the workspace did
+// close. Alt / Option held asks again over a remembered answer. On the other panes, and for Escape
+// and a backdrop click on every pane, the workspace closes as before and the chat keeps running.
+function _requestCloseFromCloseButton(event) {
+  const chat = _modalState?.pane === 'chat' ? _modalState.panes?.chat : null;
+  if (typeof chat?.requestClose === 'function') {
+    return chat.requestClose(() => requestCloseTaskEditModal(), { askAgain: !!event?.altKey });
+  }
+  return requestCloseTaskEditModal();
+}
+
 // (C1245) Pure option-builders shared by _renderTaskEditModal and the New Task
 // form (renderNewTaskForm) — extracted so both surfaces stay in sync instead of
 // drifting apart. Kept string-identical to what they replaced in the modal.
@@ -1273,10 +1293,11 @@ export function _statusOptionsHtml(selected) {
   if (!names.length) {
     // Cold-boot guard: registry not loaded yet. Never emit an empty <select>.
     const fallback = startName() || 'pending';
-    return `<option value="${fallback}" selected>${statusLabel(fallback)}</option>`;
+    return `<option value="${escapeAttr(fallback)}" selected>${escapeAttr(statusLabel(fallback))}</option>`;
   }
+  // A status name is free text a project admin stores: escaped as the option's value and text.
   return names.map(s =>
-    `<option value="${s}"${s === selected ? ' selected' : ''}>${statusLabel(s)}</option>`
+    `<option value="${escapeAttr(s)}"${s === selected ? ' selected' : ''}>${escapeAttr(statusLabel(s))}</option>`
   ).join('');
 }
 
@@ -1312,10 +1333,6 @@ function _effortOptionsHtml(draft) {
   const cur = draft.effort || (pi ? '' : DEFAULT_EFFORT);
   const placeholder = pi ? `<option value="" disabled${cur ? '' : ' selected'}>${escapeAttr(t('agent.chooseEffort'))}</option>` : '';
   return placeholder + EFFORT_LEVELS.map(v => `<option value="${v}"${cur === v ? ' selected' : ''}>${escapeAttr(t(EFFORT_LABELS[v]))}</option>`).join('');
-}
-
-export function piEffortFieldHtml(effort) {
-  return `<label class="modal-field-row">${escapeAttr(t('agent.piEffort'))} <select class="pi-effort-select">${_effortOptionsHtml({ agentAssignee: 'pi', effort })}</select></label>`;
 }
 
 // (TPT95) Codex-only browser-tools MCP presets row. Checked state comes from
@@ -1368,11 +1385,25 @@ function _syncCowboyModeRow(modal, draft) {
   box.value = bypass ? normalizeCowboyScope(draft.cowboyMode) : 'disabled';
 }
 
+// (TPT9613) The pencil of a card's Edit action (task-card.js), on the buttons that open the title and
+// description editors.
+const _EDIT_FIELD_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 13h10"/><path d="M4 10.5V12h1.5l7-7-1.5-1.5-7 7Z"/><path d="m10.5 4 1.5-1.5 1.5 1.5L12 5.5"/></svg>';
+
+// (TPT9613) "Edit title" (the compare view's PROPOSED title) or "Edit description": a button that
+// opens that field's editor, so the field itself stays text a screen reader reads. Its visible text
+// is its whole name — speech input users say what they see. `hidden` while the field is locked;
+// _applyModalLockState() and _syncDescEmbed() keep it in step afterwards.
+function _editFieldButtonHtml(field, hidden = false) {
+  const label = t(field === 'title' ? 'modal.editTitle' : 'modal.editDescription');
+  return `<button type="button" class="modal-edit-btn" data-edit-field="${field}"${hidden ? ' hidden' : ''}>${_EDIT_FIELD_SVG}<span class="modal-edit-btn-label">${escapeAttr(label)}</span></button>`;
+}
+
 function _renderTaskEditModal() {
   const modal = document.getElementById('task-edit-modal');
   if (!modal) return;
   _modalState._permissionModeSelect?.destroy();
   closeOpenEmbedMenu(); // (TPT9346) the description's Embed menu lives on <body>
+  commands.closeOpenAgentPicker(modal);
   _modalState._descEditor = null;
   _modalState._descPickerOpen = false;
   const { draft } = _modalState;
@@ -1453,11 +1484,18 @@ function _renderTaskEditModal() {
   // both columns, right-aligned below the PROPOSED one, so the two descriptions keep one height;
   // none for a read-only task. _syncDescEmbed() hides it while the description is locked. Wired
   // in _attachModalHandlers().
+  // (TPT9613) The rendered title and description stay text a screen reader reads; a click on them
+  // still opens their editor (data-click-to-edit, set while they are editable), and a real Edit
+  // title / Edit description button does the same from the keyboard. Edit title ends the PROPOSED
+  // column's label row, above the title; Edit description leads the row under the description,
+  // before File.
   const descEmbedHtml = readOnly ? '' : `
     <div class="modal-desc-embed">
       <span class="modal-desc-embed-status" role="status" aria-live="polite" hidden></span>
+      ${_editFieldButtonHtml('description', !canEditText)}
       ${embedMenuHtml({ title: t('modal.embedTooltip') })}
     </div>`;
+  const clickToEdit = canEditText ? ' data-click-to-edit' : '';
   const titleDescHtml = isDiffMode ? `
     <div class="diff-header-row">
       <div class="diff-col" data-diff-side="old">
@@ -1466,17 +1504,17 @@ function _renderTaskEditModal() {
         <div class="modal-desc-display task-desc-md" data-diff-side="old"></div>
       </div>
       <div class="diff-col" data-diff-side="new">
-        <div class="diff-col-label">${escapeAttr(t('diff.proposed'))}<span class="diff-change-badge" hidden></span></div>
-        <div class="diff-title-display" data-diff-side="new"${canEditText ? ` role="button" tabindex="0" aria-label="${escapeAttr(t('modal.editTitle'))}"` : ''}></div>
+        <div class="diff-col-label">${escapeAttr(t('diff.proposed'))}<span class="diff-change-badge" hidden></span>${readOnly ? '' : _editFieldButtonHtml('title', !canEditText)}</div>
+        <div class="diff-title-display" data-diff-side="new"${clickToEdit}></div>
         <input class="modal-title-input" type="text" aria-label="${escapeAttr(t('field.title'))}" value="${escapeAttr(draft.title)}" hidden>
-        <div class="modal-desc-display task-desc-md" data-diff-side="new"${canEditText ? ` role="button" tabindex="0" aria-label="${escapeAttr(t('modal.editDescription'))}"` : ''}></div>
+        <div class="modal-desc-display task-desc-md" data-diff-side="new"${clickToEdit}></div>
       </div>
     </div>
     ${descEmbedHtml}
     <div class="diff-meta-row" hidden></div>
   ` : `
     <input class="modal-title-input" type="text" aria-label="${escapeAttr(t('field.title'))}" value="${escapeAttr(draft.title)}">
-    <div class="modal-desc-display task-desc-md" id="modal-desc-display"${canEditText ? ` role="button" tabindex="0" aria-label="${escapeAttr(t('modal.editDescription'))}"` : ''}>${_renderDescriptionHtml(draft.description)}</div>
+    <div class="modal-desc-display task-desc-md" id="modal-desc-display"${clickToEdit}>${_renderDescriptionHtml(draft.description)}</div>
     <button type="button" class="modal-desc-toggle" aria-controls="modal-desc-display" aria-expanded="false" hidden><span class="modal-desc-toggle-label">${t('modal.showDescription')}</span>${_CITATION_CHEVRON_SVG}</button>
     ${descEmbedHtml}
   `;
@@ -1613,7 +1651,8 @@ function _applyModalDiffHighlights(modal) {
   const { compareTask, draft } = _modalState;
   if (!compareTask) return;
 
-  // Title — plain text, no rendering step, both sides highlighted directly.
+  // Title — plain text, no rendering step, both sides highlighted directly. (TPT9612) Its changed
+  // words are <del> / <ins>, like the description's below, so a screen reader can tell them too.
   const titleOps = diffWords(compareTask.title || '', draft.title || '');
   const { oldRanges: titleOldRanges, newRanges: titleNewRanges } = opsToRanges(titleOps);
   const oldTitleEl = modal.querySelector('.diff-title-display[data-diff-side="old"]');
@@ -1621,10 +1660,10 @@ function _applyModalDiffHighlights(modal) {
   const emptyHtml = () => `<span class="diff-empty">${escapeAttr(t('diff.empty'))}</span>`;
   if (oldTitleEl) {
     oldTitleEl.classList.remove('diff-raw-mode');
-    oldTitleEl.innerHTML = highlightPlainText(compareTask.title || '', titleOldRanges, 'diff-removed') || emptyHtml();
+    oldTitleEl.innerHTML = highlightPlainText(compareTask.title || '', titleOldRanges, 'diff-removed', 'del') || emptyHtml();
   }
   if (newTitleEl) {
-    newTitleEl.innerHTML = highlightPlainText(draft.title || '', titleNewRanges, 'diff-added') || emptyHtml();
+    newTitleEl.innerHTML = highlightPlainText(draft.title || '', titleNewRanges, 'diff-added', 'ins') || emptyHtml();
   }
 
   // Description — render markdown fresh on both sides, then diff the RENDERED TEXT
@@ -1650,6 +1689,7 @@ function _applyModalDiffHighlights(modal) {
   }
 
   _updateModalDiffBadgeAndMeta(modal);
+  _fitDiffDescriptions(modal); // (TPT9615) the descriptions' floors follow their new content
 }
 
 // ── Live (debounced) recompute while the user is actively typing. Only touches the
@@ -1666,7 +1706,7 @@ function _scheduleModalDiffRecompute(modal, { title, description } = {}) {
       if (oldTitleEl) {
         const ops = diffWords(_modalState.compareTask.title || '', _modalState.draft.title || '');
         const { oldRanges } = opsToRanges(ops);
-        oldTitleEl.innerHTML = highlightPlainText(_modalState.compareTask.title || '', oldRanges, 'diff-removed')
+        oldTitleEl.innerHTML = highlightPlainText(_modalState.compareTask.title || '', oldRanges, 'diff-removed', 'del')
           || `<span class="diff-empty">${escapeAttr(t('diff.empty'))}</span>`;
       }
     }
@@ -1689,8 +1729,9 @@ function _switchOldSideToRawMode(modal) {
   const ops = diffWords(rawOld, rawNew);
   const { oldRanges } = opsToRanges(ops);
   oldDescEl.classList.add('diff-raw-mode');
-  oldDescEl.innerHTML = highlightPlainText(rawOld, oldRanges, 'diff-removed')
+  oldDescEl.innerHTML = highlightPlainText(rawOld, oldRanges, 'diff-removed', 'del')
     || `<span class="diff-empty">${escapeAttr(t('diff.empty'))}</span>`;
+  _fitDiffDescriptions(modal); // (TPT9615) the raw text's floor, not the rendered one's
 }
 
 // ── Compact "what else changed" row (tags/dependencies/sprint) + the change-count
@@ -1713,21 +1754,32 @@ function _updateModalDiffBadgeAndMeta(modal) {
   }
 }
 
+// (TPT9611) One removed or added tag or dependency chip of the meta row. Its state is drawn (a
+// struck-through red tint, a ringed green one) and also written: a visually hidden "Removed:" or
+// "Added:" in the project language opens the chip, so a screen reader reads "Removed: billing",
+// not a bare name it cannot tell from the added ones. .visually-hidden takes no room, so the chip
+// draws only the name and keeps its size and wrapping.
+function _diffChipHtml(name, removed) {
+  const cls = removed ? 'tag-diff-removed' : 'tag-diff-added';
+  const state = t(removed ? 'diff.chipRemoved' : 'diff.chipAdded');
+  return `<span class="tag-chip ${cls}"><span class="visually-hidden">${escapeAttr(state)} </span>${escapeAttr(name)}</span>`;
+}
+
 function _renderDiffMetaRow(modal, summary) {
   const row = modal.querySelector('.diff-meta-row');
   if (!row) return;
   const parts = [];
   if (summary.tags.added.length || summary.tags.removed.length) {
     const chips = [
-      ...summary.tags.removed.map(tag => `<span class="tag-chip tag-diff-removed">${escapeAttr(tag)}</span>`),
-      ...summary.tags.added.map(tag => `<span class="tag-chip tag-diff-added">${escapeAttr(tag)}</span>`),
+      ...summary.tags.removed.map(tag => _diffChipHtml(tag, true)),
+      ...summary.tags.added.map(tag => _diffChipHtml(tag, false)),
     ].join('');
     parts.push(`<div class="diff-meta-item"><span class="diff-meta-label">${escapeAttr(t('field.tags'))}</span>${chips}</div>`);
   }
   if (summary.dependencies.added.length || summary.dependencies.removed.length) {
     const chips = [
-      ...summary.dependencies.removed.map(id => `<span class="tag-chip tag-diff-removed">${escapeAttr(id)}</span>`),
-      ...summary.dependencies.added.map(id => `<span class="tag-chip tag-diff-added">${escapeAttr(id)}</span>`),
+      ...summary.dependencies.removed.map(id => _diffChipHtml(id, true)),
+      ...summary.dependencies.added.map(id => _diffChipHtml(id, false)),
     ].join('');
     parts.push(`<div class="diff-meta-item"><span class="diff-meta-label">${escapeAttr(t('field.dependencies'))}</span>${chips}</div>`);
   }
@@ -1789,18 +1841,13 @@ function _agentPickerHtml(draft) {
 // effort), and an unlocked trigger is described by the flyout hint (also its title, after a Pi pin
 // hint). A pick goes to the handler _attachModalHandlers() keeps on _modalState.
 function _wireModalAgentPicker(picker) {
-  if (!picker) return;
-  const trigger = picker.querySelector('.agent-picker-trigger');
-  if (trigger) {
-    trigger.id = 'modal-agent-trigger';
-    trigger.setAttribute('aria-labelledby', 'modal-agent-label modal-agent-trigger');
-    if (!picker.classList.contains('agent-picker--disabled')) {
-      trigger.setAttribute('aria-describedby', 'modal-agent-hint');
-      trigger.title = [trigger.title, t('modal.agentHint')].filter(Boolean).join('\n');
-    }
-  }
-  picker.querySelector('.agent-picker-dropdown')?.setAttribute('aria-labelledby', 'modal-agent-label');
-  commands.initAgentPicker(picker, { onChange: (value, pick) => _modalState?._onAgentPick?.(value, pick) });
+  commands.mountAgentPicker(picker, {
+    labelId: 'modal-agent-label',
+    triggerId: 'modal-agent-trigger',
+    hint: picker?.classList.contains('agent-picker--disabled') ? '' : t('modal.agentHint'),
+    hintId: 'modal-agent-hint',
+    onPick: (value, pick) => _modalState?._onAgentPick?.(value, pick),
+  });
 }
 
 // (TPT9457) Re-renders the Agent field from the draft: after a pick (initAgentPicker() repaints
@@ -1811,6 +1858,7 @@ function _syncModalAgentPicker(modal, { refresh = false } = {}) {
   const old = modal?.querySelector('.agent-picker[data-name="agentAssignee"]');
   if (!old || !_modalState) return;
   if (refresh && old._portaledDropdown) return;
+  commands.closeOpenAgentPicker(old);
   const hadFocus = old.contains(document.activeElement);
   const tmp = document.createElement('div');
   tmp.innerHTML = _agentPickerHtml(_modalState.draft);
@@ -1823,10 +1871,74 @@ function _syncModalAgentPicker(modal, { refresh = false } = {}) {
 // (C1505/TPT9457) Fresh project defaults or the live model registry: the Agent menu re-renders
 // (its "Project default" rows and model lists) and the Design mode / Browser tools rows follow the
 // agent.
-function _refreshModalAgentFields(modalEl) {
+function _refreshModalAgentFields(modalEl, { refresh = true } = {}) {
   if (!modalEl || !_modalState) return;
-  _syncModalAgentPicker(modalEl, { refresh: true });
+  _syncModalAgentPicker(modalEl, { refresh });
   _applyModalAgentModelVisibility(modalEl, _modalState.draft.agentAssignee || '', _modalState.draft, _modalState.projectConfig || {}, { hideBrowserTools: !!_modalState.callbacks.preloadedTask });
+}
+
+// A confirmed Start updates the Agent field and both save baselines. Keep every other draft
+// field and its DOM intact, including a description editor with a live selection or upload.
+export function applyTaskStartAgentPatch({ id, ...fields }) {
+  if (_modalState?.taskId !== id || _modalState.callbacks.preloadedTask) return;
+  Object.assign(_modalState.draft, fields);
+  Object.assign(_modalState.original, fields);
+  Object.assign(_modalState.lastSaved, fields);
+  const modal = document.getElementById('task-edit-modal');
+  if (!modal) return;
+  _refreshModalAgentFields(modal, { refresh: false });
+  _syncModalStartVisibility();
+  _modalUpdateButtonStates(modal.querySelector('.btn-modal-save'), modal.querySelector('.btn-modal-reset'));
+}
+
+const LIVE_TASK_EDIT_FIELDS = ['status', 'title'];
+
+// Rebase the status and the workspace header's title without remounting the form or its panes.
+// A save/reset uses the latest server values as its baseline even if the user edited one of them.
+export async function refreshTaskEditSnapshot(update) {
+  const st = _modalState;
+  if (!st || st.cachedForEdit || st.callbacks.preloadedTask || st.compareTask
+      || (update && update.id !== st.taskId)) return;
+  const request = st.taskRefreshRequest = {};
+  const task = update?.status ? update : (await loadTaskForAction(st.taskId, 'modal.errOpen')).task;
+  if (_modalState !== st || st.taskRefreshRequest !== request || task?.id !== st.taskId || !task.status) return;
+
+  const { draft, original, lastSaved } = st;
+  for (const field of LIVE_TASK_EDIT_FIELDS) {
+    if (task[field] === undefined) continue;
+    if (draft[field] === original[field]) draft[field] = task[field];
+    original[field] = lastSaved[field] = task[field];
+  }
+  const modal = document.getElementById('task-edit-modal');
+  if (!modal) return;
+  const titleInput = modal.querySelector('.modal-title-input');
+  if (titleInput) setValueKeepingCaret(titleInput, draft.title);
+  const headerTitle = modal.querySelector('.modal-head-title');
+  if (headerTitle && headerTitle.textContent !== draft.title) {
+    headerTitle.textContent = headerTitle.title = draft.title;
+  }
+  const select = modal.querySelector('.modal-status-select');
+  if (select && select.value !== draft.status) {
+    // A newly configured status may have arrived before the workflow registry refreshed.
+    if (![...select.options].some(option => option.value === draft.status)) {
+      const option = document.createElement('option');
+      option.value = draft.status;
+      option.textContent = statusLabel(draft.status);
+      select.append(option);
+    }
+    select.value = draft.status;
+    _syncModalStatusControls(modal, select);
+  }
+  _syncModalStartVisibility();
+  _modalUpdateButtonStates(modal.querySelector('.btn-modal-save'), modal.querySelector('.btn-modal-reset'));
+}
+
+function _syncModalStatusControls(modal, select) {
+  const { draft, _memberCombo } = _modalState;
+  select.style.setProperty('--status-color', statusColor(draft.status));
+  _applyModalLockState(modal, draft);
+  _syncModalAgentPicker(modal);
+  _memberCombo?.setDisabled(commands.isAgentLocked(draft.status) || _isModalReadOnly(draft));
 }
 
 // ── (C1470) Map a click inside the rendered .modal-desc-display onto an offset in
@@ -1904,30 +2016,17 @@ function _applyModalLockState(modal, draft) {
     titleInput.readOnly = locked;
     titleInput.classList.toggle('field-locked', locked);
   }
+  // (TPT9613) The description and the compare view's PROPOSED title are text in every state: no
+  // role, tab stop or name of their own. While editable a click on them opens their editor
+  // (data-click-to-edit), and their Edit button shows — Edit description through _syncDescEmbed()
+  // below, Edit title unless its input is up. Locked, neither does.
   if (descDisplay) {
     descDisplay.classList.toggle('field-locked', locked);
-    if (locked) {
-      descDisplay.removeAttribute('role');
-      descDisplay.removeAttribute('tabindex');
-      descDisplay.removeAttribute('aria-label');
-    } else {
-      descDisplay.setAttribute('role', 'button');
-      descDisplay.tabIndex = 0;
-      descDisplay.setAttribute('aria-label', t('modal.editDescription'));
-    }
+    descDisplay.toggleAttribute('data-click-to-edit', !locked);
   }
-  const diffTitleDisplay = modal.querySelector('.diff-title-display[data-diff-side="new"]');
-  if (diffTitleDisplay) {
-    if (locked) {
-      diffTitleDisplay.removeAttribute('role');
-      diffTitleDisplay.removeAttribute('tabindex');
-      diffTitleDisplay.removeAttribute('aria-label');
-    } else {
-      diffTitleDisplay.setAttribute('role', 'button');
-      diffTitleDisplay.tabIndex = 0;
-      diffTitleDisplay.setAttribute('aria-label', t('modal.editTitle'));
-    }
-  }
+  modal.querySelector('.diff-title-display[data-diff-side="new"]')?.toggleAttribute('data-click-to-edit', !locked);
+  const editTitleBtn = modal.querySelector('.modal-edit-btn[data-edit-field="title"]');
+  if (editTitleBtn) editTitleBtn.hidden = locked || !titleInput?.hidden;
   if (descTextarea) {
     descTextarea.readOnly = locked;
     descTextarea.classList.toggle('field-locked', locked);
@@ -2147,31 +2246,31 @@ function _attachModalHandlers(modal) {
 
   // C1095: diff mode — title display swaps to the (hidden-by-default) input on click,
   // mirroring the description's click-to-edit pattern below. Non-diff mode leaves
-  // titleInput visible/editable directly, exactly as before.
+  // titleInput visible/editable directly, exactly as before. (TPT9613) The Edit title button above
+  // the display opens it too — Enter or Space, as on any button. The button steps aside while the
+  // input is up, and Escape gives the focus back to it.
   if (_modalState.compareTask) {
     const newTitleDisplay = modal.querySelector('.diff-title-display[data-diff-side="new"]');
-    if (newTitleDisplay) {
-      const editTitle = () => {
-        if (isInProgressName(_modalState.draft.status) || _isModalReadOnly(_modalState.draft)) return;
-        newTitleDisplay.hidden = true;
-        titleInput.hidden = false;
-        titleInput.focus();
-      };
-      newTitleDisplay.addEventListener('click', editTitle);
-      newTitleDisplay.addEventListener('keydown', (e) => {
-        if (e.key !== 'Enter' && e.key !== ' ') return;
-        e.preventDefault();
-        editTitle();
-      });
-    }
+    const editTitleBtn = modal.querySelector('.modal-edit-btn[data-edit-field="title"]');
+    const titleLocked = () => !_modalState || isInProgressName(_modalState.draft.status) || _isModalReadOnly(_modalState.draft);
+    const editTitle = () => {
+      if (titleLocked()) return;
+      if (newTitleDisplay) newTitleDisplay.hidden = true;
+      titleInput.hidden = false;
+      titleInput.focus();
+      if (editTitleBtn) editTitleBtn.hidden = true;
+    };
+    newTitleDisplay?.addEventListener('click', editTitle);
+    editTitleBtn?.addEventListener('click', editTitle);
     titleInput.addEventListener('blur', () => {
       titleInput.hidden = true;
       if (newTitleDisplay) newTitleDisplay.hidden = false;
+      if (editTitleBtn) editTitleBtn.hidden = titleLocked();
       _applyModalDiffHighlights(modal);
     });
     titleInput.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
-        e.preventDefault(); e.stopPropagation(); titleInput.blur(); newTitleDisplay?.focus();
+        e.preventDefault(); e.stopPropagation(); titleInput.blur(); _focusEditFieldButton(modal, 'title');
       }
     });
   }
@@ -2186,7 +2285,8 @@ function _attachModalHandlers(modal) {
   const descUploads = _descUploadOptions(formState, descSession);
   const descTarget = () => _descInsertTarget(formState, descSession);
 
-  // Description display is a keyboard-operable editor trigger when text is editable.
+  // A click on the description display opens its editor when the text is editable; (TPT9613) from
+  // the keyboard the Edit description button under it does (`evt` null: the caret starts at 0).
   // (TPT9346) An attachment insert opens it too: unfocused, with the caret at `caret`
   // ([start, end]). Returns the editor ({ ta, close }), or null when the description can't be
   // edited now.
@@ -2234,7 +2334,7 @@ function _attachModalHandlers(modal) {
     // mic button above it — that adds height the displayHeight pin above didn't account for.
     // Subtract the wrap's overhead so the TOTAL swapped-in block still matches displayHeight.
     const micWrap = ta.closest('.audio-rec-wrap');
-    // (TPT499) The wrap stands in for the display in .modal-scroll-body's flex column.
+    // (TPT499) The wrap stands in for the display in .modal-scroll-body's layout.
     micWrap?.classList.add('modal-desc-edit-wrap');
     // (TPT9410) The images and files the description references, in a strip under the editor
     // (embed-menu.js) — inside the wrap, so the height pin below counts it and it leaves with the
@@ -2301,7 +2401,8 @@ function _attachModalHandlers(modal) {
       _applyScrollRatio(descDisplay, editorScrollRatio);
       _syncDescCollapse(modal); // (TPT9340) back to the clamp on Comments / Notifications
       upd();
-      if (restoreDisplayFocus) descDisplay.focus();
+      // (TPT9613) Escape returns to Edit description, shown again by _syncDescCollapse() above.
+      if (restoreDisplayFocus) _focusEditFieldButton(modal, 'description');
     };
     ta.addEventListener('blur', (e) => {
       if (closed || _modalState !== st || !ta.isConnected) return;
@@ -2343,13 +2444,10 @@ function _attachModalHandlers(modal) {
   };
   formState._openDescEditor = editDescription;
   descDisplay.addEventListener('click', editDescription);
-  descDisplay.addEventListener('keydown', (e) => {
-    if (e.key !== 'Enter' && e.key !== ' ') return;
-    // (TPT9411) Enter on a focused link follows it: the editor opens from the description itself.
-    if (e.target !== descDisplay && e.target?.closest?.('a[href]')) return;
-    e.preventDefault();
-    editDescription(e);
-  });
+  // (TPT9613) The keyboard way in is the Edit description button: the description takes no keys of
+  // its own, so Enter on one of its links follows the link and Space scrolls a long description.
+  modal.querySelector('.modal-edit-btn[data-edit-field="description"]')
+    ?.addEventListener('click', () => { editDescription(null); });
 
   // (TPT9346) The Embed control under the description (embed-menu.js) and files dropped on the
   // rendered description. The menu moves to <body> — the scroll body would clip it; pressing the
@@ -2397,13 +2495,7 @@ function _attachModalHandlers(modal) {
   // Status
   statusSelect.addEventListener('change', () => {
     _modalState.draft.status = statusSelect.value;
-    // (TPT307) Header status pill is tinted from --status-color — recolor live, like a card's pill.
-    statusSelect.style.setProperty('--status-color', statusColor(statusSelect.value));
-    _applyModalLockState(modal, _modalState.draft);
-    // The Agent field locks and unlocks with the status (_agentPickerHtml()).
-    _syncModalAgentPicker(modal);
-    // Sync disabled state of member combo-box with agent-lock rule
-    _modalState._memberCombo?.setDisabled(commands.isAgentLocked(_modalState.draft.status));
+    _syncModalStatusControls(modal, statusSelect);
     upd();
   });
 
@@ -2590,6 +2682,12 @@ function _attachModalHandlers(modal) {
     // succeeded, so report success, but skip the board-DOM/baseline bookkeeping below
     // since _modalState no longer refers to this save.
     if (_modalState !== st) return true;
+    // An unrelated write can finish after a live update. Keep the newer baseline for
+    // fields this PATCH did not write, and retire old reads for a status/title we saved.
+    for (const field of LIVE_TASK_EDIT_FIELDS) {
+      if (field in patch) st.taskRefreshRequest = null;
+      else submitted[field] = st.lastSaved[field];
+    }
     // Sprint change: immediately move card to its new tier (or reload for edge cases).
     if (submitted.priority !== original.priority) {
       const r = commands.regroupCardToSprint(taskId, submitted.priority, taskHasNullSprint(submitted));
@@ -2665,7 +2763,7 @@ function _attachModalHandlers(modal) {
       modal.querySelector(`.task-modal-tab[data-pane="${pane}"]`)?.focus();
     });
   }
-  modal.querySelector('.btn-modal-close')?.addEventListener('click', () => { void requestCloseTaskEditModal(); });
+  modal.querySelector('.btn-modal-close')?.addEventListener('click', (e) => { void _requestCloseFromCloseButton(e); });
   // The terminal pane's empty state (no session yet) launches through the footer's own Start
   // button, so it shares the dependency gate and save-first path below.
   modal.querySelector('.task-edit-panel').addEventListener('click', (e) => {
@@ -2689,6 +2787,7 @@ function _attachModalHandlers(modal) {
     const action = btn.dataset.action;
 
     if (action === 'start') {
+      const startingModal = _modalState;
       // Dependencies can change without a full modal re-render. Re-check the shared
       // predicate before saving or launching so stale button state cannot bypass the gate.
       // (TPT111) The modal is interactive from first paint now, before the project task
@@ -2698,6 +2797,7 @@ function _attachModalHandlers(modal) {
       // once the list is already cached (the common case — the request was fired at
       // modal open, well before a user can click Start).
       if (!Array.isArray(commands.getProjectTaskList())) await commands._ensureProjectTaskList();
+      if (_modalState !== startingModal) return;
       // (TPT552) An existing session is reopened below, never relaunched — no dependency gate.
       if (!hasTaskSession(taskId) && commands.hasUnmetDeps(draft, commands.getProjectTaskList())) {
         _syncModalStartDependencyState(modal, draft);
@@ -2713,15 +2813,15 @@ function _attachModalHandlers(modal) {
         try { saved = await persistDraft(); } finally { _syncModalStartDependencyState(modal, draft); }
         if (!saved) return; // error already alerted; modal stays open, nothing launched
       }
-      // (TPT466) A session this task already has lives in this modal's terminal pane — show it
-      // in place. A new launch still closes first: the agent picker and the closed-task confirm
-      // it may raise sit below this modal's layer, and the launch reopens it on that pane.
+      if (_modalState !== startingModal) return;
+      // Existing and fresh runs both use the workspace's Terminal pane. The picker and
+      // closed-task confirmation have their own focus layers above this workspace.
       if (_modalState?.tabs && _modalState.taskId === taskId
         && (state.activeSessions.has(taskId) || state.exitedSessions.has(taskId))) {
         _switchPane('terminal');
         return;
       }
-      closeTaskEditModal(true);
+      if (!startingModal.tabs) closeTaskEditModal(true);
       if (callbacks.onStart) await callbacks.onStart(draft);
     } else if (action === 'stop') {
       // (TPT395) Same save-first path as Start (C1316): persist a dirty draft before
@@ -2949,7 +3049,22 @@ function _syncDescEmbed(modal) {
   const locked = isInProgressName(draft.status) || _isModalReadOnly(draft);
   const tab = modal.querySelector('.modal-tab-btn.active')?.dataset.tab || 'general';
   const editing = !!_modalState._descEditor?.ta.isConnected;
-  row.hidden = locked || (tab !== 'general' && !editing);
+  // (TPT9613) The row is the description's controls while it is editable. Edit description is the
+  // keyboard way into the editor on every sub-tab and steps aside while the editor is open; File
+  // shows on General, and on Comments / Notifications only while the editor is open.
+  row.hidden = locked;
+  const editBtn = row.querySelector('.modal-edit-btn');
+  if (editBtn) editBtn.hidden = locked || editing;
+  const fileWrap = row.querySelector('.embed-menu-wrap');
+  if (fileWrap) fileWrap.hidden = tab !== 'general' && !editing;
+}
+
+// (TPT9613) Where Escape leaves an editor: its field's Edit button. A button that cannot take the
+// focus (the field locked meanwhile) hands it to the task key, so it never falls to <body>.
+function _focusEditFieldButton(modal, field) {
+  const btn = modal?.querySelector(`.modal-edit-btn[data-edit-field="${field}"]`);
+  btn?.focus();
+  if (!btn || document.activeElement !== btn) modal?.querySelector('.modal-task-id')?.focus();
 }
 
 // (TPT9410) The comment composer takes attachments the way the description does: the File
@@ -3338,20 +3453,75 @@ function _syncDescCollapse(modal) {
 }
 
 let _descResizeObserver = null;
+let _diffFitFrame = 0;
 
 function _disconnectDescObserver() {
   _descResizeObserver?.disconnect();
   _descResizeObserver = null;
+  if (_diffFitFrame) cancelAnimationFrame(_diffFitFrame);
+  _diffFitFrame = 0;
 }
 
 // (TPT9340) Re-checks the description clamp when the description's box changes: a resize rewraps
 // its lines, a late image grows it. _syncDescCollapse() never changes the observed box itself here
 // (the collapsed class only changes on a tab switch or the toggle), so no ResizeObserver loop.
+// (TPT9615) In the compare view it watches the two descriptions for _fitDiffDescriptions() instead.
 function _observeDescriptionSize(modal, display) {
   _disconnectDescObserver();
-  if (!display || display.dataset.diffSide || typeof ResizeObserver === 'undefined') return;
+  if (display?.dataset.diffSide) { _observeDiffDescriptions(modal); return; }
+  if (!display || typeof ResizeObserver === 'undefined') return;
   _descResizeObserver = new ResizeObserver(() => _syncDescCollapse(modal));
   _descResizeObserver.observe(display);
+}
+
+// (TPT9615) Side by side, a compare description gives way down to three lines, or to its own height
+// when that is shorter (styles.css, the side-by-side @media block). A grid row takes no floor from
+// an intrinsic min-height, so the own height is measured here and handed to the styles as
+// --diff-desc-fit: the height the description takes for its content alone, out of its row's
+// stretch and under no floor, rounded up to Chrome's 1/64px layout unit so the floor never cuts its
+// last line. Stacked, the styles' calc-size() floor needs no measure.
+function _fitDiffDescriptions(modal) {
+  const body = modal?.querySelector('.modal-scroll-body');
+  if (!body || getComputedStyle(body).display !== 'grid') return;
+  for (const display of body.querySelectorAll('.diff-col > .modal-desc-display[data-diff-side]')) {
+    if (display.style.display === 'none') continue; // its editor stands in its place
+    const { alignSelf, minHeight } = display.style;
+    display.style.alignSelf = 'start';
+    display.style.minHeight = '0px';
+    const height = display.getBoundingClientRect().height;
+    display.style.alignSelf = alignSelf;
+    display.style.minHeight = minHeight;
+    if (height > 0) display.style.setProperty('--diff-desc-fit', `${Math.ceil(height * 64) / 64}px`);
+  }
+}
+
+// (TPT9615) Measures the compare descriptions again when their content can have changed height
+// without a render: an image in them loads, or their width changes (the window, a scroll bar). The
+// width check and the next-frame write keep the observer from feeding itself, since a new floor
+// only changes a description's height. A render measures them itself (_applyModalDiffHighlights(),
+// _switchOldSideToRawMode()).
+function _observeDiffDescriptions(modal) {
+  const displays = [...modal.querySelectorAll('.diff-col > .modal-desc-display[data-diff-side]')];
+  for (const display of displays) {
+    display.addEventListener('load', () => _fitDiffDescriptions(modal), true);
+  }
+  if (typeof ResizeObserver === 'undefined') return;
+  const widths = new WeakMap();
+  _descResizeObserver = new ResizeObserver((entries) => {
+    let changed = false;
+    for (const { target, contentRect } of entries) {
+      if (widths.get(target) === contentRect.width) continue;
+      widths.set(target, contentRect.width);
+      changed = true;
+    }
+    if (!changed) return;
+    if (_diffFitFrame) cancelAnimationFrame(_diffFitFrame);
+    _diffFitFrame = requestAnimationFrame(() => {
+      _diffFitFrame = 0;
+      _fitDiffDescriptions(modal);
+    });
+  });
+  for (const display of displays) _descResizeObserver.observe(display);
 }
 
 function _attachModalTagInput(modal, onUpdate) {
@@ -3690,6 +3860,7 @@ function _syncPaneDots(modal) {
 
 function _switchPane(name, { focus = true } = {}) {
   if (!_modalState?.tabs || !_PANES.includes(name)) return;
+  const st = _modalState;
   const modal = document.getElementById('task-edit-modal');
   if (!modal) return;
   const prev = _modalState.pane;
@@ -3700,7 +3871,15 @@ function _switchPane(name, { focus = true } = {}) {
   }
   if (name === 'terminal') _showTerminalPane(modal, { focus });
   else if (name === 'chat') _showChatPane(modal, { focus });
-  else if (focus && prev !== 'edit') _modalDialogFocus?.focusFirst();
+  else if (prev !== 'edit') {
+    if (_modalState === st && prev === 'terminal') {
+      void refreshTaskEditSnapshot();
+      // A reconnect may also have missed the process exit. The footer reads both
+      // the saved workflow status and the live/retained session inventory.
+      void window.TipTask?.fetchActiveSessions?.().then(commands.updateClaudeButtons);
+    }
+    if (focus) _modalDialogFocus?.focusFirst();
+  }
 }
 
 function _hasTaskSession(id) {

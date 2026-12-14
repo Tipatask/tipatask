@@ -4,7 +4,7 @@ import { test } from 'node:test';
 const {
   collectObjectivePrompts, formatObjectivePromptHistory, deriveObjectiveTitle,
   buildObjectiveParentTask, insertObjectiveParent, shouldCreateObjectiveParent,
-  newObjectiveParentClientId, OBJECTIVE_PROMPT_SEPARATOR,
+  newObjectiveParentClientId, OBJECTIVE_PROMPT_SEPARATOR, sessionNameFromPrompt,
 } = await import('./objective-parent-task.js');
 
 // ── collectObjectivePrompts ──
@@ -216,4 +216,63 @@ test('newObjectiveParentClientId: new-obj- prefixed and avoids collisions', () =
   const used = new Set([id1]);
   const id2 = newObjectiveParentClientId(1000, used);
   assert.notEqual(id1, id2);
+});
+
+test('deriveObjectiveTitle: a summary built to stall the link strip is read in linear time', () => {
+  // The pattern this strip replaced read the rest of the text again from every "[": about two
+  // and a half minutes on this summary. The strip takes a few milliseconds. The budget sits far
+  // from both.
+  const started = process.hrtime.bigint();
+  assert.equal(deriveObjectiveTitle({}, { summary: '['.repeat(650000) }), `${'['.repeat(59)}…`);
+  const elapsed = Number(process.hrtime.bigint() - started) / 1e6;
+  assert.ok(elapsed < 3000, `titling the objective took ${elapsed.toFixed(0)} ms`);
+});
+
+test('deriveObjectiveTitle: a prompt\'s links and images read as their labels', () => {
+  const prompt = '![img](https://web.tipatask.com/api/projects/2/images/539) Fix [the spec](https://web.tipatask.com/api/projects/2/files/7) now';
+  assert.equal(deriveObjectiveTitle({ messages: [{ role: 'user', content: prompt }] }), 'img Fix the spec now');
+  assert.equal(deriveObjectiveTitle({}, { summary: 'See [a] and [b](c) or ![d](e)f' }), 'See [a] and b or df');
+});
+
+// ── sessionNameFromPrompt (TPT9618) ──
+
+test('sessionNameFromPrompt: images left out, links by their label, on one line', () => {
+  const image = '![img](https://web.tipatask.com/api/projects/2/images/539)';
+  assert.equal(sessionNameFromPrompt(`${image} Let in-progress new objective chat button have same size`),
+    'Let in-progress new objective chat button have same size');
+  assert.equal(sessionNameFromPrompt('[invoice.pdf](https://web.tipatask.com/api/projects/2/files/77)\tExport  it'), 'invoice.pdf Export it');
+  // an image stands on a line of its own; a link is part of the sentence it is in
+  assert.equal(sessionNameFromPrompt(`Before${image}after`), 'Before after');
+  assert.equal(sessionNameFromPrompt('Read the [ spec ](u)first'), 'Read the spec first');
+  assert.equal(sessionNameFromPrompt('A [b] (c) and [d] e'), 'A [b] (c) and [d] e', 'brackets that are no link stay');
+  assert.equal(sessionNameFromPrompt('\n  Line one\r\n\u00a0line two  \n'), 'Line one line two');
+});
+
+test('sessionNameFromPrompt: a prompt with only images is named by its first attachment\'s label that says something', () => {
+  assert.equal(sessionNameFromPrompt('![img](u1)'), 'img');
+  assert.equal(sessionNameFromPrompt(' ![](u1)\n![ ](u2)\n![Billing   page.png](u3) ![img](u4) '), 'Billing page.png');
+  assert.equal(sessionNameFromPrompt('![](u1) [](u2)'), '');
+  assert.equal(sessionNameFromPrompt('![img](u1)', { max: 2, ellipsis: '…' }), 'im…');
+  for (const nothing of ['', '  \n\t', null, undefined]) assert.equal(sessionNameFromPrompt(nothing), '');
+});
+
+test('sessionNameFromPrompt: cut at max characters, never in a space, with the ellipsis given', () => {
+  assert.equal(sessionNameFromPrompt('a'.repeat(30), { max: 30 }), 'a'.repeat(30));
+  assert.equal(sessionNameFromPrompt(`${'a'.repeat(30)}b`, { max: 30 }), 'a'.repeat(30));
+  assert.equal(sessionNameFromPrompt(`${'a'.repeat(30)}b`, { max: 30, ellipsis: '…' }), `${'a'.repeat(30)}…`);
+  assert.equal(sessionNameFromPrompt(`${'a'.repeat(29)} b`, { max: 30, ellipsis: '…' }), `${'a'.repeat(29)}…`);
+  assert.equal(sessionNameFromPrompt(`${'a'.repeat(30)}   `, { max: 30, ellipsis: '…' }), 'a'.repeat(30), 'trailing space is no more text');
+  // the markdown in front of the words takes none of the cap
+  assert.equal(sessionNameFromPrompt(`![img](https://web.tipatask.com/api/projects/2/images/539) ${'a'.repeat(30)}`, { max: 30, ellipsis: '…' }), 'a'.repeat(30));
+  assert.equal(sessionNameFromPrompt('[name](u) rest', { max: 4 }), 'name');
+});
+
+test('sessionNameFromPrompt: a pasted document is read only as far as the name needs, in one pass', () => {
+  // A pattern that backtracks reads the rest of the text again from every "[" of the second and
+  // third of these. The walk reads each once, and stops once the name is full.
+  assert.equal(sessionNameFromPrompt('word '.repeat(400000), { max: 80, ellipsis: '…' }), `${'word '.repeat(16).trim()}…`);
+  assert.equal(sessionNameFromPrompt('['.repeat(300000), { max: 10 }), '['.repeat(10));
+  assert.equal(sessionNameFromPrompt(`${'['.repeat(300000)}](x`, { max: 10 }), '['.repeat(10));
+  assert.equal(sessionNameFromPrompt('![a](b)'.repeat(100000)), 'a');
+  assert.equal(sessionNameFromPrompt(`${' '.repeat(300000)}x${' \n'.repeat(300000)}`), 'x');
 });

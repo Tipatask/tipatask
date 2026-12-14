@@ -102,7 +102,7 @@ test('Project Board / Create rail buttons minimize an open task terminal before 
   assert.match(guard, /if \(state\.activeTerminal\) \{\s*state\.activeTerminal\.detach\?\.\(\{ refreshBoard: false \}\);\s*state\.pendingRestoreContext = null;/,
     'left-menu navigation must detach state.activeTerminal and drop its scroll-restore context');
   const handler = template.slice(template.indexOf("panel.querySelectorAll('.left-nav-btn[data-section]').forEach"));
-  const pick = fnBody(template, 'function openCreateMode(mode) {', '');
+  const pick = fnBody(template, 'function openCreateMode(mode, sessionId) {', '');
   for (const [name, src] of [['the Project Board click', handler], ['a Create flyout pick', pick]]) {
     const guarded = src.indexOf('if (!leaveTaskSurfacesForNav(');
     assert.ok(guarded > -1, `${name} must go through leaveTaskSurfacesForNav()`);

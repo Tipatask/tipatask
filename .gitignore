@@ -37,6 +37,9 @@
 # Signed-in account token store (account-store.js) — USER_DATA_ROOT is this checkout in dev
 /.tipatask-account.json
 /.tipatask-account.json.tmp.*
+# Projects' third-party API keys (project-key-store.js) — same USER_DATA_ROOT
+/.tipatask-project-keys.json
+/.tipatask-project-keys.json.tmp.*
 # Account-scoped effective preference mirrors under USER_DATA_ROOT in source runs
 /project-settings/
 *.log

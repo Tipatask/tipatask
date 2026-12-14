@@ -92,8 +92,8 @@ test('the Version Control tab caption/panel text stays empty markup (text set at
   assert.strictEqual(
     capMatch[1].trim(),
     '',
-    'the caption must stay empty in static markup — its text is set at runtime by ' +
-      '_populateSettingsVersionControlTab(), never baked into template.html'
+    'the caption must stay empty in static markup — its text is set at open time by ' +
+      '_localizeSettingsModal() (_SETTINGS_TEXT), never baked into template.html'
   );
 });
 
@@ -107,11 +107,16 @@ test('Settings contains no merge-all action or handler', () => {
 function vcsHarness() {
   const window = new Window();
   const { document } = window;
-  document.body.innerHTML = readSource('template.html').match(/<div class="settings-body modal-tab-panel" data-tab="vcs" hidden>[\s\S]*?<\/div>\s*<\/div>\s*<\/div>/)[0];
+  // The pane inside a stand-in dialog, so the real _localizeSettingsModal() fills its fixed text
+  // the way openSettingsModal() does before the populator runs.
+  const pane = readSource('template.html').match(/<div class="settings-body modal-tab-panel" data-tab="vcs" hidden>[\s\S]*?<\/div>\s*<\/div>\s*<\/div>/)[0];
+  document.body.innerHTML = `<div id="settings-modal"><button class="settings-close"></button>${pane}</div>`;
   const tabButton = document.createElement('button');
   tabButton.id = 'settings-vcs-tab-btn';
   document.body.append(tabButton);
   const source = readSource('task-board.js');
+  const localizer = source.match(/^const _SETTINGS_TEXT = \[[\s\S]*?^\];/m)[0]
+    + '\n' + extractFunctionBody(source, '_localizeSettingsModal');
   const functions = source.slice(source.indexOf('let _vcsSettings ='), source.indexOf('function _renderWorkflowRows('));
   const listenersStart = source.indexOf("  const vcsTypeOptions = modal.querySelector('#settings-vcs-type-options');");
   const listeners = source.slice(listenersStart, source.indexOf('  // Notifications: status/Test button', listenersStart));
@@ -128,10 +133,11 @@ function vcsHarness() {
     },
   } };
   const controls = new Function('document', 'api', 'VCS_TYPES', 'VCS_GIT_FLAGS', 'buildVcsPatchBody', 't', 'escapeAttr', 'showToast', 'console', `
+    ${localizer}
     ${functions}
     const modal = document.body;
     ${listeners}
-    return { populate: _populateSettingsVersionControlTab };
+    return { localize: _localizeSettingsModal, populate: _populateSettingsVersionControlTab };
   `)(document, api, VCS_TYPES, VCS_GIT_FLAGS, buildVcsPatchBody, t,
     value => String(value).replaceAll('&', '&amp;').replaceAll('"', '&quot;'),
     () => {}, { error() {} });
@@ -153,6 +159,7 @@ test('VCS settings render onto the shared section and row skeleton', async () =>
   setLocale('en');
   const h = vcsHarness();
   try {
+    h.localize();
     await h.populate();
     const group = h.document.querySelector('#settings-vcs-type-options');
     assert.ok(group.classList.contains('settings-row-control') && group.classList.contains('settings-segmented'));
@@ -160,22 +167,41 @@ test('VCS settings render onto the shared section and row skeleton', async () =>
     assert.equal(group.closest('.settings-row').id, 'settings-vcs-type-row');
     assert.deepEqual([...group.querySelectorAll('input[name="settings-vcs-type"]')].map(el => el.value), VCS_TYPES.map(o => o.value));
     assert.equal(h.document.querySelector('#settings-vcs-caption').textContent, t('settings.vcs.caption'));
-    assert.ok(h.document.querySelector('#settings-vcs-type-label').textContent.startsWith(t('settings.vcs.typeLabel')));
+    // (TPT9560) The label is the row's own word, with no badge: the type is an effective project
+    // preference, and a policy lock adds its own source badge (syncPolicyControls()).
+    assert.equal(h.document.querySelector('#settings-vcs-type-label').textContent, t('settings.vcs.typeLabel'));
+    assert.equal(h.document.querySelector('#settings-vcs-type-row .settings-row-note'), null);
+    assert.equal(group.getAttribute('aria-describedby'), 'settings-vcs-caption');
+    // The System row's section title is the tab's name, for assistive tech only.
+    const title = h.document.querySelector('#settings-vcs-title');
+    assert.ok(title.classList.contains('settings-section-title--visually-hidden'));
+    assert.equal(title.textContent, t('settings.vcs.tab'));
     const git = h.document.querySelector('#settings-vcs-git-options');
     assert.ok(git.classList.contains('settings-section'));
+    assert.equal(git.firstElementChild.id, 'settings-vcs-git-title');
     assert.ok(git.firstElementChild.classList.contains('settings-section-title'));
     assert.equal(git.firstElementChild.textContent, t('settings.vcs.gitSection'));
-    const rows = [...git.children].filter(el => el.classList.contains('settings-row'));
-    assert.equal(rows.length, VCS_GIT_FLAGS.length);
-    rows.forEach((row, i) => {
-      const [label, control] = row.children;
-      assert.ok(label.classList.contains('settings-row-label'), 'label column first');
-      assert.ok(control.classList.contains('settings-row-control'), 'control column second');
-      const input = control.querySelector('input[type="checkbox"]');
-      assert.equal(input.dataset.field, VCS_GIT_FLAGS[i].field);
-      assert.equal(label.querySelector('label').getAttribute('for'), input.id);
-      assert.equal(label.querySelector('.settings-row-hint').textContent, t(VCS_GIT_FLAGS[i].hintKey));
-    });
+    const checkRows = () => {
+      const rows = [...git.children].filter(el => el.classList.contains('settings-row'));
+      assert.equal(rows.length, VCS_GIT_FLAGS.length);
+      assert.equal(git.firstElementChild.id, 'settings-vcs-git-title', 'the rows follow the section title');
+      rows.forEach((row, i) => {
+        const [label, control] = row.children;
+        assert.ok(label.classList.contains('settings-row-label'), 'label column first');
+        assert.ok(control.classList.contains('settings-row-control'), 'control column second');
+        const input = control.querySelector('input[type="checkbox"]');
+        assert.equal(input.dataset.field, VCS_GIT_FLAGS[i].field);
+        assert.equal(label.querySelector('label').getAttribute('for'), input.id);
+        assert.equal(label.querySelector('label').textContent, t(VCS_GIT_FLAGS[i].labelKey));
+        const hint = label.querySelector('.settings-row-hint');
+        assert.equal(hint.textContent, t(VCS_GIT_FLAGS[i].hintKey));
+        assert.equal(input.getAttribute('aria-describedby'), hint.id, 'the switch is described by its hint');
+      });
+    };
+    checkRows();
+    // A second open replaces the rows rather than adding to them, and keeps the title.
+    await h.populate();
+    checkRows();
   } finally {
     await h.window.happyDOM.close();
   }
@@ -186,6 +212,7 @@ for (const locale of ['en', 'uk']) {
     setLocale(locale);
     const h = vcsHarness();
     try {
+      h.localize();
       await h.populate();
       const options = h.document.querySelector('#settings-vcs-git-options');
       const selector = 'input[data-field="vcs_merge_enabled"]';

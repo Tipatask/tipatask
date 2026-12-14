@@ -304,13 +304,15 @@ try {
   writes.length = 0;
   select('OWN', 'PEER');
   $('.btn-bulk-deps').click();
-  await until(() => document.querySelector('.bulk-deps-overlay'), 'the dependencies dialog');
-  assert.equal(document.querySelector('.bulk-deps-overlay h3').textContent, tc('bulk.depsTitle', 1));
-  document.querySelector('.bulk-deps-confirm').click();
-  await until(() => document.querySelector('.modal-overlay--over-board .btn-confirm'), 'the replace confirm');
-  document.querySelector('.modal-overlay--over-board .btn-confirm').click();
+  const dependencyInput = $('.bulk-deps-flyout .modal-dep-input');
+  dependencyInput.value = 'Title MADE';
+  dependencyInput.dispatchEvent(new Event('input', { bubbles: true }));
+  await until(() => $('.bulk-deps-flyout .dep-typeahead-option'), 'the dependency match');
+  $('.bulk-deps-flyout .dep-typeahead-option').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+  assert.deepEqual(writes, [], 'picking a dependency only stages it');
+  $('.btn-bulk-apply').click();
   await until(() => writes.length === 1 && infoToasts().length, 'the dependency write');
-  assert.deepEqual(writes, [{ id: 'OWN', patch: { dependencies: [] } }]);
+  assert.deepEqual(writes, [{ id: 'OWN', patch: { dependencies: ['MADE'] } }]);
   assert.deepEqual(infoToasts(), [tc('bulk.skippedViewOnly', 1, { ids: 'PEER' })]);
   clearToasts();
 
@@ -330,7 +332,7 @@ try {
   deletes.length = 0;
   select('PEER', 'BOSS');
   $('.btn-bulk-deps').click();
-  assert.equal(document.querySelector('.bulk-deps-overlay'), null);
+  assert.equal($('.bulk-deps-flyout'), null);
   assert.deepEqual(errorToasts(), [t('bulk.allViewOnly')]);
   clearToasts();
   $('.bulk-delete').click();

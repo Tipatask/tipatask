@@ -183,6 +183,15 @@ export function installNotificationSurface() {
   return true;
 }
 
+// (TPT9533) The panel works over open dialogs (dialog-focus.js keeps it live), so a press on its
+// buttons and cards leaves keyboard focus where it is instead of pulling it out of the dialog:
+// a blurred Task Edit field would close its editor, and an Escape meant for the agent terminal
+// would close the whole workspace. The click still fires; with no dialog open, Tab still reaches
+// every control. Also used by the full list (desktop-notification-panel.js).
+export function keepFocusOnPress(event) {
+  if (event.button === 0 && event.target?.closest?.('button, [role="button"]')) event.preventDefault();
+}
+
 // Local-mode actions: activating or closing removes the entry first, then runs its callback.
 function _localAct(id, action) {
   if (action === 'clear-all') return clearAllNotifications();
@@ -212,6 +221,7 @@ function _render() {
   if (!stack) {
     stack = document.createElement('div');
     stack.id = 'tt-notif-stack';
+    stack.addEventListener('mousedown', keepFocusOnPress);
     document.body.appendChild(stack);
   }
   if (shared) {

@@ -54,6 +54,32 @@ async function main() {
     });
   };
   const active = () => run('document.activeElement?.className || document.activeElement?.id || ""');
+  const axTree = async () => (await wc.debugger.sendCommand('Accessibility.getFullAXTree')).nodes;
+  // (TPT9613) The roles of the unignored nodes above the first text node in a dialog that holds
+  // `text` (a diff may split a sentence into runs), nearest first, up to the dialog; null when no
+  // text node there holds it.
+  const axRolesAbove = (nodes, text) => {
+    const byId = new Map(nodes.map(node => [node.nodeId, node]));
+    const parent = new Map();
+    for (const node of nodes) for (const child of node.childIds || []) parent.set(child, node.nodeId);
+    for (const leaf of nodes) {
+      if (leaf.ignored || leaf.role?.value !== 'StaticText' || !leaf.name?.value?.includes(text)) continue;
+      const roles = [];
+      for (let id = parent.get(leaf.nodeId); id !== undefined; id = parent.get(id)) {
+        const node = byId.get(id);
+        if (!node) break;
+        if (!node.ignored) roles.push(node.role?.value);
+        if (node.role?.value === 'dialog') return roles;
+      }
+    }
+    return null;
+  };
+  const hasButton = (nodes, name) => nodes.some(node => !node.ignored && node.role?.value === 'button' && node.name?.value === name);
+  // (TPT9613) The field's Edit button: [focused, its visible text].
+  const editButton = (field) => run(`(() => {
+    const btn = document.querySelector('.modal-edit-btn[data-edit-field="${field}"]');
+    return [document.activeElement === btn, btn ? btn.textContent.trim() : null];
+  })()`);
 
   await wait('!!window.probe && !!document.querySelector(".card-edit-btn")');
   await run('document.querySelector(".btn-select-card").focus()');
@@ -65,20 +91,31 @@ async function main() {
   assert.equal(await run('document.querySelector("#app").inert && document.querySelector("#settings-modal").inert'), true);
   assert.equal(await run('document.querySelector(".task-edit-panel").getAttribute("aria-label")'), 'Edit task TPT335');
   assert.equal(await run('document.querySelector(".modal-title-input").getAttribute("aria-label")'), 'Title');
-  assert.equal(await run('document.querySelector(".modal-desc-display").getAttribute("role")'), 'button');
-  let ax = (await wc.debugger.sendCommand('Accessibility.getFullAXTree')).nodes;
+  // (TPT9613) The rendered description is text: no role, tab stop or name of its own. A click on it
+  // opens the editor (data-click-to-edit); from the keyboard its Edit description button does.
+  assert.deepEqual(await run(`(() => {
+    const display = document.querySelector(".modal-desc-display");
+    return ["role", "tabindex", "aria-label", "data-click-to-edit"].map(name => display.hasAttribute(name));
+  })()`), [false, false, false, true]);
+  let ax = await axTree();
   assert.ok(ax.some(node => !node.ignored && node.role?.value === 'dialog' && node.name?.value === 'Edit task TPT335'),
     'Task Edit name reaches Chromium accessibility tree');
-  assert.ok(ax.some(node => !node.ignored && node.role?.value === 'button' && node.name?.value === 'Edit description'),
-    'description editor action reaches accessibility tree');
+  const descRoles = axRolesAbove(ax, 'Original description');
+  assert.ok(descRoles, 'description text reaches accessibility tree');
+  assert.equal(descRoles.includes('button'), false, `description text sits in no button: ${descRoles.join(' < ')}`);
+  assert.ok(hasButton(ax, 'Edit description'), 'description editor action reaches accessibility tree');
   await key('Tab');
-  assert.match(await active(), /modal-desc-display/, 'Tab reaches description editor');
+  assert.deepEqual(await editButton('description'), [true, 'Edit description'], 'Tab from the title reaches Edit description');
   await key('Enter');
   assert.match(await active(), /modal-desc-textarea/, 'Enter opens description editor');
   await wc.debugger.sendCommand('Input.insertText', { text: ' keyboard' });
   assert.equal(await run('document.querySelector(".modal-desc-textarea").value'), ' keyboardOriginal description');
   await key('Escape');
-  assert.match(await active(), /modal-desc-display/, 'editor Escape returns to display');
+  assert.deepEqual(await editButton('description'), [true, 'Edit description'], 'editor Escape returns to Edit description');
+  await key(' ');
+  assert.match(await active(), /modal-desc-textarea/, 'Space opens description editor');
+  await key('Escape');
+  assert.deepEqual(await editButton('description'), [true, 'Edit description'], 'second Escape returns to Edit description');
   assert.equal(await run('!!document.querySelector(".task-edit-panel")'), true);
 
   await run('document.querySelector(".modal-status-select").focus()');
@@ -131,12 +168,46 @@ async function main() {
   await wait('!!document.querySelector(".task-edit-panel")');
   assert.equal(await run('document.querySelector(".modal-title-input").readOnly'), true);
   assert.equal(await run('document.querySelector(".modal-desc-display").hasAttribute("tabindex")'), false);
+  assert.equal(await run('document.querySelector(".modal-desc-display").hasAttribute("data-click-to-edit")'), false);
+  assert.equal(await run('document.querySelectorAll(".modal-edit-btn").length'), 0, 'read-only Task Edit has no Edit buttons');
   await run('document.querySelector(".modal-desc-display").click()');
   assert.equal(await run('!!document.querySelector(".modal-desc-textarea")'), false, 'read-only description remains read-only');
   assert.equal(await run('document.querySelector(".btn-modal-save").disabled'), true);
   await run('document.querySelector(".btn-modal-cancel").focus()');
   await key('Enter');
   await wait('document.querySelector("#task-edit-modal").hidden');
+
+  // (TPT9613) Compare view, in English and Ukrainian: the PROPOSED title and description are text,
+  // and their Edit title / Edit description buttons, named by their visible text, open the editors
+  // from Enter or Space; Escape comes back to the button.
+  for (const [locale, editTitle, editDescription] of [['en', 'Edit title', 'Edit description'], ['uk', 'Редагувати назву', 'Редагувати опис']]) {
+    await run(`window.probe.setLocale("${locale}"); window.probe.openCompare()`);
+    await wait('!!document.querySelector(".diff-title-display[data-diff-side=new]")?.textContent.includes("renamed")');
+    assert.deepEqual(await run(`["role", "tabindex", "aria-label"].flatMap(name => [
+      document.querySelector('.diff-title-display[data-diff-side="new"]').hasAttribute(name),
+      document.querySelector('.modal-desc-display[data-diff-side="new"]').hasAttribute(name),
+    ])`), [false, false, false, false, false, false], `${locale}: PROPOSED title and description carry no button semantics`);
+    ax = await axTree();
+    for (const text of ['renamed', 'Proposed']) {
+      const roles = axRolesAbove(ax, text);
+      assert.ok(roles, `${locale}: "${text}" reaches accessibility tree`);
+      assert.equal(roles.includes('button'), false, `${locale}: "${text}" sits in no button: ${roles.join(' < ')}`);
+    }
+    assert.ok(hasButton(ax, editTitle) && hasButton(ax, editDescription), `${locale}: Edit buttons reach accessibility tree`);
+    for (const [field, label, editor] of [['title', editTitle, /modal-title-input/], ['description', editDescription, /modal-desc-textarea/]]) {
+      for (const press of ['Enter', ' ']) {
+        await run(`document.querySelector('.modal-edit-btn[data-edit-field="${field}"]').focus()`);
+        assert.deepEqual(await editButton(field), [true, label], `${locale}: ${field} Edit button shows its name`);
+        await key(press);
+        assert.match(await active(), editor, `${locale}: ${press === ' ' ? 'Space' : press} opens the ${field} editor`);
+        await key('Escape');
+        assert.deepEqual(await editButton(field), [true, label], `${locale}: Escape returns to the ${field} Edit button`);
+      }
+    }
+    await run('window.probe.closeTaskEditModal(true)');
+    await wait('document.querySelector("#task-edit-modal").hidden');
+  }
+  await run('window.probe.setLocale("en")');
 
   await run('document.querySelector("#settings-modal").classList.add("open"); document.querySelector("#settings-agents-edit").focus()');
   await key('Enter');

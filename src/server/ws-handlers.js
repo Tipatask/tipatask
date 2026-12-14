@@ -528,6 +528,15 @@ function normalizeProjectMember(member) {
   };
 }
 
+// The Content-Type the image proxy (GET /api/images/:projectId/:imageId) answers with: the
+// upstream type when it is one of the raster types an image upload accepts (imageMimeExtension(),
+// the API's own list), application/octet-stream for anything else. With nosniff on the same
+// response, bytes the API labels otherwise (an SVG, HTML) never render as a document here.
+function proxiedImageType(contentType) {
+  const type = String(contentType || '').split(';')[0].trim().toLowerCase();
+  return imageMimeExtension(type) ? type : 'application/octet-stream';
+}
+
 // Resolve per-request project context from the X-TipTask-Project-Path header injected
 // by Electron main.js (session.webRequest.onBeforeSendHeaders keyed by webContentsId).
 // Ensures multi-window scenarios route Trello proxy calls to the correct project.
@@ -561,6 +570,7 @@ function _buildProvidersPayload(projectRoot) {
   const visible = listVisibleObjectiveProviders(cfg, { peek: true });
   const sel = visible.length ? clampSelectionToProviders(currentSelection(null, cfg), visible) : null;
   return {
+    projectPath: projectRoot || null,
     objectiveProviders: visible,
     objectiveSelection: sel ? formatSelection(sel.providerId, sel.model) : '',
   };
@@ -573,7 +583,7 @@ function resolveProjectRoot(req) {
 // Push one project's current provider list to every open client of that project — the shared
 // tail of an agents save and a Re-Check, so the two can't drift on the frame's shape.
 function _broadcastProvidersChanged(projectRoot) {
-  websocket.broadcastToProject(projectRoot, 'providers:changed', { projectPath: projectRoot || null, ..._buildProvidersPayload(projectRoot) });
+  websocket.broadcastToProject(projectRoot, 'providers:changed', _buildProvidersPayload(projectRoot));
 }
 
 // Re-Check (`GET /api/agent-config?refresh=1`). The caller has just force re-detected agent
@@ -1878,8 +1888,9 @@ function createHttpHandler(sessions, getActiveBackend, registryOps = null) {
         res.writeHead(201, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify({ status }));
       } catch (err) {
+        // (TPT9564) The API's rule `code` travels with the message (statusWriteErrorText()).
         res.writeHead(err.statusCode || 500, { 'Content-Type': 'application/json' });
-        return res.end(JSON.stringify({ error: err.message }));
+        return res.end(JSON.stringify({ error: err.message, ...(typeof err.code === 'string' && { code: err.code }) }));
       }
     }
 
@@ -1929,7 +1940,7 @@ function createHttpHandler(sessions, getActiveBackend, registryOps = null) {
         return res.end(JSON.stringify({ status }));
       } catch (err) {
         res.writeHead(err.statusCode || 500, { 'Content-Type': 'application/json' });
-        return res.end(JSON.stringify({ error: err.message }));
+        return res.end(JSON.stringify({ error: err.message, ...(typeof err.code === 'string' && { code: err.code }) }));
       }
     }
 
@@ -3037,8 +3048,9 @@ function createHttpHandler(sessions, getActiveBackend, registryOps = null) {
         }
         const buf = Buffer.from(await apiResp.arrayBuffer());
         res.writeHead(200, {
-          'Content-Type': apiResp.headers.get('content-type') || 'application/octet-stream',
+          'Content-Type': proxiedImageType(apiResp.headers.get('content-type')),
           'Cache-Control': 'public, max-age=31536000, immutable',
+          'X-Content-Type-Options': 'nosniff',
         });
         return res.end(buf);
       } catch (err) {
@@ -3951,6 +3963,7 @@ function createHttpHandler(sessions, getActiveBackend, registryOps = null) {
           historyTotalCount: windowed.historyTotalCount,
           hasOlderHistory: windowed.hasOlderHistory,
           objectiveModel: draft.objectiveModel || null,
+          objectiveEffort: draft.objectiveEffort || null, // TPT9543 — the effort picked with it
           rehashIntent: draft.rehashIntent || null,
           taskKey: draft.taskKey || null,
           lockReleased: !!draft.lockReleased, // TPT283 — saved Rehash → Split keeps its intent, not its board lock
@@ -5218,6 +5231,8 @@ async function handleConnection(ws, req, sessions, getActiveBackend, onAttention
       // C1029 — server is authoritative on model/provider; a restored client must show
       // what this session is actually on, not whatever the last page load remembered.
       objectiveSelection: formatSelection(_resetSel.providerId, _resetSel.model),
+      // The effort picked with that model (applyModelSelection()); null = the provider default.
+      objectiveEffort: (_resetSel && _resetSel.effort) || null,
     }));
     if (existing.proc && existing.turnBuffer.length > 0) {
       ws.send(JSON.stringify({ type: 'data', tabId: existing.tabId, data: existing.turnBuffer }));
@@ -5293,6 +5308,8 @@ async function handleConnection(ws, req, sessions, getActiveBackend, onAttention
       hasOlderHistory: false,
       running: !!(existing.proc || existing._spawning || existing._projectChatStarting),
       objectiveSelection: _chatSel ? formatSelection(_chatSel.providerId, _chatSel.model) : '',
+      // (TPT9551) The effort picked with that model (applyModelSelection()); null = the provider default.
+      objectiveEffort: (_chatSel && _chatSel.effort) || null,
       resumedHistory: existing._resumedHistory
         ? {
           historyId: existing._resumedHistory.historyId,
@@ -5698,6 +5715,7 @@ async function resumeChatFromHistory(session, { sessions, sessionKey, taskId, hi
     // resume does too (a cold model catalog would otherwise reject the selection).
     session.providerType = entry.provider;
     session.selectedModel = null;
+    session.selectedEffort = null;
     applied = currentSelection(session, configForProject(cwd));
   }
   if (applied.providerId !== entry.provider || (entry.model && applied.model !== entry.model)) {
@@ -5748,6 +5766,8 @@ async function resumeChatFromHistory(session, { sessions, sessionKey, taskId, hi
     provider: entry.provider,
     model: entry.model || null,
     objectiveSelection: current ? formatSelection(current.providerId, current.model) : '',
+    // (TPT9551) The effort picked with that model; null = the provider default.
+    objectiveEffort: (current && current.effort) || null,
     messages: restored.map(m => ({ role: m.role, content: m.content, ...(m.breaks ? { breaks: m.breaks } : {}), restored: true })),
     transcriptUnavailable,
   });
@@ -5977,6 +5997,8 @@ function wireClient(ws, session, taskId, sessionKey, sessions, backend) {
     // (C1136) Filtered to this project's own selected+configured providers.
     objectiveProviders: _clientVisibleProviders,
     objectiveSelection: _clientSel ? formatSelection(_clientSel.providerId, _clientSel.model) : '',
+    // The effort this session picked with that model; null = the provider default.
+    objectiveEffort: (_clientSel && _clientSel.effort) || null,
   }));
   // A chat socket's first connect is a pending session that still has the default terminal
   // type, so the id decides: chats get no terminal or permission-mode state.
@@ -6063,7 +6085,7 @@ function wireClient(ws, session, taskId, sessionKey, sessions, backend) {
           // C1029 — apply chat-model-selector choice before anything else reads
           // providerType/selectedModel (systemPrompt assembly, prewarm gating, spawn).
           {
-            const _sel = await applyModelSelection(session, msg.model, { taskId });
+            const _sel = await applyModelSelection(session, msg.model, { taskId, effort: msg.effort });
             if (_sel.error) {
               if (session.ws && session.ws.readyState === session.ws.OPEN) {
                 session.ws.send(JSON.stringify({ type: 'objective-error', tabId: session.tabId, reason: _sel.error, status: 409, detail: _sel.reason }));
@@ -6127,7 +6149,7 @@ function wireClient(ws, session, taskId, sessionKey, sessions, backend) {
               const currentTask = allTasks.find(t => t.id === taskId) || null;
               const cacheKey = objectiveResponseCache.buildKey({
                 taskId, task: currentTask, tasks: allTasks, userText: msg.userText || msg.prompt, projectPath: objProjectRoot,
-                provider: session.providerType, model: session.selectedModel, presetRules: planner.presetRules,
+                provider: session.providerType, model: session.selectedModel, effort: session.selectedEffort, presetRules: planner.presetRules,
               });
               session._objectiveCacheKey = cacheKey;
               session._objectiveCacheTaskId = taskId;
@@ -6281,7 +6303,7 @@ function wireClient(ws, session, taskId, sessionKey, sessions, backend) {
         return;
       }
       {
-        const _sel = await applyModelSelection(session, msg.model, { taskId });
+        const _sel = await applyModelSelection(session, msg.model, { taskId, effort: msg.effort });
         if (_sel.error) {
           if (session.ws && session.ws.readyState === session.ws.OPEN) {
             session.ws.send(JSON.stringify({ type: 'objective-error', tabId: session.tabId, reason: _sel.error, status: 409, detail: _sel.reason }));
@@ -6387,12 +6409,13 @@ function wireClient(ws, session, taskId, sessionKey, sessions, backend) {
         if (!providerSupportsProfile(session, session.providerType || config.OBJECTIVE_PROVIDER)) {
           session.providerType = 'claude';
           session.selectedModel = null;
+          session.selectedEffort = null;
         }
         if (msg.historyId != null) {
           await resumeChatFromHistory(session, { sessions, sessionKey, taskId, historyId: msg.historyId });
           return;
         }
-        const _sel = await applyModelSelection(session, msg.model, { taskId });
+        const _sel = await applyModelSelection(session, msg.model, { taskId, effort: msg.effort });
         if (_sel.error) {
           if (sessions.get(sessionKey) === session) sessions.delete(sessionKey);
           if (session.ws && session.ws.readyState === session.ws.OPEN) {
@@ -6444,12 +6467,13 @@ function wireClient(ws, session, taskId, sessionKey, sessions, backend) {
         if (!providerSupportsProfile(session, session.providerType || config.OBJECTIVE_PROVIDER)) {
           session.providerType = 'claude';
           session.selectedModel = null;
+          session.selectedEffort = null;
         }
         if (msg.historyId != null) {
           await resumeChatFromHistory(session, { sessions, sessionKey, taskId, historyId: msg.historyId });
           return;
         }
-        const _sel = await applyModelSelection(session, msg.model, { taskId });
+        const _sel = await applyModelSelection(session, msg.model, { taskId, effort: msg.effort });
         if (_sel.error) {
           if (sessions.get(sessionKey) === session) sessions.delete(sessionKey);
           if (session.ws && session.ws.readyState === session.ws.OPEN) {
@@ -6505,7 +6529,7 @@ function wireClient(ws, session, taskId, sessionKey, sessions, backend) {
         }
       }
       {
-        const _sel = await applyModelSelection(session, msg.model, { taskId });
+        const _sel = await applyModelSelection(session, msg.model, { taskId, effort: msg.effort });
         if (_sel.error) {
           if (session.ws && session.ws.readyState === session.ws.OPEN) {
             session.ws.send(JSON.stringify({ type: 'objective-error', tabId: session.tabId, reason: _sel.error, status: 409, detail: _sel.reason }));
@@ -6593,7 +6617,7 @@ function wireClient(ws, session, taskId, sessionKey, sessions, backend) {
         return;
       }
       {
-        const _sel = await applyModelSelection(session, msg.model, { taskId });
+        const _sel = await applyModelSelection(session, msg.model, { taskId, effort: msg.effort });
         if (_sel.error) {
           if (session.ws && session.ws.readyState === session.ws.OPEN) {
             session.ws.send(JSON.stringify({ type: 'objective-error', tabId: session.tabId, reason: _sel.error, status: 409, detail: _sel.reason }));
@@ -6715,7 +6739,7 @@ function wireClient(ws, session, taskId, sessionKey, sessions, backend) {
       // the actual terminal attention state intact.
       if (session.type === 'terminal') session._attentionLastBroadcast = null;
     } else if (msg.type === 'objective-typing' && session.type === 'objective') {
-      await applyModelSelection(session, msg.model, { taskId }); // advisory warm hint — ignore errors, no user message involved
+      await applyModelSelection(session, msg.model, { taskId, effort: msg.effort }); // advisory warm hint — ignore errors, no user message involved
       if (session.providerType === 'claude') prewarmObjective(session, taskId);
 
     } else if (msg.type === 'abort' && isAgentChatType(session.type)) {
@@ -6783,7 +6807,7 @@ function wireClient(ws, session, taskId, sessionKey, sessions, backend) {
       const restartEpoch = session._epoch;
       if (session.type === 'objective') throttle.recordAbort(taskId);
       {
-        const _sel = await applyModelSelection(session, msg.model, { taskId });
+        const _sel = await applyModelSelection(session, msg.model, { taskId, effort: msg.effort });
         if (_sel.error) {
           if (session.ws && session.ws.readyState === session.ws.OPEN) {
             session.ws.send(JSON.stringify({ type: 'objective-error', tabId: session.tabId, reason: _sel.error, status: 409, detail: _sel.reason }));

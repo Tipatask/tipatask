@@ -185,6 +185,30 @@ test('browser sign-in accepts only the opened popup on the configured API origin
   });
 });
 
+test('browser sign-in of an account with two-factor sign-in on says why it cannot finish here', async () => {
+  await withModal(undefined, async ({ modal, flush }) => {
+    const apiOrigin = 'https://api.example.test';
+    const popup = { closed: false };
+    window.open = () => popup;
+    modal.openReauth({
+      projectPath: '/tmp/p',
+      existingConfig: { API_BASE_URL: apiOrigin + '/base', API_PROJECT_ID: '7' },
+    });
+    $('#setup-signin-btn').click();
+    const requests = [];
+    globalThis.fetch = async url => { requests.push(url); return { ok: true, json: async () => [] }; };
+    window.dispatchEvent(new window.MessageEvent('message', {
+      origin: apiOrigin,
+      source: popup,
+      data: { type: 'tipatask-reauth-done', requires_2fa: true, error: 'This account uses two-factor sign-in.' },
+    }));
+    await flush();
+    assert.match($('.setup-modal-msg--error').textContent, /two-factor sign-in, and this sign-in window cannot ask for the code/);
+    assert.deepEqual(requests, [], 'nothing is signed in');
+    assert.equal($('#setup-signin-btn').disabled, false, 'the sign-in can be tried again');
+  });
+});
+
 test('first setup discards a late profile response after the user changes project', async () => {
   let finishFirst;
   const firstRead = new Promise(resolve => { finishFirst = resolve; });

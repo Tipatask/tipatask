@@ -28,6 +28,7 @@ function resourceLimits(text, cap = 3) {
   once(text, /at most \d+ sub-agents or background commands in parallel/, 'parallel sub-agent/background cap stated exactly once');
   assert.match(text, new RegExp(`at most ${cap} sub-agents or background commands in parallel`), `cap must be ${cap}`);
   once(text, /test (?:and|or) build commands[^\n]*(?:one at a time[^\n]*never in parallel|in parallel[^\n]*one at a time)/, 'test/build runs are serial exactly once');
+  once(text, /Wait on the original job in its slot/, 'waiting reuses the running job slot');
   once(text, /(?:Stop all background work you started before finishing|Before finishing, stop every background command)/, 'background work is stopped before finishing exactly once');
 }
 
@@ -58,6 +59,8 @@ function ciTests(text, { doc = true } = {}) {
   once(text, /CI-compatible tests:/, 'CI test directive delivered exactly once');
   once(text, /After your last change[^\n]*before the commit[^\n]*run the whole suite/, 'the whole suite runs after the last change and before the commit, exactly once');
   once(text, /`node scripts\/run-tests\.js`/, 'the suite runner is named exactly once');
+  once(text, /timeout 300s/, 'one bounded suite wait');
+  assert.match(text, /(?:Require|Need) exit 0/, 'read the exit status of the suite');
   assert.match(text, /run the whole suite[^\n]*pinned/, 'the suite runs under the pinned Node');
   once(text, /`# fail 0`[^\n]*no guard violation/, 'zero failures and no guard violation are required exactly once');
   once(text, /focused run[^\n]*is not a CI result/, 'a focused run is not a CI result, exactly once');

@@ -41,11 +41,15 @@ test('(TPT9457) the Agent picker, with its model and effort, locks on the render
   assert.match(sliceFunctionBody(editModalSrc, 'function _syncModalAgentPicker('), /_agentPickerHtml\(_modalState\.draft\)/);
 });
 
-test('status change handler still delegates lock re-sync through _applyModalLockState()', () => {
+test('local and live status changes share the lock re-sync', () => {
   const start = editModalSrc.indexOf("statusSelect.addEventListener('change'");
   assert.notEqual(start, -1, 'expected the status change handler');
   const end = editModalSrc.indexOf('\n  });', start);
   const body = editModalSrc.slice(start, end === -1 ? undefined : end);
-  assert.match(body, /_applyModalLockState\(modal, _modalState\.draft\)/, 'status handler must call the shared lock re-sync');
-  assert.match(body, /_syncModalAgentPicker\(modal\)/, 'status handler must re-render the Agent picker with the lock');
+  assert.match(body, /_syncModalStatusControls\(modal, statusSelect\)/);
+  const refresh = sliceFunctionBody(editModalSrc, 'async function refreshTaskEditSnapshot(');
+  assert.match(refresh, /_syncModalStatusControls\(modal, select\)/);
+  const sync = sliceFunctionBody(editModalSrc, 'function _syncModalStatusControls(');
+  assert.match(sync, /_applyModalLockState\(modal, draft\)/);
+  assert.match(sync, /_syncModalAgentPicker\(modal\)/);
 });

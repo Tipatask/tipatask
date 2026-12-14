@@ -6,6 +6,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+// (TPT9585) writeProjectConfig() keeps this file's Pi/AssemblyAI keys in the project key store
+// under TIPATASK_USER_DATA: own user-data root, the runner's shared one is rewritten concurrently.
+process.env.TIPATASK_USER_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'tt-pi-agent-data-'));
+after(() => fs.rmSync(process.env.TIPATASK_USER_DATA, { recursive: true, force: true }));
 
 const PiAgent = require('./pi-agent');
 // (C1112) getSpawnSpec/detect resolve the pi command via resolvePiLaunch() directly (checkout
@@ -207,6 +211,33 @@ test('PiAgent.getSpawnSpec: PI_MODELS-only config.json (no legacy PI_MODEL) driv
     assert.deepStrictEqual(argsAfterPrefix.slice(0, 5), ['--provider', 'openrouter', '--model', 'openrouter/anthropic/claude-sonnet-4.5', '--approve']);
     assert.strictEqual(spec.model, 'openrouter/anthropic/claude-sonnet-4.5');
     assert.strictEqual(spec.env.OPENROUTER_API_KEY, 'sk-or-row0');
+    // (TPT9585) The first read moved the keys into the project key store; the next start still
+    // authenticates, from the store.
+    assert.doesNotMatch(fs.readFileSync(path.join(dir, '.tipatask', 'config.json'), 'utf8'), /sk-or-row|apiKey/);
+    const again = await agent.getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { task: piTask('openrouter/openai/gpt-4o'), projectPath: dir });
+    assert.strictEqual(again.env.OPENROUTER_API_KEY, 'sk-or-row1');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// (TPT9585) Keys saved through writeProjectConfig() live only in the project key store.
+test('PiAgent.getSpawnSpec: row keys held only in the project key store reach the spawn env under their provider var', async () => {
+  const { writeProjectConfig } = require('../project-config');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tt-pi-agent-store-'));
+  try {
+    writeProjectConfig(dir, {
+      PI_MODELS: [
+        { model: 'openrouter/anthropic/claude-sonnet-4.5', apiKey: 'sk-or-store0' },
+        { model: 'deepseek-flash', apiKey: 'sk-ds-store1', provider: 'deepseek' },
+      ],
+    });
+    assert.doesNotMatch(fs.readFileSync(path.join(dir, '.tipatask', 'config.json'), 'utf8'), /sk-or-store0|sk-ds-store1|apiKey/);
+    const agent = new PiAgent();
+    const spec0 = await agent.getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { task: piTask('openrouter/anthropic/claude-sonnet-4.5'), projectPath: dir });
+    assert.strictEqual(spec0.env.OPENROUTER_API_KEY, 'sk-or-store0');
+    const spec1 = await agent.getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { task: piTask('deepseek-flash'), projectPath: dir });
+    assert.strictEqual(spec1.env.DEEPSEEK_API_KEY, 'sk-ds-store1');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -1221,6 +1252,31 @@ test('Pi architecture documents computer-use bridge names and gate rules', t => 
   for (const name of ['computer-use__screenshot', 'computer-use__left_click', 'computer-use__type']) assert.ok(doc.includes(name), name);
   assert.match(doc, /Auto and Bypass allow desktop tools/);
   assert.match(doc, /Plan and legacy[\s\S]*?planning runs, only/);
+});
+
+// (TPT9574) Pi 1.x starts fullscreen (no scrollback); the task terminal asks for the regular TUI.
+// Pi before 0.84.0 has no such flag and would read `regular` as the first message.
+test('PiAgent.getSpawnSpec: asks Pi for the regular TUI unless the CLI predates the flag', async () => {
+  const dir = makeProjectDir({ API_PROJECT_ID: '42', OPENROUTER_API_KEY: 'sk-or-test' });
+  try {
+    const agent = new PiAgent();
+    const tuiMode = async (cliVersion) => {
+      const spec = await agent.getSpawnSpec(FAKE_CONFIG, 'Work on task C1.', 'C1', { task: piTask(FAKE_CONFIG.PI_MODEL), projectPath: dir, cliVersion });
+      const args = spec.args.slice(expectedLaunch().argsPrefix.length);
+      const at = args.indexOf('--tui-mode');
+      if (at === -1) return null;
+      assert.ok(at + 1 < args.length - 1, 'the kickoff prompt stays the last, positional argument');
+      return args[at + 1];
+    };
+    for (const version of ['1.8.0', '0.84.0', 'pi 2.0.1', undefined, 'not a version']) {
+      assert.equal(await tuiMode(version), 'regular', String(version));
+    }
+    for (const version of ['0.83.9', '0.70.2']) assert.equal(await tuiMode(version), null, version);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  assert.deepEqual(PiAgent.piTuiModeArgs('1.0.0'), ['--tui-mode', 'regular']);
+  assert.deepEqual(PiAgent.piTuiModeArgs('0.83.0'), []);
 });
 
 // The argv order and the derived config are what Pi actually loads: one -e before the system

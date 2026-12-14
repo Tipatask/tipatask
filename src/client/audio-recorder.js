@@ -154,11 +154,12 @@ let _waveLastFrame = 0;
 let _waveStyle = null;
 
 // Surfaces the card keeps clear of (voice-widget.js's placeVoiceWidget()): the bottom-docked
-// composers, the bulk bar, the bottom-right notification column and corner toasts.
+// composers, the bulk bar, the bottom-right notification column and corner toasts, and each
+// action banner of the bottom-left stack (utils.js showActionBanner(), TPT9535).
 const VOICE_WIDGET_OBSTACLES = [
   '.chat-input-area', '.task-chat-footer', '.new-task-composer-card', '.bulk-action-bar',
   '.agent-notice-toast', '#tt-notif-stack', '#tt-desktop-notif-panel', '#tt-saving-indicator',
-  '.tt-saving-indicator--toast', '#api-status-banner',
+  '.tt-saving-indicator--toast', '#api-status-banner', '.tt-action-banner',
 ].join(', ');
 // A terminal's prompt sits in its last rows (the agent's input box and footer), where dictated
 // text lands: that band of the terminal stays uncovered too.
@@ -263,11 +264,24 @@ function tickRecordingToast() {
   if (!_waveRaf) paintVoiceWave(0, 0);
 }
 
+// The box the card is placed in: the layout viewport. The card is position:fixed at left: 50%,
+// so its centre is half the root's client width — innerWidth also counts the vertical scrollbar,
+// which the app's own ::-webkit-scrollbar always lays out (10px), and would put the computed
+// centre 5px right of the card's real one: the card would come 5px closer than WIDGET_GAP to an
+// obstacle on its left (the bottom-left action banners) (TPT9535). No layout (unit-test DOMs)
+// gives a client width of 0: the window's size stands in.
+function voiceWidgetViewport() {
+  const root = document.documentElement;
+  return {
+    width: root?.clientWidth || window.innerWidth,
+    height: root?.clientHeight || window.innerHeight,
+  };
+}
+
 // Viewport rects of everything visible the card must not cover — see VOICE_WIDGET_OBSTACLES.
 // The focused text field counts too: whatever is being dictated into stays in view.
 function voiceWidgetObstacles() {
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
+  const { width: vw, height: vh } = voiceWidgetViewport();
   const rects = [];
   const add = (r) => {
     if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw) rects.push(r);
@@ -287,10 +301,12 @@ function voiceWidgetObstacles() {
 
 function placeRecordingToast() {
   const el = _recToastEl;
-  if (!el || !window.innerWidth || !window.innerHeight) return;
+  if (!el) return;
+  const viewport = voiceWidgetViewport();
+  if (!viewport.width || !viewport.height) return;
   const { bottom, width } = placeVoiceWidget({
-    viewportWidth: window.innerWidth,
-    viewportHeight: window.innerHeight,
+    viewportWidth: viewport.width,
+    viewportHeight: viewport.height,
     height: el.offsetHeight,
     obstacles: voiceWidgetObstacles(),
   });

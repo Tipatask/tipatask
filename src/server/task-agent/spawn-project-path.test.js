@@ -15,6 +15,10 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+// (TPT9585) writeProjectConfig() keeps this file's Pi/AssemblyAI keys in the project key store
+// under TIPATASK_USER_DATA: own user-data root, the runner's shared one is rewritten concurrently.
+process.env.TIPATASK_USER_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'tt-spawn-path-data-'));
+test.after(() => fs.rmSync(process.env.TIPATASK_USER_DATA, { recursive: true, force: true }));
 
 const ClaudeAgent = require('./claude-agent');
 const { projectEnvExtras, resolveSpawnModel } = require('../spawn-utils');
@@ -80,6 +84,31 @@ test('projectEnvExtras: row 0 key lands under its provider env var only', () => 
   } finally {
     fs.rmSync(dsDir, { recursive: true, force: true });
     fs.rmSync(orDir, { recursive: true, force: true });
+  }
+});
+
+// (TPT9585) projectEnvExtras() reads keys only through the project-config readers: a row key and
+// the legacy flat OpenRouter key held only in the project key store reach the spawn env, and the
+// AssemblyAI key (voice only) never does.
+test('projectEnvExtras: keys held only in the project key store reach the spawn env', () => {
+  const { writeProjectConfig } = require('../project-config');
+  const rowDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tt-env-store-row-'));
+  const legacyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tt-env-store-legacy-'));
+  try {
+    writeProjectConfig(rowDir, { PI_MODELS: [{ model: 'deepseek-v4-flash', apiKey: 'sk-ds-store', provider: 'deepseek' }], ASSEMBLYAI_API_KEY: 'aai-store' });
+    writeProjectConfig(legacyDir, { PI_MODEL: 'openrouter/openai/gpt-4o', OPENROUTER_API_KEY: 'sk-or-flat-store' });
+    for (const dir of [rowDir, legacyDir]) {
+      assert.doesNotMatch(fs.readFileSync(path.join(dir, '.tipatask', 'config.json'), 'utf8'), /store|apiKey|_API_KEY/);
+    }
+    const row = projectEnvExtras(rowDir);
+    assert.strictEqual(row.DEEPSEEK_API_KEY, 'sk-ds-store');
+    assert.ok(!Object.values(row).includes('aai-store'), 'the AssemblyAI key never reaches a spawn env');
+    const legacy = projectEnvExtras(legacyDir);
+    assert.strictEqual(legacy.OPENROUTER_API_KEY, 'sk-or-flat-store');
+    assert.strictEqual(legacy.PI_MODEL, 'openrouter/openai/gpt-4o');
+  } finally {
+    fs.rmSync(rowDir, { recursive: true, force: true });
+    fs.rmSync(legacyDir, { recursive: true, force: true });
   }
 });
 

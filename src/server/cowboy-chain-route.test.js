@@ -13,6 +13,10 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+// (TPT9585) writeProjectConfig() keeps this file's Pi/AssemblyAI keys in the project key store
+// under TIPATASK_USER_DATA: own user-data root, the runner's shared one is rewritten concurrently.
+process.env.TIPATASK_USER_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'tt-cowboy-route-data-'));
+test.after(() => fs.rmSync(process.env.TIPATASK_USER_DATA, { recursive: true, force: true }));
 const pty = require('node-pty');
 const { createLocalAccess, electronCapability, LOCAL_HOST, RUN_TOKEN_HEADER } = require('./local-access');
 const { createHttpHandler, sessionQueue, startChainedTaskSession } = require('./ws-handlers');

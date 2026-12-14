@@ -41,19 +41,19 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 This appendix lists every third-party package redistributed inside the packaged app, in two groups: TipΔTask's own production dependency closure (shipped inside `app.asar`) and the bundled Pi Coding Agent's full dependency closure (shipped as `vendor/pi/node_modules`, outside the asar — see `scripts/stage-pi-bundle.js`). All packages are under permissive licenses (no copyleft). Regenerate with `node scripts/gen-third-party-notices.js`; `--check` verifies it is current.
 
-### TipΔTask app dependencies (123 packages)
+### TipΔTask app dependencies (124 packages)
 
 | Package | License | Copyright |
 |---|---|---|
-| `@hono/node-server@1.19.17` | MIT | Copyright (c) 2022 - present, Yusuke Wada and Hono contributors |
-| `@modelcontextprotocol/sdk@1.31.0` | MIT | Copyright (c) 2024 Anthropic, PBC |
+| `@hono/node-server@2.1.11` | MIT | Copyright (c) 2022 - present, Yusuke Wada and Hono contributors |
+| `@modelcontextprotocol/sdk@1.32.2` | MIT | Copyright (c) 2024 Anthropic, PBC |
 | `@types/trusted-types@2.0.7` | MIT | — |
 | `@xterm/addon-fit@0.10.0` | MIT | Copyright (c) 2019, The xterm.js authors (https://github.com/xtermjs/xterm.js) |
 | `@xterm/xterm@5.5.0` | MIT | Copyright (c) 2017-2019, The xterm.js authors (https://github.com/xtermjs/xterm.js) |
 | `accepts@2.0.0` | MIT | Copyright (c) 2014 Jonathan Ong <me@jongleberry.com> |
 | `ajv@8.18.0` | MIT | Copyright (c) 2015-2021 Evgeny Poberezkin |
 | `ajv-formats@3.0.1` | MIT | Copyright (c) 2020 Evgeny Poberezkin |
-| `body-parser@2.3.0` | MIT | Copyright (c) 2014 Jonathan Ong <me@jongleberry.com> |
+| `body-parser@2.4.0` | MIT | Copyright (c) 2014 Jonathan Ong <me@jongleberry.com> |
 | `buffer-crc32@1.0.0` | MIT | Copyright (c) 2013-2024 Brian J. Brennan |
 | `bundle-name@4.1.0` | MIT | Sindre Sorhus |
 | `bytes@3.1.2` | MIT | Copyright (c) 2012-2014 TJ Holowaychuk <tj@vision-media.ca> |
@@ -65,13 +65,13 @@ This appendix lists every third-party package redistributed inside the packaged 
 | `cookie@0.7.2` | MIT | Copyright (c) 2012-2014 Roman Shtylman <shtylman@gmail.com> |
 | `cookie-signature@1.2.2` | MIT | Copyright (c) 2012–2024 LearnBoost <tj@learnboost.com> and other contributors; |
 | `cors@2.8.6` | MIT | Copyright (c) 2013 Troy Goode <troygoode@gmail.com> |
-| `cross-spawn@7.0.6` | MIT | Copyright (c) 2018 Made With MOXY Lda <hello@moxy.studio> |
+| `cross-spawn@7.1.2` | MIT | Copyright (c) 2018 Made With MOXY Lda <hello@moxy.studio> |
 | `debug@4.4.3` | MIT | Copyright (c) 2014-2017 TJ Holowaychuk <tj@vision-media.ca> |
 | `default-browser@5.5.0` | MIT | Sindre Sorhus |
 | `default-browser-id@5.0.1` | MIT | Sindre Sorhus |
 | `define-lazy-prop@3.0.0` | MIT | Sindre Sorhus |
 | `depd@2.0.0` | MIT | Copyright (c) 2014-2018 Douglas Christopher Wilson |
-| `dompurify@3.4.16` | (MPL-2.0 OR Apache-2.0) | Dr.-Ing. Mario Heiderich, Cure53 <mario@cure53.de> (https://cure53.de/) |
+| `dompurify@3.5.1` | (MPL-2.0 OR Apache-2.0) | Dr.-Ing. Mario Heiderich, Cure53 <mario@cure53.de> (https://cure53.de/) |
 | `dunder-proto@1.0.1` | MIT | Copyright (c) 2024 ECMAScript Shims |
 | `ee-first@1.1.1` | MIT | Copyright (c) 2014 Jonathan Ong me@jongleberry.com |
 | `encodeurl@2.0.0` | MIT | Copyright (c) 2016 Douglas Christopher Wilson |
@@ -85,7 +85,7 @@ This appendix lists every third-party package redistributed inside the packaged 
 | `express@5.2.1` | MIT | Copyright (c) 2009-2014 TJ Holowaychuk <tj@vision-media.ca> |
 | `express-rate-limit@8.7.0` | MIT | Copyright 2023 Nathan Friedly, Vedant K |
 | `fast-deep-equal@3.1.3` | MIT | Copyright (c) 2017 Evgeny Poberezkin |
-| `fast-uri@3.1.8` | BSD-3-Clause | Copyright (c) 2011-2021, Gary Court until https://github.com/garycourt/uri-js/commit/a1acf730b4bba3f1097c9f52e7d9d3aba8cdcaae |
+| `fast-uri@3.1.9` | BSD-3-Clause | Copyright (c) 2011-2021, Gary Court until https://github.com/garycourt/uri-js/commit/a1acf730b4bba3f1097c9f52e7d9d3aba8cdcaae |
 | `finalhandler@2.1.1` | MIT | Copyright (c) 2014-2022 Douglas Christopher Wilson <doug@somethingdoug.com> |
 | `forwarded@0.2.0` | MIT | Copyright (c) 2014-2017 Douglas Christopher Wilson |
 | `fresh@2.0.0` | MIT | Copyright (c) 2012 TJ Holowaychuk <tj@vision-media.ca> |
@@ -95,11 +95,12 @@ This appendix lists every third-party package redistributed inside the packaged 
 | `gopd@1.2.0` | MIT | Copyright (c) 2022 Jordan Harband |
 | `has-symbols@1.1.0` | MIT | Copyright (c) 2016 Jordan Harband |
 | `hasown@2.0.4` | MIT | Jordan Harband <ljharb@gmail.com> |
-| `hono@4.13.11` | MIT | Copyright (c) 2021 - present, Yusuke Wada and Hono contributors |
+| `highlight.js@11.12.0` | BSD-3-Clause | Copyright (c) 2006, Ivan Sagalaev. |
+| `hono@4.13.24` | MIT | Copyright (c) 2021 - present, Yusuke Wada and Hono contributors |
 | `http-errors@2.0.1` | MIT | Copyright (c) 2014 Jonathan Ong me@jongleberry.com |
-| `iconv-lite@0.7.2` | MIT | Copyright (c) 2011 Alexander Shtuchkin |
+| `iconv-lite@0.7.3` | MIT | Copyright (c) 2011 Alexander Shtuchkin |
 | `inherits@2.0.4` | ISC | — |
-| `ip-address@10.7.2` | MIT | Copyright (C) 2011 by Beau Gunderson |
+| `ip-address@10.7.7` | MIT | Copyright (C) 2011 by Beau Gunderson |
 | `ipaddr.js@1.9.1` | MIT | Copyright (C) 2011-2017 whitequark <whitequark@whitequark.org> |
 | `is-docker@3.0.0` | MIT | Sindre Sorhus |
 | `is-inside-container@1.0.0` | MIT | Sindre Sorhus |
@@ -129,8 +130,8 @@ This appendix lists every third-party package redistributed inside the packaged 
 | `path-to-regexp@8.4.2` | MIT | Copyright (c) 2014 Blake Embrey (hello@blakeembrey.com) |
 | `pend@1.2.0` | MIT | Copyright (c) 2014 Andrew Kelley |
 | `pkce-challenge@5.0.1` | MIT | Copyright (c) 2019 |
-| `proxy-addr@2.0.7` | MIT | Copyright (c) 2014-2016 Douglas Christopher Wilson |
-| `qs@6.16.0` | BSD-3-Clause | Copyright (c) 2014, Nathan LaFreniere and other [contributors](https://github.com/ljharb/qs/graphs/contributors) |
+| `proxy-addr@2.0.8` | MIT | Copyright (c) 2014-2016 Douglas Christopher Wilson |
+| `qs@6.17.1` | BSD-3-Clause | Copyright (c) 2014, Nathan LaFreniere and other [contributors](https://github.com/ljharb/qs/graphs/contributors) |
 | `range-parser@1.2.1` | MIT | Copyright (c) 2012-2014 TJ Holowaychuk <tj@vision-media.ca> |
 | `raw-body@3.0.2` | MIT | Copyright (c) 2013-2014 Jonathan Ong <me@jongleberry.com> |
 | `require-from-string@2.0.2` | MIT | Vsevolod Strukchinsky |
@@ -155,66 +156,56 @@ This appendix lists every third-party package redistributed inside the packaged 
 | `side-channel-weakmap@1.0.2` | MIT | Copyright (c) 2019 Jordan Harband |
 | `statuses@2.0.2` | MIT | Copyright (c) 2014 Jonathan Ong <me@jongleberry.com> |
 | `toidentifier@1.0.1` | MIT | Copyright (c) 2016 Douglas Christopher Wilson <doug@somethingdoug.com> |
-| `toml@4.2.0` | MIT | Copyright (c) 2012 Michelle Tilley |
+| `toml@5.0.1` | MIT | Copyright (c) 2012 Michelle Tilley |
 | `transliteration@2.6.1` | MIT | — |
 | `type-is@2.1.0` | MIT | Copyright (c) 2014 Jonathan Ong <me@jongleberry.com> |
 | `unpipe@1.0.0` | MIT | Copyright (c) 2015 Douglas Christopher Wilson <doug@somethingdoug.com> |
 | `vary@1.1.2` | MIT | Copyright (c) 2014-2017 Douglas Christopher Wilson |
 | `which@2.0.2` | ISC | Isaac Z. Schlueter <i@izs.me> (http://blog.izs.me) |
 | `wrappy@1.0.2` | ISC | Isaac Z. Schlueter <i@izs.me> (http://blog.izs.me/) |
-| `ws@8.22.0` | MIT | Copyright (c) 2011 Einar Otto Stangvik <einaros@gmail.com> |
+| `ws@8.23.1` | MIT | Copyright (c) 2011 Einar Otto Stangvik <einaros@gmail.com> |
 | `wsl-utils@0.1.0` | MIT | Sindre Sorhus |
 | `yauzl@3.4.0` | MIT | Copyright (c) 2014 Josh Wolfe |
 | `yazl@3.3.1` | MIT | Copyright (c) 2014 Josh Wolfe |
-| `zod@4.6.5` | MIT | Copyright (c) 2025 Colin McDonnell |
+| `zod@4.6.7` | MIT | Copyright (c) 2025 Colin McDonnell |
 | `zod-to-json-schema@3.25.2` | ISC | Copyright (c) 2020, Stefan Terdell |
 
-### Pi Coding Agent bundle (136 packages)
+### Pi Coding Agent bundle (120 packages)
 
 | Package | License | Copyright |
 |---|---|---|
-| `@anthropic-ai/sdk@0.91.1` | MIT | Copyright 2023 Anthropic, PBC. |
-| `@aws-crypto/crc32@5.2.0` | Apache-2.0 | AWS Crypto Tools Team |
-| `@aws-crypto/sha256-browser@5.2.0` | Apache-2.0 | AWS Crypto Tools Team |
-| `@aws-crypto/sha256-js@5.2.0` | Apache-2.0 | AWS Crypto Tools Team |
-| `@aws-crypto/supports-web-crypto@5.2.0` | Apache-2.0 | AWS Crypto Tools Team |
-| `@aws-crypto/util@5.2.0` | Apache-2.0 | AWS Crypto Tools Team |
-| `@aws-sdk/client-bedrock-runtime@3.1048.0` | Apache-2.0 | Copyright 2018-2023 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
-| `@aws-sdk/core@3.974.11` | Apache-2.0 | Copyright 2018 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
-| `@aws-sdk/credential-provider-env@3.972.37` | Apache-2.0 | Copyright 2018-2020 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
-| `@aws-sdk/credential-provider-http@3.972.39` | Apache-2.0 | AWS SDK for JavaScript Team |
-| `@aws-sdk/credential-provider-ini@3.972.41` | Apache-2.0 | Copyright 2018-2020 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
-| `@aws-sdk/credential-provider-login@3.972.41` | Apache-2.0 | AWS SDK for JavaScript Team |
-| `@aws-sdk/credential-provider-node@3.972.42` | Apache-2.0 | Copyright 2018-2020 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
-| `@aws-sdk/credential-provider-process@3.972.37` | Apache-2.0 | Copyright 2019 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
-| `@aws-sdk/credential-provider-sso@3.972.41` | Apache-2.0 | Copyright 2019 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
-| `@aws-sdk/credential-provider-web-identity@3.972.41` | Apache-2.0 | Copyright 2019 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
-| `@aws-sdk/eventstream-handler-node@3.972.16` | Apache-2.0 | Copyright 2019 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
-| `@aws-sdk/middleware-eventstream@3.972.12` | Apache-2.0 | Copyright 2018-2020 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
-| `@aws-sdk/middleware-websocket@3.972.19` | Apache-2.0 | Copyright 2019 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
-| `@aws-sdk/nested-clients@3.997.9` | Apache-2.0 | AWS SDK for JavaScript Team |
-| `@aws-sdk/signature-v4-multi-region@3.996.27` | Apache-2.0 | Copyright 2019 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
-| `@aws-sdk/token-providers@3.1048.0` | Apache-2.0 | Copyright 2018-2020 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
-| `@aws-sdk/types@3.973.8` | Apache-2.0 | Copyright 2018-2020 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
-| `@aws-sdk/util-locate-window@3.965.5` | Apache-2.0 | Copyright 2018-2020 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
-| `@aws-sdk/xml-builder@3.972.24` | Apache-2.0 | Copyright 2018-2020 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
-| `@aws/lambda-invoke-store@0.2.4` | Apache-2.0 | Amazon Web Services |
-| `@babel/runtime@7.29.2` | MIT | Copyright (c) 2014-present Sebastian McKenzie and other contributors |
-| `@earendil-works/pi-agent-core@0.84.1` | MIT | Mario Zechner |
-| `@earendil-works/pi-ai@0.84.1` | MIT | Mario Zechner |
-| `@earendil-works/pi-client@0.84.1` | MIT | Earendil Works |
-| `@earendil-works/pi-coding-agent@0.84.1` | MIT | Copyright (c) 2025 Mario Zechner |
-| `@earendil-works/pi-protocol@0.84.1` | MIT | Earendil Works |
-| `@earendil-works/pi-telemetry@0.84.1` | MIT | Mario Zechner |
-| `@earendil-works/pi-tui@0.84.1` | MIT | Mario Zechner |
-| `@google/genai@1.52.0` | Apache-2.0 | — |
-| `@mariozechner/clipboard@0.3.9` | MIT | — |
-| `@mariozechner/clipboard-darwin-arm64@0.3.9` | MIT | — |
-| `@mariozechner/clipboard-darwin-universal@0.3.9` | MIT | — |
-| `@mistralai/mistralai@2.2.6` | Apache-2.0 | Copyright 2024 Mistral AI |
-| `@nodable/entities@2.1.0` | MIT | Amit Gupta (https://solothought.com) |
-| `@opentelemetry/api@1.9.0` | Apache-2.0 | OpenTelemetry Authors |
-| `@opentelemetry/semantic-conventions@1.41.1` | Apache-2.0 | OpenTelemetry Authors |
+| `@anthropic-ai/sdk@0.129.0` | MIT | Copyright 2023 Anthropic, PBC. |
+| `@aws-sdk/client-bedrock-runtime@3.1127.0` | Apache-2.0 | Copyright 2018-2023 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
+| `@aws-sdk/core@3.981.3` | Apache-2.0 | Copyright 2018 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
+| `@aws-sdk/credential-provider-env@3.972.87` | Apache-2.0 | Copyright 2018-2020 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
+| `@aws-sdk/credential-provider-http@3.972.90` | Apache-2.0 | AWS SDK for JavaScript Team |
+| `@aws-sdk/credential-provider-ini@3.973.34` | Apache-2.0 | Copyright 2018-2020 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
+| `@aws-sdk/credential-provider-login@3.972.95` | Apache-2.0 | AWS SDK for JavaScript Team |
+| `@aws-sdk/credential-provider-node@3.972.82` | Apache-2.0 | Copyright 2018-2020 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
+| `@aws-sdk/credential-provider-process@3.972.87` | Apache-2.0 | Copyright 2019 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
+| `@aws-sdk/credential-provider-sso@3.973.31` | Apache-2.0 | Copyright 2019 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
+| `@aws-sdk/credential-provider-web-identity@3.972.93` | Apache-2.0 | Copyright 2019 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
+| `@aws-sdk/eventstream-handler-node@3.972.44` | Apache-2.0 | Copyright 2019 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
+| `@aws-sdk/middleware-eventstream@3.972.40` | Apache-2.0 | Copyright 2018-2020 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
+| `@aws-sdk/middleware-websocket@3.972.69` | Apache-2.0 | Copyright 2019 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
+| `@aws-sdk/nested-clients@3.998.6` | Apache-2.0 | AWS SDK for JavaScript Team |
+| `@aws-sdk/signature-v4-multi-region@3.996.53` | Apache-2.0 | Copyright 2019 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
+| `@aws-sdk/token-providers@3.1127.0` | Apache-2.0 | Copyright 2018-2020 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
+| `@aws-sdk/token-providers@3.1185.0` | Apache-2.0 | Copyright 2018-2020 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
+| `@aws-sdk/types@3.975.2` | Apache-2.0 | Copyright 2018-2020 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
+| `@aws-sdk/xml-builder@3.972.44` | Apache-2.0 | Copyright 2018-2020 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
+| `@aws/lambda-invoke-store@0.3.0` | Apache-2.0 | Amazon Web Services |
+| `@babel/runtime@7.29.17` | MIT | Copyright (c) 2014-present Sebastian McKenzie and other contributors |
+| `@earendil-works/pi-agent-core@1.8.0` | MIT | Mario Zechner |
+| `@earendil-works/pi-ai@1.8.0` | MIT | Mario Zechner |
+| `@earendil-works/pi-codemode@1.8.0` | MIT | Earendil Works |
+| `@earendil-works/pi-coding-agent@1.8.0` | MIT | Copyright (c) 2025 Mario Zechner |
+| `@earendil-works/pi-mcp@1.8.0` | MIT | Earendil Works |
+| `@earendil-works/pi-schema@1.8.0` | MIT | Earendil Works |
+| `@earendil-works/pi-telemetry@1.8.0` | MIT | Mario Zechner |
+| `@earendil-works/pi-tui@1.8.0` | MIT | Mario Zechner |
+| `@google/genai@3.6.1` | Apache-2.0 | — |
+| `@isaacs/nonrecursive-glob-match@1.1.0` | BlueOak-1.0.0 | — |
 | `@protobufjs/aspromise@1.1.2` | BSD-3-Clause | Copyright (c) 2016, Daniel Wirtz  All rights reserved. |
 | `@protobufjs/base64@1.1.2` | BSD-3-Clause | Copyright (c) 2016, Daniel Wirtz  All rights reserved. |
 | `@protobufjs/codegen@2.0.5` | BSD-3-Clause | Copyright (c) 2016, Daniel Wirtz  All rights reserved. |
@@ -223,50 +214,46 @@ This appendix lists every third-party package redistributed inside the packaged 
 | `@protobufjs/float@1.0.2` | BSD-3-Clause | Copyright (c) 2016, Daniel Wirtz  All rights reserved. |
 | `@protobufjs/path@1.1.2` | BSD-3-Clause | Copyright (c) 2016, Daniel Wirtz  All rights reserved. |
 | `@protobufjs/pool@1.1.0` | BSD-3-Clause | Copyright (c) 2016, Daniel Wirtz  All rights reserved. |
-| `@protobufjs/utf8@1.1.1` | BSD-3-Clause | Copyright (c) 2016, Daniel Wirtz  All rights reserved. |
+| `@protobufjs/utf8@1.1.2` | BSD-3-Clause | Copyright (c) 2016, Daniel Wirtz  All rights reserved. |
 | `@silvia-odwyer/photon-node@0.3.4` | Apache-2.0 | Copyright 2023, Silvia O'Dwyer |
-| `@smithy/core@3.24.3` | Apache-2.0 | Copyright 2019 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
-| `@smithy/credential-provider-imds@4.3.3` | Apache-2.0 | Copyright 2018-2020 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
-| `@smithy/fetch-http-handler@5.4.3` | Apache-2.0 | Copyright 2018-2020 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
-| `@smithy/is-array-buffer@2.2.0` | Apache-2.0 | Copyright 2018-2020 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
-| `@smithy/node-http-handler@4.7.3` | Apache-2.0 | Copyright 2018-2020 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
-| `@smithy/signature-v4@5.4.3` | Apache-2.0 | Copyright 2018-2020 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
-| `@smithy/types@4.14.2` | Apache-2.0 | Copyright 2019 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
-| `@smithy/util-buffer-from@2.2.0` | Apache-2.0 | Copyright 2018-2020 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
-| `@smithy/util-utf8@2.3.0` | Apache-2.0 | Copyright 2018-2020 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
-| `@types/node@22.19.19` | MIT | — |
+| `@smithy/core@3.42.0` | Apache-2.0 | Copyright 2019 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
+| `@smithy/credential-provider-imds@4.6.0` | Apache-2.0 | Copyright 2018-2020 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
+| `@smithy/fetch-http-handler@5.8.1` | Apache-2.0 | Copyright 2018-2020 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
+| `@smithy/node-http-handler@4.12.1` | Apache-2.0 | Copyright 2018-2020 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
+| `@smithy/node-http-handler@4.14.2` | Apache-2.0 | Copyright 2018-2020 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
+| `@smithy/signature-v4@5.7.6` | Apache-2.0 | Copyright 2018-2020 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
+| `@smithy/types@4.21.0` | Apache-2.0 | Copyright 2019 Amazon.com, Inc. or its affiliates. All Rights Reserved. |
+| `@types/node@26.6.11` | MIT | — |
 | `@types/retry@0.12.0` | MIT | — |
 | `agent-base@7.1.4` | MIT | Copyright (c) 2013 Nathan Rajlich <nathan@tootallnate.net> |
+| `agent-base@9.0.0` | MIT | Copyright (c) 2013 Nathan Rajlich <nathan@tootallnate.net> |
 | `balanced-match@4.0.4` | MIT | — |
 | `base64-js@1.5.1` | MIT | Copyright (c) 2014 Jameson Little |
 | `bignumber.js@9.3.1` | MIT | Michael Mclaughlin |
-| `bowser@2.14.1` | MIT | Copyright 2015, Dustin Diaz (the "Original Author") |
-| `brace-expansion@5.0.9` | MIT | — |
+| `bowser@2.15.1` | MIT | Copyright 2015, Dustin Diaz (the "Original Author") |
+| `brace-expansion@5.0.12` | MIT | — |
 | `buffer-equal-constant-time@1.0.1` | BSD-3-Clause | Copyright (c) 2013, GoInstant Inc., a salesforce.com company |
-| `chalk@5.6.2` | MIT | — |
-| `cross-spawn@7.0.6` | MIT | Copyright (c) 2018 Made With MOXY Lda <hello@moxy.studio> |
+| `chalk@6.0.0` | MIT | — |
+| `cross-spawn@7.1.2` | MIT | Copyright (c) 2018 Made With MOXY Lda <hello@moxy.studio> |
 | `data-uri-to-buffer@4.0.1` | MIT | Nathan Rajlich <nathan@tootallnate.net> (http://n8.io/) |
 | `debug@4.4.3` | MIT | Copyright (c) 2014-2017 TJ Holowaychuk <tj@vision-media.ca> |
 | `diff@8.0.4` | BSD-3-Clause | Copyright (c) 2009-2015, Kevin Decker <kpdecker@gmail.com> |
 | `ecdsa-sig-formatter@1.0.11` | Apache-2.0 | Copyright 2015 D2L Corporation |
 | `extend@3.0.2` | MIT | Copyright (c) 2014 Stefan Thomas |
-| `fast-xml-builder@1.2.0` | MIT | Copyright (c) 2026 Natural Intelligence |
-| `fast-xml-parser@5.7.3` | MIT | Copyright (c) 2017 Amit Kumar Gupta |
 | `fetch-blob@3.2.0` | MIT | Copyright (c) 2019 David Frank |
 | `formdata-polyfill@4.0.10` | MIT | Copyright (c) 2016 Jimmy Karl Roland Wärting |
-| `gaxios@7.1.4` | Apache-2.0 | Google, LLC |
+| `gaxios@7.3.1` | Apache-2.0 | Google, LLC |
 | `gcp-metadata@8.1.2` | Apache-2.0 | Google LLC |
 | `get-east-asian-width@1.6.0` | MIT | Sindre Sorhus |
-| `glob@13.0.6` | BlueOak-1.0.0 | Isaac Z. Schlueter <i@izs.me> (https://blog.izs.me/) |
-| `google-auth-library@10.6.2` | Apache-2.0 | Google Inc. |
+| `google-auth-library@10.9.1` | Apache-2.0 | Google Inc. |
 | `google-logging-utils@1.1.3` | Apache-2.0 | Google API Authors |
-| `graceful-fs@4.2.11` | ISC | Copyright (c) 2011-2022 Isaac Z. Schlueter, Ben Noordhuis, and Contributors |
-| `grok-mermaid@0.2.2` | Apache-2.0 | Copyright 2023-2026 SpaceXAI |
+| `graceful-fs@4.2.12` | BlueOak-1.0.0 | — |
 | `highlight.js@10.7.3` | BSD-3-Clause | Copyright (c) 2006, Ivan Sagalaev. |
 | `hosted-git-info@9.0.3` | ISC | Copyright (c) 2015, Rebecca Turner |
-| `http-proxy-agent@7.0.2` | MIT | Copyright (c) 2013 Nathan Rajlich <nathan@tootallnate.net> |
+| `http-proxy-agent@9.1.0` | MIT | Copyright (c) 2013 Nathan Rajlich <nathan@tootallnate.net> |
 | `https-proxy-agent@7.0.6` | MIT | Copyright (c) 2013 Nathan Rajlich <nathan@tootallnate.net> |
-| `ignore@7.0.5` | MIT | Copyright (c) 2013 Kael Zhang <i@kael.me>, contributors |
+| `https-proxy-agent@9.1.0` | MIT | Copyright (c) 2013 Nathan Rajlich <nathan@tootallnate.net> |
+| `ignore@7.0.8` | MIT | Copyright (c) 2013 Kael Zhang <i@kael.me>, contributors |
 | `isexe@2.0.0` | ISC | Isaac Z. Schlueter <i@izs.me> (http://blog.izs.me/) |
 | `jiti@2.7.0` | MIT | — |
 | `json-bigint@1.0.0` | MIT | Copyright (c) 2013 Andrey Sidorov |
@@ -274,41 +261,39 @@ This appendix lists every third-party package redistributed inside the packaged 
 | `jwa@2.0.1` | MIT | Copyright (c) 2013 Brian J. Brennan |
 | `jws@4.0.1` | MIT | Copyright (c) 2013 Brian J. Brennan |
 | `long@5.3.2` | Apache-2.0 | Daniel Wirtz <dcode@dcode.io> |
-| `lru-cache@11.4.0` | BlueOak-1.0.0 | Isaac Z. Schlueter <i@izs.me> |
-| `marked@18.0.5` | MIT | Copyright (c) 2018+, MarkedJS (https://github.com/markedjs/) |
-| `minimatch@10.2.5` | BlueOak-1.0.0 | Isaac Z. Schlueter <i@izs.me> (http://blog.izs.me) |
-| `minipass@7.1.3` | BlueOak-1.0.0 | Isaac Z. Schlueter <i@izs.me> (http://blog.izs.me/) |
+| `lovely-mermaid@0.3.3` | Apache-2.0 | Copyright 2023-2026 SpaceXAI |
+| `lru-cache@11.5.4` | BlueOak-1.0.0 | Isaac Z. Schlueter <i@izs.me> |
+| `marked@18.0.11` | MIT | Copyright (c) 2018+, MarkedJS (https://github.com/markedjs/) |
+| `marked-cjk-friendly@0.1.2` | MIT | Copyright (c) 2024 Tatsunori Uchino, and authors and contributors of original packages |
+| `minimatch@11.0.9` | BlueOak-1.0.0 | Isaac Z. Schlueter <i@izs.me> (http://blog.izs.me) |
 | `ms@2.1.3` | MIT | Copyright (c) 2020 Vercel, Inc. |
 | `node-domexception@1.0.0` | MIT | Copyright (c) 2021 Jimmy Wärting |
 | `node-fetch@3.3.2` | MIT | Copyright (c) 2016 - 2020 Node Fetch Team |
-| `openai@6.26.0` | Apache-2.0 | Copyright 2026 OpenAI |
+| `openai@7.59.0` | Apache-2.0 | Copyright 2026 OpenAI |
 | `p-retry@4.6.2` | MIT | Sindre Sorhus |
 | `partial-json@0.1.7` | MIT | Copyright (c) 2023 Promplate Dev Team |
-| `path-expression-matcher@1.5.0` | MIT | Copyright (c) 2024 |
 | `path-key@3.1.1` | MIT | Sindre Sorhus |
-| `path-scurry@2.0.2` | BlueOak-1.0.0 | Isaac Z. Schlueter <i@izs.me> (https://blog.izs.me) |
 | `proper-lockfile@4.1.2` | MIT | Copyright (c) 2018 Made With MOXY Lda <hello@moxy.studio> |
-| `protobufjs@7.6.5` | BSD-3-Clause | Copyright (c) 2016, Daniel Wirtz  All rights reserved. |
+| `protobufjs@7.6.6` | BSD-3-Clause | Copyright (c) 2016, Daniel Wirtz  All rights reserved. |
+| `proxy-agent-negotiate@1.1.0` | MIT | Nathan Rajlich <nathan@tootallnate.net> (http://n8.io/) |
+| `quickjs-wasi@3.6.2` | MIT | Copyright (c) 2026 Vercel, Inc. |
 | `retry@0.12.0` | MIT | Copyright (c) 2011: |
 | `retry@0.13.1` | MIT | Copyright (c) 2011: |
 | `safe-buffer@5.2.1` | MIT | Feross Aboukhadijeh |
-| `semver@7.8.0` | ISC | GitHub Inc. |
+| `semver@7.8.5` | ISC | GitHub Inc. |
 | `shebang-command@2.0.0` | MIT | Kevin Mårtensson |
 | `shebang-regex@3.0.0` | MIT | Sindre Sorhus |
 | `signal-exit@3.0.7` | ISC | Copyright (c) 2015, Contributors |
-| `strnum@2.3.0` | MIT | Copyright (c) 2021 Natural Intelligence |
+| `standardwebhooks@1.4.2` | MIT | Copyright (c) 2023 Standard Webhooks |
 | `ts-algebra@2.0.0` | MIT | Copyright (c) 2020 Thomas Aribart |
-| `tslib@2.8.1` | 0BSD | Microsoft Corp. |
-| `typebox@1.3.7` | MIT | Copyright (c) 2017-2026 Haydn Paterson |
-| `undici@8.9.0` | MIT | — |
-| `undici-types@6.21.0` | MIT | — |
+| `tslib@2.9.1` | 0BSD | Microsoft Corp. |
+| `typebox@1.3.27` | MIT | Copyright (c) 2017-2026 Haydn Paterson |
+| `undici@8.12.4` | MIT | — |
+| `undici-types@8.9.0` | MIT | — |
 | `web-streams-polyfill@3.3.3` | MIT | Copyright (c) 2024 Mattias Buelens |
 | `which@2.0.2` | ISC | Isaac Z. Schlueter <i@izs.me> (http://blog.izs.me) |
-| `ws@8.22.0` | MIT | Copyright (c) 2011 Einar Otto Stangvik <einaros@gmail.com> |
-| `xml-naming@0.1.0` | MIT | Amit Gupta (https://solothought.com) |
+| `ws@8.23.1` | MIT | Copyright (c) 2011 Einar Otto Stangvik <einaros@gmail.com> |
 | `yaml@2.9.0` | ISC | Eemeli Aro <eemeli@gmail.com> |
-| `zod@3.25.76` | MIT | Copyright (c) 2025 Colin McDonnell |
-| `zod-to-json-schema@3.25.2` | ISC | Copyright (c) 2020, Stefan Terdell |
 
 ## License texts
 

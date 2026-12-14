@@ -102,6 +102,7 @@ function spawnPreparedTurn(session, taskId) {
     provider = 'claude';
     session.providerType = 'claude';
     session.selectedModel = null;
+    session.selectedEffort = null;
   }
   if (provider === 'gemini' && session.type !== 'specChat') {
     return spawnGeminiTurn(session, taskId);
@@ -133,17 +134,24 @@ function clearProviderSessionId(session) {
 }
 
 /**
- * Apply an incoming `msg.model` selection ("provider:model") to a session, ahead of a
- * start/chat/revise/restart spawn. Returns:
- *   { changed: false }                          — no-op (absent/invalid/specChat — safe default)
- *   { changed: true, providerChanged: bool }     — applied
- *   { error: 'provider-unavailable'|'turn-in-progress' } — caller must reject the turn
+ * Apply an incoming selection — `msg.model` ("provider:model") and the `msg.effort` sent beside
+ * it — to a session, ahead of a start/chat/revise/restart spawn. Returns:
+ *   { changed: false }                                           — no-op (absent/invalid/specChat, or nothing differs)
+ *   { changed: true, providerChanged: bool, effortChanged: bool } — applied
+ *   { error: 'provider-unavailable'|'turn-in-progress' }         — caller must reject the turn
  *
  * A stale or malformed client value never breaks an objective chat — it's treated as "keep
  * current." A task/project chat (tool profile) refuses it with `provider-unavailable` instead,
  * unless `ignoreUnknown` (a history resume, which checks the recorded model itself).
+ *
+ * The effort belongs to the selection it arrives with: an applied selection stores
+ * session.selectedEffort = the level registry.parseSelection() accepts for that provider and
+ * model, else null (the provider's default effort — so a selection without one runs as it did
+ * before efforts existed). An unknown effort is dropped and logged; it never refuses a turn. With
+ * no `raw` selection the effort is ignored too. An effort-only change keeps every provider session
+ * id and the conversation: each CLI resumes its own session at the new level.
  */
-async function applyModelSelection(session, raw, { taskId, ignoreUnknown = false } = {}) {
+async function applyModelSelection(session, raw, { taskId, ignoreUnknown = false, effort } = {}) {
   if (!session || session.type === 'specChat') return { changed: false };
   if (!raw) return { changed: false };
   // C1101 — project-scoped view so a project's saved "Other Model" (PI_MODEL) choice
@@ -160,7 +168,7 @@ async function applyModelSelection(session, raw, { taskId, ignoreUnknown = false
     console.warn(`[objective:model] ignoring invalid selection "${raw}" for task ${taskId}`);
     return { changed: false };
   }
-  const { providerId, model } = registry.parseSelection(raw);
+  const { providerId, model, effort: level = null } = registry.parseSelection(raw, effort);
   if (!providerSupportsProfile(session, providerId)) {
     const label = (registry.PROVIDER_META[providerId] && registry.PROVIDER_META[providerId].label) || providerId;
     return { error: 'provider-unavailable', reason: `${label} is not available in this chat` };
@@ -196,13 +204,19 @@ async function applyModelSelection(session, raw, { taskId, ignoreUnknown = false
     return { error: 'turn-in-progress' };
   }
 
+  if (!level && typeof effort === 'string' && effort.trim()) {
+    console.warn(`[${session.type}:model] dropping unknown effort "${effort.trim().slice(0, 40)}" for ${providerId}:${model} (task ${taskId}) — the provider default applies`);
+  }
+
   const currentProvider = session.providerType || config.OBJECTIVE_PROVIDER;
   const providerChanged = providerId !== currentProvider;
   const modelChanged = model !== session.selectedModel;
-  if (!providerChanged && !modelChanged) return { changed: false };
+  const effortChanged = level !== (session.selectedEffort || null);
+  if (!providerChanged && !modelChanged && !effortChanged) return { changed: false };
 
   session.providerType = providerId;
   session.selectedModel = model;
+  session.selectedEffort = level;
 
   if (providerChanged) {
     session._providerSwitchPending = true;
@@ -215,23 +229,27 @@ async function applyModelSelection(session, raw, { taskId, ignoreUnknown = false
     registry.clearAllProviderSessionIds(session);
     killPrewarm(taskId, 'provider-change');
     killColdPrewarm('provider-change');
-  } else if (modelChanged && currentProvider === 'claude') {
+  } else if (currentProvider === 'claude' && (modelChanged || effortChanged)) {
     // Model-only change within Claude keeps claudeSessionId by default (--resume still
     // valid — verified: Claude CLI accepts a different --model on a resumed session and
     // keeps prior context); the prewarm pool always needs invalidating since it was
-    // spawned with the old model's argv. OBJECTIVE_MODEL_SWITCH_RESUME=false is an escape
-    // hatch that routes model-only changes through the same full-transcript handoff a
-    // provider switch uses, in case --resume+--model ever misbehaves for some model pair.
-    killPrewarm(taskId, 'model-change');
-    killColdPrewarm('model-change');
-    if (!config.OBJECTIVE_MODEL_SWITCH_RESUME) {
+    // spawned with the old model's (or effort's) argv. OBJECTIVE_MODEL_SWITCH_RESUME=false
+    // is an escape hatch that routes model-only changes through the same full-transcript
+    // handoff a provider switch uses, in case --resume+--model ever misbehaves for some
+    // model pair. An effort change alone never does: --effort is a per-launch setting.
+    const reason = modelChanged ? 'model-change' : 'effort-change';
+    killPrewarm(taskId, reason);
+    killColdPrewarm(reason);
+    if (modelChanged && !config.OBJECTIVE_MODEL_SWITCH_RESUME) {
       session._providerSwitchPending = true;
       session._resumedHistory = null;
       registry.clearAllProviderSessionIds(session);
     }
   }
+  // Codex and Pi keep no prewarm: their next turn resumes the same native session with the
+  // new model or effort flags.
 
-  return { changed: true, providerChanged };
+  return { changed: true, providerChanged, effortChanged };
 }
 
 module.exports = { spawnTurn, providerSessionId, clearProviderSessionId, applyModelSelection };

@@ -5,7 +5,7 @@ import { getLocale, setLocale } from './i18n.js';
 
 import { showProgressToast, showToast } from './utils.js';
 
-const { parseObjectiveResult, buildUsedIds, upsertTaskEntry, buildObjectivePrompt, isPristineObjectiveTab, captureSubtaskCtx, tabSubtaskContext, subtaskCtxFromChatState, pushSubtaskCrumb, createLiveInserter, insertAtCursor, setValueKeepingCaret, isSubmitShortcut, submitShortcutLabel, canSubmitObjective, renderMarkdown, truncateMarkdownAtParagraph, computeTooltipAnchor, isRectClipped, loadErrorGuidance, taskOpenErrorLabel, TODO_SERVER_CMD, TODO_SERVER_URL } = await import('./utils.js');
+const { parseObjectiveResult, buildUsedIds, upsertTaskEntry, buildObjectivePrompt, isPristineObjectiveTab, captureSubtaskCtx, tabSubtaskContext, subtaskCtxFromChatState, pushSubtaskCrumb, createLiveInserter, insertAtCursor, setValueKeepingCaret, isSubmitShortcut, submitShortcutLabel, canSubmitObjective, renderMarkdown, truncateMarkdownAtParagraph, computeTooltipAnchor, inPlaceTooltipBox, isRectClipped, loadErrorGuidance, taskOpenErrorLabel, TODO_SERVER_CMD, TODO_SERVER_URL } = await import('./utils.js');
 
 function installRendererWindow() {
   const prior = globalThis.window;
@@ -849,7 +849,7 @@ test('submitShortcutLabel: mac shows the glyph combo, non-mac shows the text com
   assert.equal(submitShortcutLabel(false), 'Ctrl+Enter');
 });
 
-// (C1385) computeTooltipAnchor — decides whether the card-title tooltip stays
+// (C1385) computeTooltipAnchor — decides whether the card button tooltip stays
 // left-anchored or flips to right-anchored so it never runs off the viewport's right
 // edge. Pure geometry, no DOM.
 test('computeTooltipAnchor: tooltip fits from the title\'s left edge → no flip, left-anchored as before', () => {
@@ -888,6 +888,54 @@ test('computeTooltipAnchor: zero or NaN tooltip width fails open to no-flip rath
   const titleRect = { left: 1150, right: 1190 };
   assert.deepEqual(computeTooltipAnchor(titleRect, 0, 1200), { flip: false, left: 1150, right: null });
   assert.deepEqual(computeTooltipAnchor(titleRect, NaN, 1200), { flip: false, left: 1150, right: null });
+});
+
+// (TPT9624) inPlaceTooltipBox — the board card's full-title tooltip lies on its own title, its
+// text over the title's text, and stays inside the visible board.
+const BOARD = { left: 200, right: 1272, top: 0, bottom: 800 };
+const TIP = { width: 448, height: 50, insetX: 9, insetY: 1 };
+
+test('inPlaceTooltipBox: room on the right → the box starts its inset left of and above the title', () => {
+  const title = { left: 300, right: 520, top: 210, bottom: 236 };
+  assert.deepEqual(inPlaceTooltipBox(title, TIP, BOARD), { left: 291, top: 209, flip: false });
+});
+
+test('inPlaceTooltipBox: the last card of a row → anchored to the title\'s right edge, protruding left', () => {
+  const title = { left: 1000, right: 1220, top: 210, bottom: 236 };
+  const r = inPlaceTooltipBox(title, TIP, BOARD);
+  assert.equal(r.flip, true);
+  assert.equal(r.left + TIP.width, 1220 + 9, 'its right edge is the title\'s, plus the inset');
+  assert.ok(r.left >= BOARD.left + 8 && r.left + TIP.width <= BOARD.right - 8);
+  assert.equal(r.top, 209, 'still on the title line');
+});
+
+test('inPlaceTooltipBox: a box that ends exactly at the margin does not flip', () => {
+  const title = { left: BOARD.right - 8 - 448 + 9, right: 1200, top: 10, bottom: 36 };
+  assert.equal(inPlaceTooltipBox(title, TIP, BOARD).flip, false);
+});
+
+test('inPlaceTooltipBox: never past the board\'s left or right edge, even when wider than the room', () => {
+  const narrow = { left: 200, right: 640, top: 0, bottom: 800 };
+  const title = { left: 400, right: 600, top: 100, bottom: 126 };
+  const r = inPlaceTooltipBox(title, TIP, narrow);
+  assert.equal(r.flip, true);
+  assert.equal(r.left, 208, 'too wide for either anchor: held at the left margin');
+  // A title running under the board's right edge anchors at the edge, not past it.
+  const under = inPlaceTooltipBox({ left: 1100, right: 1290, top: 100, bottom: 126 }, { ...TIP, width: 200 }, BOARD);
+  assert.equal(under.left + 200, BOARD.right - 8);
+});
+
+test('inPlaceTooltipBox: near the board\'s bottom edge it lifts only enough to fit', () => {
+  const title = { left: 300, right: 520, top: 770, bottom: 796 };
+  const r = inPlaceTooltipBox(title, { ...TIP, height: 90 }, BOARD);
+  assert.equal(r.top, 800 - 8 - 90);
+  const tall = inPlaceTooltipBox(title, { ...TIP, height: 900 }, BOARD);
+  assert.equal(tall.top, 8, 'taller than the board: from its top margin');
+});
+
+test('inPlaceTooltipBox: unmeasured size and insets count as zero', () => {
+  const title = { left: 300, right: 520, top: 210, bottom: 236 };
+  assert.deepEqual(inPlaceTooltipBox(title, { width: NaN }, BOARD), { left: 300, top: 210, flip: false });
 });
 
 // (TPT346) isRectClipped — the gate that skips a proposal title's hover pill when the card

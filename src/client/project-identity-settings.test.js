@@ -43,6 +43,7 @@ async function withSettings(project, run) {
         contents: `export * as profile from './src/client/desktop-project-profile.js';
           export * as identity from './src/client/project-profile.js';
           export * as policy from './src/client/project-policy-modal.js';
+          export * as presets from './src/client/work-presets.js';
           export { setLocale, t } from './src/client/i18n.js';`,
         resolveDir: root,
       },
@@ -100,12 +101,21 @@ test('work presets show all eight domains and save the project-bound selection i
     project.set(fields);
     return { project: fields };
   };
-  await withSettings(project, async ({ profile, setLocale, t }) => {
+  await withSettings(project, async ({ profile, presets, setLocale, t }) => {
     for (const locale of ['en', 'uk', 'zh', 'es']) {
       setLocale(locale);
       project.set({ projectPresets: ['science'] });
       await profile.refreshDesktopProfile(true);
       const group = $('#settings-presets-options');
+      // (TPT9540) The create wizard's work-domain cards on its grid, across a stacked row: the
+      // shared picker with Settings' own caption ids, each card captioned with its description.
+      assert.ok(group.classList.contains('wizard-work-grid'), 'the wizard step grid');
+      assert.ok($('#settings-presets-row').classList.contains('settings-row--stacked'), 'the hint above the cards');
+      const shared = document.createElement('div');
+      shared.innerHTML = presets.workPresetCardsHtml({ selected: ['science'], idPrefix: 'settings-presets' });
+      assert.equal(group.innerHTML, shared.innerHTML, 'the shared work-domain picker');
+      assert.deepEqual([...group.querySelectorAll('.wizard-work-card > .wizard-work-desc')].map(el => el.textContent),
+        presets.WORK_PRESETS.map(id => t('wizard.workDesc.' + id)));
       const inputs = [...group.querySelectorAll('input')];
       const selected = () => inputs.filter(input => input.checked).map(input => input.value);
       assert.deepEqual(inputs.map(input => input.value), ['software', 'science', 'marketing', 'sales', 'finance', 'health', 'home', 'personal-growth']);
@@ -131,7 +141,105 @@ test('work presets show all eight domains and save the project-bound selection i
     project.set({ editable: false });
     await profile.refreshDesktopProfile(true);
     assert.ok([...$('#settings-presets-options').querySelectorAll('input')].every(input => input.disabled));
+    assert.equal($('#settings-presets-options').querySelectorAll('.wizard-work-card').length, 8, 'a read-only member sees the cards');
+    assert.deepEqual([...$('#settings-presets-options').querySelectorAll('input:checked')].map(input => input.value), ['software'],
+      'and which domains are selected');
     assert.equal($('#settings-presets-save').hidden, true);
+  });
+});
+
+// (TPT9539) Presets is a tab of its own: its one section shows with the row once the profile
+// read settles with a profile, never as a title over an empty pane, and a failed read says so
+// in the pane (the identity section on General shows the same failure).
+test('the Presets tab: its section shows with the row once the read settles; a failed read leaves a notice in the pane', async () => {
+  const project = profileStub({ projectPresets: ['software'] });
+  await withSettings(project, async ({ profile, t }) => {
+    const section = $('#settings-presets-section');
+    const row = $('#settings-presets-row');
+    const notice = $('#settings-presets-load-msg');
+    assert.ok(section.closest('.modal-tab-panel[data-tab="presets"]'), 'the section is on the Presets tab');
+    assert.ok(notice.parentElement === section.parentElement, 'the notice is a pane-level message');
+    const read = project.profile;
+
+    project.profile = () => new Promise(() => {}); // a read that never settles
+    profile.refreshDesktopProfile(true);
+    assert.equal(section.hidden, true, 'pending: no section title over an empty pane');
+    assert.equal(row.hidden, true);
+    assert.equal(notice.hidden, true);
+
+    project.profile = read;
+    await profile.refreshDesktopProfile(true);
+    assert.equal(section.hidden, false);
+    assert.equal(row.hidden, false);
+    assert.equal(notice.hidden, true);
+    assert.equal($('#settings-presets-label').textContent, t('settings.presets'));
+
+    project.profile = async () => { throw new Error('API 502: down'); };
+    await profile.refreshDesktopProfile(true);
+    assert.equal(section.hidden, true, 'a failed read: no rows to show');
+    assert.equal(notice.hidden, false);
+    assert.equal(notice.textContent, t('profile.loadFailed', { msg: 'API 502: down' }));
+    assert.equal($('#settings-profile-msg').textContent, notice.textContent, 'the same failure as on General');
+
+    project.profile = async () => null; // no project bound to this window
+    await profile.refreshDesktopProfile(true);
+    assert.equal(section.hidden, true);
+    assert.equal(notice.hidden, true);
+
+    project.profile = read;
+    await profile.refreshDesktopProfile(true);
+    assert.equal(section.hidden, false);
+    assert.equal(notice.hidden, true, 'a later read clears the failure');
+  });
+});
+
+// (TPT9558) What a sighted member reads in a pane, in order: the text of each drawn element (not
+// [hidden], not a visually hidden section title), the work-domain cards and each button as one
+// entry apiece.
+function drawnReading(root) {
+  const out = [];
+  for (const el of root.children) {
+    if (el.hidden || el.classList.contains('settings-section-title--visually-hidden')) continue;
+    if (el.classList.contains('wizard-work-grid')) out.push(`cards ×${el.querySelectorAll('.wizard-work-card').length}`);
+    else if (el.matches('button')) out.push(`button: ${el.textContent}`);
+    else if (el.children.length) out.push(...drawnReading(el));
+    else if (el.textContent.trim()) out.push(el.textContent.trim());
+  }
+  return out;
+}
+
+// (TPT9558) The Presets pane names its one thing once, on the tab: it draws the hint, the cards
+// and Save. A member who cannot save reads a hint that asks for nothing, over read-only cards and
+// no Save; a failed read draws only its notice. The section title and the row label are not drawn,
+// yet stay for assistive tech: a heading, and the card group's name.
+test('the Presets pane reads hint, cards, Save under no repeated title — read-only and failed reads included', async () => {
+  const project = profileStub({ projectPresets: ['software'] });
+  await withSettings(project, async ({ profile, t, setLocale }) => {
+    const pane = $('.modal-tab-panel[data-tab="presets"]');
+    for (const locale of ['en', 'uk', 'zh', 'es']) {
+      setLocale(locale);
+      project.set({ editable: true });
+      await profile.refreshDesktopProfile(true);
+      assert.deepEqual(drawnReading(pane), [t('settings.presetsHint'), 'cards ×8', `button: ${t('btn.save')}`], `${locale}: editable`);
+      assert.equal($('#settings-presets-label').textContent, t('settings.presets'), `${locale}: the hidden label still names the card group`);
+
+      project.set({ editable: false });
+      await profile.refreshDesktopProfile(true);
+      assert.deepEqual(drawnReading(pane), [t('settings.presetsHintReadOnly'), 'cards ×8'], `${locale}: read-only`);
+      assert.notEqual(t('settings.presetsHintReadOnly'), t('settings.presetsHint'), `${locale}: the read-only hint is its own text`);
+    }
+    setLocale('en');
+    const title = $('#settings-presets-title');
+    assert.ok(title.classList.contains('settings-section-title--visually-hidden'), 'the section title is not drawn');
+    assert.equal(title.hidden, false, 'it stays a heading for assistive tech');
+    assert.equal($('#settings-presets-label').hidden, true);
+    assert.equal($('#settings-presets-options').getAttribute('aria-labelledby'), 'settings-presets-label');
+
+    const read = project.profile;
+    project.profile = async () => { throw new Error('API 502: down'); };
+    await profile.refreshDesktopProfile(true);
+    assert.deepEqual(drawnReading(pane), [t('profile.loadFailed', { msg: 'API 502: down' })], 'a failed read: its notice alone');
+    project.profile = read;
   });
 });
 
@@ -149,34 +257,55 @@ test('a saved selection can retry a failed checkout refresh without editing the 
   });
 });
 
-test('one preview: the logo when there is one, otherwise the initials on the brand color, never both', async () => {
+// (TPT9536) The first brand color fills the tile behind the initials only: a logo shows on the
+// neutral tile, in every place identityMarkup() paints the mark.
+test('one preview: the logo on the neutral tile when there is one, otherwise the initials on the first brand color, never both', async () => {
   const project = profileStub({ logo: LOGO, identity: { display_initials: 'DM', initials: 'DM', brand_color: '#1F2F5C', logo_url: '/api/projects/2/logo?v=1' } });
   await withSettings(project, async ({ profile, identity, flush }) => {
+    document.body.insertAdjacentHTML('afterbegin', '<div id="sidebar-project-identity" hidden></div>');
     await profile.refreshDesktopProfile(true);
     await flush();
     const marks = document.querySelectorAll('#settings-project-profile [data-preview] .project-monogram');
     assert.equal(marks.length, 1, 'a single mark');
     assert.equal(marks[0].querySelector('img').getAttribute('src'), LOGO);
     assert.equal(marks[0].textContent, '', 'no initials beside the logo');
+    assert.equal(marks[0].hasAttribute('style'), false, 'the logo shows without the brand color behind it');
     assert.match($('#settings-project-profile [data-preview]').textContent, /Demartini Group/);
+    const badge = $('#sidebar-project-identity .project-monogram');
+    assert.ok(badge.querySelector('img'), 'the sidebar badge shows the logo');
+    assert.equal(badge.hasAttribute('style'), false, 'the sidebar badge follows the same rule');
 
     const initialsOnly = identity.identityMarkup('Demartini Group', { identity: { initials: 'DG', brand_color: '#1F2F5C' } });
     assert.match(initialsOnly, /class="project-monogram" style="background:#1F2F5C;color:#fff">DG</);
     const neutral = identity.identityMarkup('Demartini Group', { identity: { initials: 'DG' } });
     assert.match(neutral, /class="project-monogram">DG</, 'no brand color: no inline fill, the neutral tile');
+    const branded = { identity: { initials: 'DG', brand_colors: ['#1F2F5C', '#E0A100'] }, logo: LOGO };
+    assert.doesNotMatch(identity.identityMarkup('Demartini Group', branded), /style=/, 'a saved logo: no brand ground');
+    assert.doesNotMatch(identity.identityMarkup('Demartini Group', { identity: branded.identity }, { logo: LOGO }), /style=/,
+      'a chosen, unsaved logo: no brand ground');
+    assert.match(identity.identityMarkup('Demartini Group', branded, { logo: null }), /class="project-monogram" style="background:#1F2F5C;color:#fff">DG</,
+      'a removed logo: the initials on the first brand color again');
     // Setup summaries still name what the logo hides: the initials and the color code.
     assert.match(identity.identityMarkup('Demartini Group', { identity: { initials: 'DG', brand_color: '#1f2f5c' }, logo: LOGO }, {}, true),
       /<small>DG · #1F2F5C<\/small>/);
   });
 });
 
-test('identity rows: Initials, Brand color and Project logo on the Settings grid, Save in the last row', async () => {
+test('identity rows: Initials, then Brand colors, Theme and Project logo as one group on the Settings grid, Save in the last row', async () => {
   const project = profileStub();
   await withSettings(project, async ({ profile, t, flush }) => {
     await profile.refreshDesktopProfile(true);
     await flush();
     assert.equal($('#settings-profile-section').hidden, false);
     assert.deepEqual(rowFields(), ['initials', 'color', 'logo']);
+    // (TPT9536) The project theme row (template.html's, wired by task-board.js) sits between Brand
+    // colors and Project logo, the three in one group; the window has one theme control.
+    assert.equal(document.querySelectorAll('#settings-theme-select').length, 1);
+    const group = $('#settings-theme-row').parentElement;
+    assert.equal(group.classList.contains('project-identity-group'), true);
+    assert.deepEqual([...group.children].map(row => row.dataset.field || row.id), ['color', 'settings-theme-row', 'logo']);
+    assert.deepEqual([...document.querySelectorAll('#settings-profile-body .settings-row')].map(row => row.dataset.field || row.id),
+      ['initials', 'color', 'settings-theme-row', 'logo', 'settings-identity-save-row']);
     for (const row of document.querySelectorAll('#settings-profile-body .settings-row')) {
       const [label, control, ...rest] = row.children;
       assert.ok(label.classList.contains('settings-row-label'), `${row.dataset.field || row.id}: label column first`);
@@ -212,7 +341,7 @@ test('identity rows: Initials, Brand color and Project logo on the Settings grid
 // block inserted between the two selectors of that list once put the logo row's buttons into the
 // Presets grid rule (display: grid; width: 100%), stretching both across the whole row. Parsed
 // like the styles.css case in board-overlay-dialogs.test.js.
-test('styles.css: both identity button selectors share the control-height rule; the Presets options are rules of their own', () => {
+test('styles.css: both identity button selectors share the control-height rule; the Presets options are rules of their own over the wizard cards', () => {
   const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
   const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, sel, body]) => ({
     selectors: sel.split(/,(?![^(]*\))/).map(s => s.trim()).filter(Boolean),
@@ -234,6 +363,43 @@ test('styles.css: both identity button selectors share the control-height rule; 
   const grid = presets.find(r => r.selectors.length === 1 && r.selectors[0] === '#settings-presets-options');
   assert.ok(grid, '#settings-presets-options is a rule of its own');
   assert.match(grid.body, /(?:^|[;\s])display\s*:\s*grid/);
+
+  // (TPT9540) The options are the wizard's work-domain cards on its .wizard-work-grid: the
+  // wizard's card and column rules apply unchanged, and the Presets rules only bring the wizard
+  // panel's edge tokens, which the cards' borders read.
+  for (const rule of presets) {
+    for (const selector of rule.selectors) {
+      assert.doesNotMatch(selector, /wizard-work-|\blabel\b|\binput\b/, `"${selector}" restyles the shared cards`);
+    }
+    assert.doesNotMatch(rule.body, /(?:^|[;\s])grid-template-columns\s*:/, 'the wizard grid keeps its columns');
+  }
+  const token = (body, name) => body.match(new RegExp(String.raw`(?:^|[;\s])${name}\s*:\s*([^;]+)`))?.[1].trim();
+  const panel = rules.find(r => r.selectors.includes('.setup-modal-panel') && token(r.body, '--setup-edge'));
+  assert.ok(panel, 'the wizard panel defines the card edge tokens');
+  for (const name of ['--setup-edge', '--setup-edge-strong']) {
+    assert.ok(token(grid.body, name), `${name} is set on the Presets options`);
+    assert.equal(token(grid.body, name), token(panel.body, name), `${name} is the wizard panel's`);
+  }
+});
+
+// (TPT9536) Brand colors, Theme and Project logo read as one group: the rows inside it drop the
+// hairline between them, and no rule of the group takes a border off a control.
+test('styles.css: the identity group drops only the hairlines between its rows; its controls keep their borders', () => {
+  const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, sel, body]) => ({
+    selectors: sel.split(/,(?![^(]*\))/).map(s => s.trim()).filter(Boolean),
+    body,
+  }));
+  const group = rules.filter(r => r.selectors.some(s => s.includes('.project-identity-group')));
+  const between = group.find(r => r.selectors.includes('.project-identity-group > .settings-row + .settings-row'));
+  assert.ok(between, 'a rule for the rows after the first in the group');
+  assert.match(between.body, /(?:^|[;\s])border-top\s*:\s*0/);
+  for (const rule of group) {
+    for (const selector of rule.selectors) {
+      assert.doesNotMatch(selector, /\b(select|input|button|textarea)\b|settings-row-btn|project-identity-input/,
+        `"${selector}" styles a control inside the group`);
+    }
+  }
 });
 
 test('Save sends only the fields that differ from the saved identity', async () => {
@@ -268,7 +434,7 @@ test('Save sends only the fields that differ from the saved identity', async () 
   });
 });
 
-test('an added color fills its well and the tile; an unsaved logo removed again sends nothing', async () => {
+test('an added color fills its well and the tile behind the initials; an unsaved logo removed again sends nothing', async () => {
   const project = profileStub();
   await withSettings(project, async ({ profile, t, flush }) => {
     await profile.refreshDesktopProfile(true);
@@ -291,9 +457,11 @@ test('an added color fills its well and the tile; an unsaved logo removed again 
     assert.equal($('[data-file-name]').hidden, false);
     assert.equal($('[data-file-name]').textContent, 'brand-mark.png');
     assert.equal($('[data-preview] img').getAttribute('src'), LOGO);
+    assert.equal($('[data-preview] .project-monogram').hasAttribute('style'), false, '(TPT9536) the chosen logo shows without the brand ground');
     assert.equal($('[data-remove]').hidden, false);
     $('[data-remove]').click();
     assert.equal($('[data-file-name]').hidden, true);
+    assert.match($('[data-preview] .project-monogram').getAttribute('style'), /background:#123456/, 'the initials take the brand ground back');
 
     $('#settings-identity-save').click();
     await flush();
@@ -340,13 +508,108 @@ test('a failed save keeps the edit, shows the error and hands focus back to Save
   });
 });
 
-test('the policy is its own section: Edit… for the owner, View… with rules, hidden when there is nothing to show', async () => {
+// (TPT9536) The Theme row is one static element that renderProfile() moves in and out of the
+// rows' host: it must never be dropped with the old rows, and it shows whenever the profile read
+// has settled — a read-only profile, no project bound, a failed read.
+test('the Theme row survives every repaint and shows once the read settles: read-only, no project, a failed read', async () => {
+  const project = profileStub();
+  await withSettings(project, async ({ profile, t, flush }) => {
+    const section = $('#settings-profile-section');
+    const host = $('#settings-project-profile');
+    const row = $('#settings-theme-row');
+    const select = $('#settings-theme-select');
+    const sameRow = () => document.querySelectorAll('#settings-theme-select').length === 1
+      && $('#settings-theme-row') === row && $('#settings-theme-select') === select;
+    // (TPT9559) The section draws its title only over more than one row.
+    const titleDrawn = () => !$('#settings-profile-title').classList.contains('settings-section-title--visually-hidden');
+    const read = project.profile;
+
+    project.profile = () => new Promise(() => {}); // a read that never settles
+    profile.refreshDesktopProfile(true);
+    assert.equal(section.hidden, true, 'hidden while the profile read is pending');
+    project.profile = read;
+
+    await profile.refreshDesktopProfile(true);
+    await flush();
+    assert.equal(row.parentElement.classList.contains('project-identity-group'), true);
+
+    project.set({ editable: false });
+    await profile.refreshDesktopProfile(true);
+    await flush();
+    assert.equal(section.hidden, false);
+    assert.equal(sameRow(), true, 'read-only: the same row, not a copy');
+    assert.equal(host.nextElementSibling === row, true, 'read-only: under the preview, outside the rows');
+    assert.ok(host.querySelector('[data-preview] .project-monogram'), 'the preview still shows');
+    assert.equal($('#settings-identity-save-row').hidden, true);
+    assert.equal(titleDrawn(), true, 'read-only: the preview and the Theme row under the title');
+
+    project.set({ editable: true });
+    await profile.refreshDesktopProfile(true);
+    await flush();
+    assert.equal(sameRow(), true);
+    assert.equal(row.parentElement.classList.contains('project-identity-group'), true, 'editable again: back in the group');
+
+    project.profile = async () => null; // no project bound to this window
+    await profile.refreshDesktopProfile(true);
+    assert.equal(section.hidden, false);
+    assert.equal(host.childElementCount, 0);
+    assert.equal(sameRow(), true);
+    assert.equal(host.nextElementSibling === row, true, 'no project: the Theme row alone');
+    assert.equal(titleDrawn(), false, 'no project: one row, so no drawn title');
+    assert.equal($('#settings-profile-title').isConnected, true, 'still the section heading');
+
+    project.profile = read;
+    await profile.refreshDesktopProfile(true);
+    assert.equal(titleDrawn(), true, 'a profile again: the title is drawn again');
+    project.profile = async () => { throw new Error('API 502: down'); };
+    await profile.refreshDesktopProfile(true);
+    assert.equal(section.hidden, false);
+    assert.equal($('#settings-profile-msg').hidden, false);
+    assert.equal($('#settings-profile-msg').textContent, t('profile.loadFailed', { msg: 'API 502: down' }));
+    assert.equal(sameRow(), true);
+    assert.equal(host.nextElementSibling === row, true, 'a failed read: the Theme row is still there');
+    assert.equal(titleDrawn(), true, 'a failed read: the title over its notice and the Theme row');
+  });
+});
+
+test('a company theme rule locks the moved Theme row and names its source; lifting the rule unlocks it', async () => {
+  const policy = { company: { name: 'Atlas' }, rules: { color_scheme: { value: 'ink', source: 'company' } }, owner_rules: {}, company_rules: { color_scheme: 'ink' } };
+  const project = profileStub({ policy });
+  await withSettings(project, async ({ profile, identity, flush }) => {
+    await profile.refreshDesktopProfile(true);
+    await flush();
+    const row = $('#settings-theme-row');
+    assert.equal(row.parentElement.classList.contains('project-identity-group'), true);
+    assert.equal(row.dataset.projectRule, 'color_scheme');
+    assert.equal(row.querySelector('.settings-row-control').inert, true);
+    assert.equal(row.querySelectorAll('[data-policy-source]').length, 1);
+    assert.equal(row.querySelector('[data-policy-source]').textContent, identity.policySource(policy, policy.rules.color_scheme));
+    assert.match(row.querySelector('[data-policy-source]').textContent, /Atlas/);
+
+    await profile.refreshDesktopProfile(true);
+    await flush();
+    assert.equal(row.querySelectorAll('[data-policy-source]').length, 1, 'a repaint keeps one source note');
+
+    project.set({ policy: { company: null, rules: {}, owner_rules: {}, company_rules: {} } });
+    await profile.refreshDesktopProfile(true);
+    await flush();
+    assert.equal(row.querySelector('.settings-row-control').inert, false);
+    assert.equal(row.querySelector('[data-policy-source]'), null);
+    assert.equal(row.dataset.projectRule, undefined);
+  });
+});
+
+// (TPT9559) The policy summary is a row of General's first section, under Language: no section
+// of its own, so no title restating the row. The row alone shows and hides.
+test('the policy row sits under Language: Edit… for the owner, View… with rules, hidden when there is nothing to show', async () => {
   const project = profileStub({ policyEditable: true });
   await withSettings(project, async ({ profile, t, flush }) => {
     await profile.refreshDesktopProfile(true);
     await flush();
-    const section = $('#settings-policy-section');
-    assert.equal(section.hidden, false);
+    const row = $('#settings-policy-row');
+    assert.equal(row.closest('section').id, 'settings-general-section');
+    assert.equal(row.previousElementSibling.id, 'settings-language-row');
+    assert.equal(row.hidden, false);
     assert.equal($('#settings-policy-summary').textContent, t('policy.none'));
     assert.equal($('#settings-policy-open').textContent, t('policy.edit'));
 
@@ -356,14 +619,15 @@ test('the policy is its own section: Edit… for the owner, View… with rules, 
     }, owner_rules: { vcs_type: 'git', sprints_enabled: true, kb_sync_as_you_go: false }, company_rules: { language: 'uk' } } });
     await profile.refreshDesktopProfile(true);
     await flush();
-    assert.equal(section.hidden, false);
+    assert.equal(row.hidden, false);
     assert.equal($('#settings-policy-open').textContent, t('policy.view'));
     assert.match($('#settings-policy-summary').textContent, /^.+, .+, .+ \+1$/, 'three names and a count');
 
     project.set({ policy: { company: null, rules: {}, owner_rules: {}, company_rules: {} } });
     await profile.refreshDesktopProfile(true);
     await flush();
-    assert.equal(section.hidden, true, 'no rules and no right to add one: no section');
+    assert.equal(row.hidden, true, 'no rules and no right to add one: no row');
+    assert.equal($('#settings-language-row').hidden, false, 'Language stays');
   });
 });
 

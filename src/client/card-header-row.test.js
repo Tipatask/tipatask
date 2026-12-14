@@ -325,15 +325,68 @@ test('proposal title hover pill is skipped unless clipped, and wraps in the titl
   assert.match(handler, /isProposalTitle && !isRectClipped\(rect, cardRect\)\) return/);
   assert.match(handler, /card-title-tooltip--wrap/);
   assert.match(handler, /tip\.style\.width = rect\.width/);
-  // The wrap branch returns before the board path's right-edge flip, which it must not use.
-  const wrapReturn = handler.search(/_titleTooltip = tip;\s*return;/);
-  assert.ok(wrapReturn > 0 && wrapReturn < handler.indexOf('computeTooltipAnchor('));
+  // The wrap branch returns before the board path's placement (right-edge flip, below the title
+  // row, TPT9584), which it must not use.
+  const wrapBranch = handler.slice(handler.indexOf('if (isProposalTitle) {'));
+  const wrapReturn = wrapBranch.search(/\n\s*return;\n\s*\}/);
+  assert.ok(wrapReturn > 0 && wrapReturn < wrapBranch.indexOf('placeTitleTooltip('));
   const pill = ruleBody(/\n\s*\.card-title-tooltip\.card-title-tooltip--wrap/);
   assert.match(pill, /white-space:\s*normal/);
   assert.match(pill, /overflow-wrap:\s*anywhere/);
   assert.match(pill, /max-width:\s*none/);
   assert.match(pill, /border:\s*0/);
   assert.match(pill, /padding:\s*0\.15rem 0/);
+  // (TPT9584) It lies on its own title, so it keeps the card ground and the title's type, not
+  // the floating tooltip's surface and smaller type.
+  assert.match(pill, /background:\s*var\(--c-bg-card\)/);
+  assert.match(pill, /color:\s*var\(--c-text\)/);
+  assert.match(pill, /font-size:\s*0\.95rem/);
+  assert.match(pill, /font-weight:\s*600/);
+});
+
+// (TPT9584) The card tooltips have a surface of their own and wrap at a max-width. (TPT9624) The
+// board title tooltip lies on its own title, so it takes the title's type and block padding (its
+// first line lies on the title line), with a rounded edge and a short fade/scale entry that
+// reduced motion turns off. Placement is covered by card-title-tooltip.test.js and
+// inPlaceTooltipBox()'s tests in utils.test.js.
+test('board title tooltip: own surface, the title\'s type, rounded, fades and scales in', () => {
+  const rule = css.match(/\n\s*\.card-title-tooltip,\s*\.card-btn-tooltip\s*\{([^}]*)\}/);
+  assert.ok(rule, 'the shared .card-title-tooltip, .card-btn-tooltip rule is gone');
+  const shared = rule[1];
+  assert.match(shared, /background:\s*var\(--c-tooltip-bg\)/);
+  assert.match(shared, /color:\s*var\(--c-tooltip-text\)/);
+  assert.match(shared, /border:\s*1px solid var\(--c-tooltip-border\)/);
+  assert.match(shared, /box-shadow:\s*0 \d+px \d+px rgba\(0, 0, 0, 0\.\d+\)/);
+  assert.doesNotMatch(shared, /var\(--c-bg-card|var\(--c-border\b/, 'never the card\'s own ground or border');
+  assert.match(shared, /white-space:\s*normal/);
+  assert.match(shared, /overflow-wrap:\s*anywhere/);
+  assert.match(shared, /max-width:\s*min\(28rem, calc\(100% - 16px\)\)/);
+  assert.doesNotMatch(shared, /nowrap|text-overflow/, 'no one-line ellipsis');
+  const tip = ruleBody(/\n\s*\.card-title-tooltip/);
+  const title = ruleBody(/\n\s*\.card-title/);
+  const value = (body, prop) => new RegExp(`(?:^|[\\s;])${prop}:\\s*([^;]+);`).exec(body)?.[1].trim();
+  for (const prop of ['font-size', 'font-weight']) assert.equal(value(tip, prop), value(title, prop), `${prop} matches the title`);
+  assert.equal(value(tip, 'padding').split(/\s+/)[0], value(title, 'padding-block'), 'block padding matches the title');
+  assert.match(tip, /border-radius:\s*8px/);
+  assert.match(tip, /max-width:\s*min\(32rem, calc\(100% - 16px\)\)/);
+  assert.match(tip, /transition:\s*opacity 0\.12s ease-out, transform 0\.12s ease-out/);
+  assert.match(tip, /transform-origin:\s*top left/);
+  assert.match(ruleBody(/\n\s*\.card-title-tooltip\.card-title-tooltip--flip/), /transform-origin:\s*top right/);
+  assert.match(css, /@starting-style\s*\{\s*\.card-title-tooltip\s*\{\s*opacity:\s*0;\s*transform:\s*scale\(0\.9\d\);\s*\}\s*\}/);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.card-title-tooltip\s*\{\s*transition:\s*none;\s*\}/);
+  // No other rule puts the tooltip back on the card's colours or changes its wrapping.
+  let others = 0;
+  for (const m of css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const selectors = m[1].split(',').map((s) => s.trim());
+    if (!selectors.some((s) => /\.card-title-tooltip(?![\w-])/.test(s))) continue;
+    if (selectors.join(',') === '.card-title-tooltip,.card-btn-tooltip') continue; // the shared rule
+    if (selectors.every((s) => s.includes('.card-title-tooltip--wrap'))) continue; // the proposal pill
+    others++;
+    assert.doesNotMatch(m[2], /background|(?:^|[\s;])color:|white-space/, `${m[1].trim()} overrides the tooltip`);
+  }
+  assert.ok(others >= 3, 'the title rule, its flip rule and its starting style were not scanned');
+  assert.doesNotMatch(cardJs, /class="card-title[^"]*"[^>]*\stitle="/, 'no native title= on the card title');
+  assert.doesNotMatch(cardJs, /titleEl\.title\s*=/, 'no native title= written on a title update');
 });
 
 test('proposal sprint select has no native chrome and a theme-tracking chevron', () => {

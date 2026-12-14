@@ -162,3 +162,30 @@ test('versioned draft validates relationship fields and retains them across a sa
     assert.equal(merged.messages.length, 2);
   });
 });
+
+// (TPT9543) The Model picker's selection is the model and the effort picked with it: a saved
+// conversation restores both, and the draft keeps only an effort some provider offers.
+test('the objective model and the effort picked with it survive client -> HTTP -> disk -> restore', async () => {
+  const { draftRelationshipForSave, restoreDraftRelationship } = await import('../client/chat-draft-metadata.js');
+  await withDraftApi(async ({ request, read }) => {
+    const messages = [{ role: 'user', content: 'Plan this work' }];
+    for (const [objectiveModel, objectiveEffort] of [['codex:gpt-a', 'max'], ['claude:opus', 'inherit'], ['pi:vendor/model', 'high']]) {
+      const payload = clientDraftPayload({ taskId: 'obj-effort', messages, objectiveModel, objectiveEffort }, draftRelationshipForSave);
+      assert.equal(payload.objectiveEffort, objectiveEffort);
+      assert.equal((await request('POST', payload)).status, 200);
+      assert.equal((await read()).objectiveEffort, objectiveEffort);
+      const { body } = await request('GET');
+      assert.deepEqual([body.objectiveModel, body.objectiveEffort], [objectiveModel, objectiveEffort]);
+      const restored = clientRestore(body, restoreDraftRelationship);
+      assert.deepEqual([restored.objectiveModel, restored.objectiveEffort], [objectiveModel, objectiveEffort]);
+    }
+    // No effort picked (the provider default), one nobody offers, and one without a model are not kept.
+    for (const extra of [{ objectiveModel: 'gemini:gemini-test' }, { objectiveModel: 'claude:opus', objectiveEffort: 'turbo' }, { objectiveEffort: 'high' }]) {
+      assert.equal((await request('POST', { taskId: 'obj-effort', messages, ...extra })).status, 200);
+      assert.equal(Object.hasOwn(await read(), 'objectiveEffort'), false, JSON.stringify(extra));
+      const { body } = await request('GET');
+      assert.equal(body.objectiveEffort, null);
+      assert.equal(clientRestore(body, restoreDraftRelationship).objectiveEffort, null);
+    }
+  });
+});

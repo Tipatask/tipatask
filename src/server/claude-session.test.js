@@ -331,3 +331,28 @@ test('tryEmitTaskChatWidgets: a failed tool_result closes the tool as an error',
   assert.equal(last.status, 'error');
   assert.equal(last.error, 'Invalid status');
 });
+
+const { appliedImprovementsSection } = require('./claude-session');
+
+test('appliedImprovementsSection: the text under the Applied Improvements heading, up to the next heading', () => {
+  const cases = [
+    ['# Doc\n## Applied Improvements\n- one\n- two\n## Next\nx', '- one\n- two'],
+    ['## Applied Improvements\n- one\n\n  \n', '- one'],
+    ['## Applied Improvements\n', ''],
+    ['no heading', null],
+    ['## Applied Improvements\r\n- a', null],
+    ['## Applied Improvements\n- a\n##not\n## B', '- a\n##not'],
+  ];
+  for (const [doc, section] of cases) assert.equal(appliedImprovementsSection(doc), section, JSON.stringify(doc));
+});
+
+test('appliedImprovementsSection: a document built to stall the section search is read in linear time', () => {
+  // The pattern this search replaced looked for the end of the section again after every
+  // character of a run of blank lines: about two and a half minutes on this document. The
+  // search takes a few milliseconds. The budget sits far from both.
+  const body = `${'\n'.repeat(600000)}x`;
+  const started = process.hrtime.bigint();
+  assert.equal(appliedImprovementsSection(`## Applied Improvements\n${body}`), body);
+  const elapsed = Number(process.hrtime.bigint() - started) / 1e6;
+  assert.ok(elapsed < 3000, `reading the document took ${elapsed.toFixed(0)} ms`);
+});

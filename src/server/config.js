@@ -116,6 +116,11 @@ const _CONFIG_ENV_SEED_SKIP = new Set([
   // Seeding the startup project's value would leak it into every other project's spawns;
   // projectEnvExtras() hands each spawn its own project's value instead.
   'KB_MODE',
+  // TPT9585 — a project's API keys live in the project key store, never in process.env: a
+  // config.json not yet migrated must not leak the startup project's keys into every spawn.
+  // projectEnvExtras() and readVoiceSettings() read each project's own key.
+  'OPENROUTER_API_KEY',
+  'ASSEMBLYAI_API_KEY',
   ...API_CREDENTIAL_FIELDS,
 ]);
 for (const [key, val] of Object.entries(_startupProjectCfg)) {
@@ -236,7 +241,7 @@ const config = {
     || process.env.CODEX_MODEL || '',
   // Available model option lists — keep in sync with client src/client/constants.js CLAUDE_MODELS / CODEX_MODELS / GEMINI_MODELS / PI_MODELS
   CLAUDE_MODELS: ['opusplan', 'claude-opus-4-8', 'claude-sonnet-4-6', 'claude-haiku-4-5-20251001', 'claude-fable-5', 'claude-opus-5', 'claude-sonnet-5'],
-  CODEX_MODELS: ['gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini'],
+  CODEX_MODELS: ['gpt-6.3-astra', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini'],
   GEMINI_MODEL: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
   PI_MODEL: _resolvedPiModel,
   // C1030 — GEMINI_MODELS/PI_MODELS env override (comma-separated), else built-in default

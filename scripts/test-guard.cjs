@@ -57,11 +57,18 @@ if (sharedRoots.size && process.env.NODE_TEST_CONTEXT && !process.env.TIPATASK_T
   process.env.CLAUDE_CONFIG_DIR = fs.mkdtempSync(path.join(sharedRoot, 'claude-'));
 }
 
+// The account store and the project key store (project-key-store.js) are both one
+// read-modify-write file per user-data root: file name -> what the violation calls it.
+const SHARED_STORE_FILES = new Map([
+  ['.tipatask-account.json', 'account store'],
+  ['.tipatask-project-keys.json', 'project key store'],
+]);
+
 function isSharedStore(target) {
   if (!sharedRoots.size || typeof target === 'number') return false;
   try {
     const file = path.resolve(target instanceof URL ? fileURLToPath(target) : String(target));
-    return path.basename(file) === '.tipatask-account.json' && sharedRoots.has(path.dirname(file));
+    return SHARED_STORE_FILES.has(path.basename(file)) && sharedRoots.has(path.dirname(file));
   } catch {
     return false;
   }
@@ -79,7 +86,8 @@ for (const [op, target] of [['writeFileSync', 0], ['renameSync', 1]]) {
   const original = fs[op];
   fs[op] = function (...args) {
     if (isSharedStore(args[target])) {
-      const action = `fs.${op} into the runner's shared account store from ${testFile()}. `
+      const store = SHARED_STORE_FILES.get(path.basename(String(args[target])));
+      const action = `fs.${op} into the runner's shared ${store} from ${testFile()}. `
         + 'Give that test file its own TIPATASK_USER_DATA (fs.mkdtempSync + test.after cleanup, before requiring app modules); '
         + 'see ai/architecture/tt-ci.md § "Gotcha — tests must seed the account store".';
       if (!reported.has(action)) {

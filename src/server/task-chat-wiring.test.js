@@ -69,7 +69,10 @@ function harness({ provider = 'claude', applyModelSelection, locateNativeSession
       configForProject: () => config,
       listVisibleObjectiveProviders: () => [],
       listObjectiveProviders: () => [],
-      currentSelection: session => ({ providerId: session.providerType, model: session.selectedModel || 'model-x' }),
+      currentSelection: session => ({
+        providerId: session.providerType, model: session.selectedModel || 'model-x',
+        ...(session.selectedEffort ? { effort: session.selectedEffort } : {}),
+      }),
       formatSelection: (providerId, model) => `${providerId}:${model}`,
       getProviderSessionId: (session, providerId) => session[SESSION_FIELDS[providerId]] || null,
       PROVIDER_META: Object.fromEntries(Object.entries(SESSION_FIELDS).map(([id, sessionIdField]) => [id, { label: id, sessionIdField }])),
@@ -709,12 +712,19 @@ test('reconnect returns chat-history-reset with the stored history and starts no
   assert.equal(reset[0].running, false);
   assert.equal(reset[0].historyTotalCount, 2);
   assert.equal(reset[0].objectiveSelection, 'claude:model-x');
+  assert.equal(reset[0].objectiveEffort, null, '(TPT9551) no effort picked: the provider default');
   assert.deepEqual(reset[0].messages.map(m => [m.role, !!m.seed]), [['user', true], ['assistant', false]]);
   assert.equal(framesOf(ws2, 'chat-ready').length, 1);
   assert.equal(sessions.get(CHAT_ID), session, 'the same session object is reattached');
   assert.equal(session.ws, ws2);
+  // (TPT9551) The window keeps the effort the session runs at: the reset names it beside the model.
+  session.selectedEffort = 'max';
+  ws2.emit('close');
+  const ws3 = await connect(h, sessions, backend);
+  assert.deepEqual(['objectiveSelection', 'objectiveEffort'].map(k => framesOf(ws3, 'chat-history-reset')[0][k]), ['claude:model-x', 'max']);
+  delete session.selectedEffort;
 
-  await send(ws2, { type: 'start-task-chat' });
+  await send(ws3, { type: 'start-task-chat' });
   assert.equal(session.messages.length, 2, 'a second start on a live chat is ignored');
   assert.equal(h.named('dispatch.spawnTurn').length, 1);
 });
@@ -1190,6 +1200,10 @@ test('(TPT538) start-project-chat with historyId continues the native session wi
   const resumed = framesOf(ws, 'chat-history-resumed')[0];
   assert.equal(resumed.historyId, entry.historyId);
   assert.equal(resumed.provider, 'claude');
+  // (TPT9551) The selection the window adopts, with the effort picked with it: none yet, so the
+  // resumed chat runs the provider's default level until a turn picks one.
+  assert.equal(resumed.objectiveSelection, `claude:${session.selectedModel}`);
+  assert.equal(resumed.objectiveEffort, null);
   assert.equal(resumed.nativeSessionId, undefined, 'the native id stays on the server');
   assert.equal(framesOf(ws, 'chat-ready').length, 1);
   await send(ws, { type: 'task-chat-message', content: 'What was the codeword?' });

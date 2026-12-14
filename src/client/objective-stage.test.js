@@ -723,3 +723,14 @@ test('styles: the save bar is pinned in the transcript, on the modal\'s own grou
   assert.ok(guidance.length > 2000);
   assert.doesNotMatch(guidance.replace(/\/\*[\s\S]*?\*\//g, ''), /--c-text-muted/);
 });
+
+test('applyObjectiveExample: a brief built to stall the end trim is read in linear time', () => {
+  // The pattern this trim replaced looked for the end of the brief again from every blank of a
+  // run that a letter ends: about two and a half minutes on this brief. The trim takes a
+  // millisecond. The budget sits far from both.
+  const brief = `x${' '.repeat(650000)}y`;
+  const started = process.hrtime.bigint();
+  assert.equal(applyObjectiveExample(brief, 0), `${brief}\n\n${objectiveExampleText(0)}`);
+  const elapsed = Number(process.hrtime.bigint() - started) / 1e6;
+  assert.ok(elapsed < 3000, `adding the example took ${elapsed.toFixed(0)} ms`);
+});

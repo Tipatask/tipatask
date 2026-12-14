@@ -1,6 +1,7 @@
 'use strict';
 
 const { isImageModel, normalizeImageDefaults } = require('../pi-image-settings');
+const keyStore = require('./project-key-store');
 
 const path = require('node:path');
 const fs = require('node:fs');
@@ -13,16 +14,19 @@ if (process.versions.electron) {
 }
 
 // OPENROUTER_API_KEY/PI_MODEL stay here for legacy read-compat only — a project written
-// by a pre-C1121 wizard/re-auth pass still has these flat keys on disk and must keep
-// spawning Pi via projectEnvExtras() below. C1121-forward writers (project-creation-wizard
+// by a pre-C1121 wizard/re-auth pass still has these flat fields and must keep spawning Pi
+// via projectEnvExtras() below. C1121-forward writers (project-creation-wizard
 // wizard-complete → main.js) write PI_MODELS instead (see sanitizePiModels/piDefaultEntry)
-// and no longer write these two flat keys at all.
+// and no longer write these two flat keys at all. (TPT9585) The key itself never stays in
+// config.json: writeProjectConfig() moves it into the project key store (readLegacyPiKey()).
 // (TPT9316) KB_MODE is the project's knowledge-base mode, written once by the creation wizard:
 // KB_MODE_COMPOSE ('compose') for "compose the knowledge base as you go" (wizard preset A —
 // no discovery starter tasks; each coding task documents what it touches). Absent = the
 // default preset-driven KB. Per project: config.js never seeds it into process.env.
 const KB_MODE_COMPOSE = 'compose';
-const CONFIG_FIELDS = ['TASK_BACKEND', 'API_BASE_URL', 'API_TOKEN', 'API_PROJECT_ID', 'OPENROUTER_API_KEY', 'PI_MODEL', 'projectName', 'CLAUDE_MODEL', 'CODEX_MODEL', 'language', 'KB_MODE'];
+// (TPT9585) No API key is a config field: the legacy OPENROUTER_API_KEY reaches a spawn through
+// readLegacyPiKey() (projectEnvExtras()), from the project key store.
+const CONFIG_FIELDS = ['TASK_BACKEND', 'API_BASE_URL', 'API_TOKEN', 'API_PROJECT_ID', 'PI_MODEL', 'projectName', 'CLAUDE_MODEL', 'CODEX_MODEL', 'language', 'KB_MODE'];
 const API_CREDENTIAL_FIELDS = ['API_BASE_URL', 'API_TOKEN', 'API_PROJECT_ID'];
 const CONFIG_REL = path.join('.tipatask', 'config.json');
 const PROJECT_JSON_REL = path.join('.tipatask', 'project.json');
@@ -38,8 +42,8 @@ const LEGACY_ENV_REL = path.join('ai', 'todo', 'server', '.env');
 const PI_MAX_MODELS = 8;
 
 // Supported Pi provider ids and key env vars mirror pi-ai's catalog, except
-// OAuth-only openai-codex and extension-only llama.cpp. The client reads this
-// ordered table from GET /api/pi/providers; no client copy exists.
+// OAuth-only openai-codex, classifier-only typesafe and extension-only llama.cpp.
+// The client reads this ordered table from GET /api/pi/providers; no client copy exists.
 const PI_PROVIDERS = {
   openrouter: { label: 'OpenRouter', envKey: 'OPENROUTER_API_KEY', keyRequired: true },
   deepseek: { label: 'DeepSeek', envKey: 'DEEPSEEK_API_KEY', keyRequired: true },
@@ -49,9 +53,10 @@ const PI_PROVIDERS = {
   groq: { label: 'Groq', envKey: 'GROQ_API_KEY', keyRequired: true },
   xai: { label: 'xAI', envKey: 'XAI_API_KEY', keyRequired: true },
   mistral: { label: 'Mistral', envKey: 'MISTRAL_API_KEY', keyRequired: true },
+  meta: { label: 'Meta', envKey: 'META_API_KEY', keyRequired: true },
   cerebras: { label: 'Cerebras', envKey: 'CEREBRAS_API_KEY', keyRequired: true },
   'github-copilot': { label: 'GitHub Copilot', envKey: 'COPILOT_GITHUB_TOKEN', keyRequired: true },
-  'azure-openai-responses': { label: 'Azure OpenAI', envKey: 'AZURE_OPENAI_API_KEY', keyRequired: true },
+  azure: { label: 'Azure OpenAI', envKey: 'AZURE_OPENAI_API_KEY', keyRequired: true },
   'google-vertex': { label: 'Google Vertex AI', envKey: 'GOOGLE_CLOUD_API_KEY', keyRequired: false },
   'amazon-bedrock': { label: 'Amazon Bedrock', envKey: 'AWS_BEARER_TOKEN_BEDROCK', keyRequired: false },
   'vercel-ai-gateway': { label: 'Vercel AI Gateway', envKey: 'AI_GATEWAY_API_KEY', keyRequired: true },
@@ -78,6 +83,7 @@ const PI_PROVIDERS = {
   'qwen-token-plan': { label: 'Qwen Token Plan', envKey: 'QWEN_TOKEN_PLAN_API_KEY', keyRequired: true },
   'qwen-token-plan-individual': { label: 'Qwen Token Plan (Individual)', envKey: 'QWEN_TOKEN_PLAN_API_KEY', keyRequired: true },
   'qwen-token-plan-cn': { label: 'Qwen Token Plan (CN)', envKey: 'QWEN_TOKEN_PLAN_CN_API_KEY', keyRequired: true },
+  'qwen-token-plan-individual-cn': { label: 'Qwen Token Plan (Individual, CN)', envKey: 'QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY', keyRequired: true },
   'ant-ling': { label: 'Ant Ling', envKey: 'ANT_LING_API_KEY', keyRequired: true },
   radius: { label: 'Radius', envKey: 'RADIUS_API_KEY', keyRequired: true },
   // (TPT189) Not a Pi built-in: an arbitrary OpenAI-compatible endpoint (local Ollama / LM Studio /
@@ -91,6 +97,9 @@ for (const provider of Object.values(PI_PROVIDERS)) {
 }
 const PI_DEFAULT_PROVIDER = 'openrouter';
 const PI_CUSTOM_PROVIDER = 'custom';
+// (TPT9574) Ids Pi has renamed: a row saved under the old id keeps its provider (and its key's
+// env var) and is written back under the new id. Pi 1.0.3 renamed azure-openai-responses.
+const PI_PROVIDER_ALIASES = new Map([['azure-openai-responses', 'azure']]);
 
 // (TPT189) `api` values Pi documents for a models.json custom provider (docs/models.md "Supported
 // APIs"). Pi itself accepts any registered api id there; this is the set a row may name.
@@ -123,7 +132,8 @@ function isPiCustomEntry(entry) {
 // Blank/unknown → the default, so a hand-edited or future-version row never reaches Pi's
 // --provider flag with an id this app has no key env mapping for.
 function normalizePiProvider(value) {
-  const id = String(value ?? '').trim().toLowerCase();
+  const raw = String(value ?? '').trim().toLowerCase();
+  const id = PI_PROVIDER_ALIASES.get(raw) || raw;
   return Object.prototype.hasOwnProperty.call(PI_PROVIDERS, id) ? id : PI_DEFAULT_PROVIDER;
 }
 
@@ -146,10 +156,191 @@ function piKeyEnvVars(entry) {
   return envKey ? { [envKey]: entry.apiKey } : {};
 }
 
-// Normalize any accepted pi-model payload into the canonical config.json PI_MODELS shape:
+// ── Project API keys (TPT9585) ──
+// .tipatask/config.json is committed with the project, so it never keeps a key: every Pi row's
+// `apiKey`, the legacy flat OPENROUTER_API_KEY and ASSEMBLYAI_API_KEY live in the local project
+// key store (project-key-store.js) under USER_DATA_ROOT. writeProjectConfig() moves the keys a
+// config carries into the store and writes the rest; readProjectConfig() does the same for a
+// config.json that still holds keys. The readers below (readPiEntries(), piRowApiKey(),
+// readLegacyPiKey(), readAssemblyaiKey(), and readVoiceSettings() further down) take a key from
+// the store — or from the config object itself when it still carries one inline (an in-memory
+// config, or a config.json the store could not take yet), which wins.
+// A configured project's keys are found by its API target (API_BASE_URL + API_PROJECT_ID, read off
+// the config object); a project without one by its root, known for objects readProjectConfig()
+// and writeProjectConfig() returned (a spread copy of such an object loses it).
+const KEY_FIELDS = ['OPENROUTER_API_KEY', 'ASSEMBLYAI_API_KEY'];
+const _configRoots = new WeakMap(); // config object -> project root
+
+const _keyText = (value) => String(value ?? '').trim();
+const _isRowObject = (row) => !!row && typeof row === 'object' && !Array.isArray(row);
+
+function _keyScope(cfg, projectRoot) {
+  const root = projectRoot || (cfg && typeof cfg === 'object' ? _configRoots.get(cfg) : null);
+  return keyStore.projectKeyScope({ apiBaseUrl: cfg?.API_BASE_URL, projectId: cfg?.API_PROJECT_ID, projectRoot: root });
+}
+
+// The store entry of a config's project, or null. Never throws: without a usable user-data root
+// only inline keys are known.
+function _storedKeys(cfg) {
+  if (!cfg || typeof cfg !== 'object') return null;
+  try {
+    return keyStore.readProjectKeys(_keyScope(cfg));
+  } catch {
+    return null;
+  }
+}
+
+// A Pi row's slot in the store: its provider (normalized) and its model id, lower-cased like the
+// de-dupe key of sanitizePiModels(). null for a row without a model.
+function _piKeyRef(row) {
+  const src = typeof row === 'string' ? { model: row } : row;
+  const model = _keyText(src?.model).toLowerCase();
+  return model ? { provider: normalizePiProvider(src?.provider), model } : null;
+}
+
+function _storedPiKey(stored, row) {
+  const ref = _piKeyRef(row);
+  const key = ref && stored?.pi?.[ref.provider]?.[ref.model];
+  return typeof key === 'string' ? key : '';
+}
+
+// A raw PI_MODELS row's key: its inline `apiKey`, else the stored one. '' when it has none.
+function piRowApiKey(cfg, row) {
+  return (_isRowObject(row) && _keyText(row.apiKey)) || _storedPiKey(_storedKeys(cfg), row);
+}
+
+// The legacy flat OpenRouter key of a pre-C1121 project (PI_MODEL + OPENROUTER_API_KEY), or ''.
+function readLegacyPiKey(cfg) {
+  return _keyText(cfg?.OPENROUTER_API_KEY) || _storedKeys(cfg)?.openrouter || '';
+}
+
+// The project's AssemblyAI key (Settings > Voice), or ''.
+function readAssemblyaiKey(cfg) {
+  return _keyText(cfg?.ASSEMBLYAI_API_KEY) || _storedKeys(cfg)?.assemblyai || '';
+}
+
+function _hasInlineKeys(cfg) {
+  if (!_isRowObject(cfg)) return false;
+  return KEY_FIELDS.some((field) => Object.hasOwn(cfg, field))
+    || (Array.isArray(cfg.PI_MODELS) && cfg.PI_MODELS.some((row) => _isRowObject(row) && Object.hasOwn(row, 'apiKey')));
+}
+
+// Lower-cased "provider\nmodel" of every row a config holds.
+function _piRefKeys(cfg) {
+  const keys = new Set();
+  for (const row of (Array.isArray(cfg?.PI_MODELS) ? cfg.PI_MODELS : [])) {
+    const ref = _piKeyRef(row);
+    if (ref) keys.add(`${ref.provider}\n${ref.model}`);
+  }
+  return keys;
+}
+
+// Splits a config about to be written into what goes to disk (no key anywhere) and what the
+// write says about each key. A row or field that carries the key property names its key — ''
+// deletes the stored one; a row or config without it leaves the stored key as it is.
+function _splitKeys(config) {
+  const publicConfig = { ...config };
+  const named = { pi: new Map(), openrouter: undefined, assemblyai: undefined };
+  if (Array.isArray(config.PI_MODELS)) {
+    publicConfig.PI_MODELS = config.PI_MODELS.map((row) => {
+      if (!_isRowObject(row) || !Object.hasOwn(row, 'apiKey')) return row;
+      const { apiKey, ...rest } = row;
+      const ref = _piKeyRef(row);
+      const slot = ref && `${ref.provider}\n${ref.model}`;
+      // First row wins, like sanitizePiModels()'s de-dupe.
+      if (slot && !named.pi.has(slot)) named.pi.set(slot, { ...ref, key: _keyText(apiKey) });
+      return rest;
+    });
+  }
+  for (const [field, name] of [['OPENROUTER_API_KEY', 'openrouter'], ['ASSEMBLYAI_API_KEY', 'assemblyai']]) {
+    if (!Object.hasOwn(config, field)) continue;
+    named[name] = _keyText(config[field]);
+    delete publicConfig[field];
+  }
+  return { publicConfig, named };
+}
+
+// Applies one config write to the store entries (updateProjectKeys() callback).
+//   scope/from — the project's scope after the write, and before it when the write moved it
+//                (another API target): keys this write does not name come along from `from`,
+//                without replacing a key the new scope already has.
+//   keepPi     — the rows this write holds: only their keys come along from `from`.
+//   prunePi    — rows the previous config.json held that this write dropped: their keys go.
+//   pruneLegacy — the write retired the legacy flat pair (a PI_MODELS array, no PI_MODEL);
+//   carryLegacy — false when it did, so a moved write leaves that key behind too.
+function _applyKeyWrite(projects, { scope, from, named, keepPi, prunePi, pruneLegacy, carryLegacy }) {
+  const entry = projects[scope] || { pi: Object.create(null) };
+  const setPi = (provider, model, key) => {
+    if (!entry.pi[provider]) entry.pi[provider] = Object.create(null);
+    entry.pi[provider][model] = key;
+  };
+  const source = from ? projects[from] : null;
+  if (source) {
+    for (const [provider, models] of Object.entries(source.pi)) {
+      for (const [model, key] of Object.entries(models)) {
+        if (keepPi.has(`${provider}\n${model}`) && !entry.pi[provider]?.[model]) setPi(provider, model, key);
+      }
+    }
+    if (!entry.openrouter && source.openrouter && carryLegacy) entry.openrouter = source.openrouter;
+    if (!entry.assemblyai && source.assemblyai) entry.assemblyai = source.assemblyai;
+  }
+  for (const { provider, model } of prunePi) {
+    if (entry.pi[provider]) delete entry.pi[provider][model];
+  }
+  if (pruneLegacy) delete entry.openrouter;
+  for (const { provider, model, key } of named.pi.values()) {
+    if (key) setPi(provider, model, key);
+    else if (entry.pi[provider]) delete entry.pi[provider][model];
+  }
+  for (const name of ['openrouter', 'assemblyai']) {
+    if (named[name] === undefined) continue;
+    if (named[name]) entry[name] = named[name];
+    else delete entry[name];
+  }
+  projects[scope] = entry;
+}
+
+// Moves the keys of `config` into the store and returns the config to write to disk. `previous`
+// is the config.json being replaced (null when none). A key the write names must reach the store
+// first: when it cannot, this throws and nothing is written. Dropping or carrying keys the write
+// does not name is best-effort.
+function _storeConfigKeys(projectRoot, config, previous) {
+  const { publicConfig, named } = _splitKeys(config);
+  const scope = _keyScope(publicConfig, projectRoot);
+  const previousScope = previous ? _keyScope(previous, projectRoot) : scope;
+  const moved = previousScope !== scope;
+  const keepPi = _piRefKeys(publicConfig);
+  const prunePi = [];
+  if (!moved) {
+    for (const slot of _piRefKeys(previous)) {
+      if (keepPi.has(slot)) continue;
+      const [provider, model] = slot.split('\n');
+      prunePi.push({ provider, model });
+    }
+  }
+  const retiresLegacy = Array.isArray(publicConfig.PI_MODELS) && !_keyText(publicConfig.PI_MODEL) && !named.openrouter;
+  const pruneLegacy = !moved && retiresLegacy;
+  const required = named.pi.size > 0 || named.openrouter !== undefined || named.assemblyai !== undefined;
+  if (!required && !moved && !prunePi.length && !pruneLegacy) return publicConfig;
+  try {
+    keyStore.updateProjectKeys((projects) => _applyKeyWrite(projects, {
+      scope, from: moved ? previousScope : '', named, keepPi, prunePi, pruneLegacy, carryLegacy: !retiresLegacy,
+    }));
+  } catch (e) {
+    if (required) {
+      throw Object.assign(new Error(`Could not save the project's API keys in the local key store (${e.code || 'write failed'}); .tipatask/config.json was left unchanged.`), { code: 'KEY_STORE_WRITE_FAILED' });
+    }
+    console.warn(`[project-config] project key store not updated (${e.code || 'write failed'}); stored keys left as they were`);
+  }
+  return publicConfig;
+}
+
+// Normalize any accepted pi-model payload into the canonical PI_MODELS row shape:
 // an array of trimmed {model, apiKey} rows — plus `provider` on a non-OpenRouter row only, so
 // an OpenRouter row serializes exactly as it did before the field existed (config.json is
-// git-tracked; no churn for existing projects). Accepts (in priority order):
+// git-tracked; no churn for existing projects). (TPT9585) writeProjectConfig() moves each
+// row's `apiKey` into the project key store, so config.json holds the rows without it.
+// Accepts (in priority order):
 //   • { piModels: [{model,apiKey}|'model-id', …] }  — C1121 wizard payload
 //   • [{model,apiKey}, …]                            — a bare rows array
 //   • { piModel, piApiKey }                          — legacy single-value payload
@@ -232,8 +423,7 @@ function piConfiguredModelIds(cfg) {
   const entries = readPiEntries(cfg);
   if (entries.length) return entries.map((e) => e.model);
   const model = cfg && typeof cfg.PI_MODEL === 'string' ? cfg.PI_MODEL.trim() : '';
-  const apiKey = cfg && typeof cfg.OPENROUTER_API_KEY === 'string' ? cfg.OPENROUTER_API_KEY.trim() : '';
-  return (model && apiKey) ? [model] : [];
+  return (model && readLegacyPiKey(cfg)) ? [model] : [];
 }
 
 // Read-side compat shim (C1121 decision: config.json's flat PI_MODEL/OPENROUTER_API_KEY
@@ -241,18 +431,45 @@ function piConfiguredModelIds(cfg) {
 // project's configured pi rows as [{model, apiKey}] — plus `provider` on a non-OpenRouter row,
 // plus `baseUrl`/`api?`/`tools?` on a `custom` row (same shape sanitizePiModels() writes) — or []
 // when none are set. Resolve a row's provider and key env var with piProviderEnv(), never by
-// reading `.provider` directly.
+// reading `.provider` directly. (TPT9585) Each row's `apiKey` comes from the project key store
+// (an inline key on the row wins): config.json's own rows carry none.
 function readPiEntries(cfg) {
   if (!cfg) return [];
-  return sanitizePiModels(Array.isArray(cfg.PI_MODELS) ? cfg.PI_MODELS : []);
+  const rows = Array.isArray(cfg.PI_MODELS) ? cfg.PI_MODELS : [];
+  if (!rows.length) return [];
+  const stored = rows.some((row) => !(_isRowObject(row) && _keyText(row.apiKey))) ? _storedKeys(cfg) : null;
+  if (!stored) return sanitizePiModels(rows);
+  return sanitizePiModels(rows.map((row) => {
+    if (_isRowObject(row) && _keyText(row.apiKey)) return row;
+    const apiKey = _storedPiKey(stored, row);
+    if (!apiKey) return row;
+    return typeof row === 'string' ? { model: row, apiKey } : { ...row, apiKey };
+  }));
 }
 
 // Renderer settings never receive stored credentials. A row's credentialRef is a
 // non-secret identity within the requesting project's own config, used only by writes.
+// (TPT9585) The rows Settings edits: readPiEntries() rows plus each row config.json holds without
+// a key on this machine (committed from another checkout, or never keyed here), in its place
+// with an empty key. Settings then asks for that key instead of hiding the row and dropping it
+// from the committed file on the next save. A row invalid for any other reason stays out.
+function _settingsPiRows(cfg) {
+  const rows = Array.isArray(cfg?.PI_MODELS) ? cfg.PI_MODELS : [];
+  if (!rows.length) return [];
+  const stored = _storedKeys(cfg);
+  const NO_KEY = '\u0000'; // stands in for the missing key while sanitizePiModels() checks the row
+  const filled = rows.map((row) => {
+    const src = typeof row === 'string' ? { model: row } : row;
+    if (!_isRowObject(src)) return row;
+    return { ...src, apiKey: _keyText(src.apiKey) || _storedPiKey(stored, src) || NO_KEY };
+  });
+  return sanitizePiModels(filled).map((row) => (row.apiKey === NO_KEY ? { ...row, apiKey: '' } : row));
+}
+
 function rendererPiModels(cfg) {
-  const rows = readPiEntries(cfg);
+  const rows = _settingsPiRows(cfg);
   if (!rows.length && cfg?.PI_MODEL) {
-    rows.push({ model: cfg.PI_MODEL, apiKey: cfg.OPENROUTER_API_KEY || '' });
+    rows.push({ model: cfg.PI_MODEL, apiKey: readLegacyPiKey(cfg) });
   }
   return rows.map(({ model, apiKey, provider, baseUrl, api, tools, purpose, imageDefaults }) => ({
     model,
@@ -268,6 +485,8 @@ function rendererPiModels(cfg) {
 }
 
 function rendererProjectConfig(cfg = {}) {
+  // The original object keeps the link to its project's stored keys; the copy below does not.
+  const source = cfg;
   cfg = { ...cfg, ...require('./project-settings-cache').displayPreferences(cfg) };
   const safe = {};
   // brandColors (TPT9422) is read-only here: the account's mirror of identity.brand_colors,
@@ -282,8 +501,8 @@ function rendererProjectConfig(cfg = {}) {
     if (cfg[key] !== undefined) safe[key] = cfg[key];
   }
   safe.hasApiToken = !!cfg.API_TOKEN || !!require('./account-store').readAccount(cfg.API_BASE_URL);
-  safe.hasAssemblyaiKey = !!cfg.ASSEMBLYAI_API_KEY;
-  safe.PI_MODELS = rendererPiModels(cfg);
+  safe.hasAssemblyaiKey = !!readAssemblyaiKey(source);
+  safe.PI_MODELS = rendererPiModels(source);
   return safe;
 }
 
@@ -305,7 +524,7 @@ function resolvePiModelWrites(existing, rows) {
       if (!match || !match.hasApiKey) throw new Error('Saved API key is unavailable for this project');
       const raw = readPiEntries(existing).find((item) => item.model === ref.model
         && (item.provider || PI_DEFAULT_PROVIDER) === ref.provider);
-      apiKey = raw?.apiKey || (existing.PI_MODEL === ref.model ? existing.OPENROUTER_API_KEY || '' : '');
+      apiKey = raw?.apiKey || (existing.PI_MODEL === ref.model ? readLegacyPiKey(existing) : '');
       if ((row.provider || PI_DEFAULT_PROVIDER) !== ref.provider) {
         throw new Error('Changing provider requires a replacement API key');
       }
@@ -530,11 +749,22 @@ function readProjectConfig(projectRoot) {
   if (cached && cached.mtimeMs === stat.mtimeMs) return cached.value;
   try {
     const raw = fs.readFileSync(configPath, 'utf8');
-    const parsed = JSON.parse(raw);
+    let parsed = JSON.parse(raw);
+    // (TPT9585) A config.json written before the key store (or by an older app) still holds keys:
+    // move them into the store and rewrite the file without them. When that fails, the keys stay
+    // where they are and the readers keep using them inline.
+    if (_hasInlineKeys(parsed)) {
+      const moved = _moveInlineKeys(projectRoot, configPath, raw, parsed);
+      if (moved) {
+        parsed = moved;
+        try { stat = fs.statSync(configPath); } catch { /* cache under the old stat */ }
+      }
+    }
     // Always expose `theme` and `language` keys so callers never see `undefined`.
     // theme '' = unset, which the client resolves to its default theme ('paper', TipATask dawn);
     // language 'en' = project default. Saved values win via spread.
     const value = { theme: '', language: 'en', ...parsed };
+    _configRoots.set(value, projectRoot);
     _readConfigCache.set(projectRoot, { mtimeMs: stat.mtimeMs, value });
     return value;
   } catch (e) {
@@ -543,17 +773,34 @@ function readProjectConfig(projectRoot) {
   }
 }
 
-// (C1186) Single read path for voicePreset/voiceLocalModel/ASSEMBLYAI_API_KEY — was ad hoc at 3
-// call sites (ws-handlers.js's old /api/project-config GET, task-board.js's
+// The keys of a config.json read from disk go into the store first; only then is the file
+// rewritten without them, and only while it is still the file that was read. Returns the
+// key-free config, or null when the keys stayed in the file. The inline API_TOKEN is left for
+// migrateLegacyApiToken(), which must never replace the signed-in account.
+function _moveInlineKeys(projectRoot, configPath, raw, parsed) {
+  try {
+    const publicConfig = _storeConfigKeys(projectRoot, parsed, parsed);
+    if (fs.readFileSync(configPath, 'utf8') !== raw) return null;
+    _writeConfigFile(projectRoot, publicConfig);
+    return publicConfig;
+  } catch (e) {
+    console.warn(`[project-config] API keys not moved out of ${configPath} (${e.code || 'error'}); they stay in use from the file`);
+    return null;
+  }
+}
+
+// (C1186) Single read path for voicePreset/voiceLocalModel and the AssemblyAI key — was ad hoc
+// at 3 call sites (ws-handlers.js's old /api/project-config GET, task-board.js's
 // readProjectVoiceSettings(), voice-stream/index.js's resolveVoicePreset()), each duplicating
 // the same defaults. Centralized so streaming (C1185) and batch (C1186) transcription can never
 // disagree on what preset a project is actually on. Defaults match C1178's client-side ones.
+// (TPT9585) The key comes from the project key store (readAssemblyaiKey()), never config.json.
 function readVoiceSettings(projectRoot) {
   const cfg = readProjectConfig(projectRoot) || {};
   return {
     voicePreset: cfg.voicePreset || 'assemblyai',
     voiceLocalModel: cfg.voiceLocalModel || 'whisper-base',
-    assemblyaiApiKey: cfg.ASSEMBLYAI_API_KEY || null,
+    assemblyaiApiKey: readAssemblyaiKey(cfg) || null,
   };
 }
 
@@ -602,11 +849,33 @@ function _routeTokenToAccountStore(config) {
   return rest;
 }
 
+// (TPT9585) Third-party API keys are routed the same way, into the project key store
+// (_storeConfigKeys()): a Pi row's `apiKey`, OPENROUTER_API_KEY and ASSEMBLYAI_API_KEY are stored
+// first and stripped from what is written, so config.json never holds one. A key the config names
+// ('' deletes it) that the store cannot take throws before config.json is touched; a row or field
+// without a key leaves the stored key alone. Returns the config as written.
 function writeProjectConfig(projectRoot, config) {
   config = _routeTokenToAccountStore(config);
-  const dir = path.join(projectRoot, '.tipatask');
-  fs.mkdirSync(dir, { recursive: true });
-  const configPath = path.join(dir, 'config.json');
+  fs.mkdirSync(path.join(projectRoot, '.tipatask'), { recursive: true });
+  const publicConfig = _storeConfigKeys(projectRoot, config, _readConfigFile(projectRoot));
+  _writeConfigFile(projectRoot, publicConfig);
+  _configRoots.set(publicConfig, projectRoot);
+  return publicConfig;
+}
+
+// The config.json on disk as stored, or null when there is none (or it cannot be parsed).
+function _readConfigFile(projectRoot) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(projectRoot, CONFIG_REL), 'utf8'));
+    return _isRowObject(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function _writeConfigFile(projectRoot, config) {
+  const configPath = path.join(projectRoot, CONFIG_REL);
+  fs.mkdirSync(path.dirname(configPath), { recursive: true });
   const tmp = configPath + '.tmp.' + process.pid;
   fs.writeFileSync(tmp, JSON.stringify(config, null, 2) + '\n', 'utf8');
   fs.renameSync(tmp, configPath);
@@ -1063,6 +1332,9 @@ module.exports = {
   piKeyEnvVars,
   sanitizePiModels,
   readPiEntries,
+  piRowApiKey,
+  readLegacyPiKey,
+  readAssemblyaiKey,
   rendererPiModels,
   rendererProjectConfig,
   resolvePiModelWrites,

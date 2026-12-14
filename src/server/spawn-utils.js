@@ -766,9 +766,22 @@ function isAsarPath(p) {
   return typeof p === 'string' && /\.asar([\\/]|$)/.test(p);
 }
 
-function packagedPiLaunch() {
+// (TPT9574) The Pi CLI inside @earendil-works/pi-coding-agent: the package's `bin.pi`. Pi 1.x
+// ships it as one bundled entry with its chunks beside it, so a start no longer imports the
+// package's whole unbundled dist tree. bin/pi, bin/pi.cmd and both lockfiles name the same path;
+// resolve-bin-bundled.test.js holds them to this constant.
+const PI_CLI_PATH = Object.freeze(['dist', 'bundle', 'cli.js']);
+
+// The packaged Pi package (extraResources, outside app.asar), or null outside a packaged app.
+function packagedPiPackageDir() {
   if (!process.resourcesPath) return null;
-  const cli = path.join(process.resourcesPath, 'pi', 'node_modules', '@earendil-works', 'pi-coding-agent', 'dist', 'cli.js');
+  return path.join(process.resourcesPath, 'pi', 'node_modules', ...BUNDLED_CLI_PACKAGES.pi.split('/'));
+}
+
+function packagedPiLaunch() {
+  const pkgDir = packagedPiPackageDir();
+  if (!pkgDir) return null;
+  const cli = path.join(pkgDir, ...PI_CLI_PATH);
   if (!_exists(cli)) return null;
   // The Windows app executable is a GUI program. A successful piped --version
   // check does not establish that its interactive stdin/stdout work in ConPTY.
@@ -799,23 +812,27 @@ function piLaunchKey(launch) {
 
 // (TPT9047) Windows Pi runtime verification runs in stages, each with its own deadline, so a
 // failure names the layer that broke and a healthy-but-cold install is never mistaken for a dead
-// runtime. Measured on a 4-vCPU Windows 11 ARM64 VM with Defender real-time protection on:
-//   runtime  `node.exe --version`                                 ~35 ms
-//   import   one ESM file (dist/config.js) printing Pi's VERSION  ~0.4 s cold, ~0.1 s warm
-//   cli      `cli.js --version` — Pi imports its whole dist tree (~19k files) before it prints:
-//            ~0.7 s warm, ~17 s on a cold file cache (first run after install or reboot, every
-//            file read and scanned once); an x64 build under ARM emulation is slower still.
+// runtime:
+//   runtime  `node.exe --version`
+//   import   one small ESM module of the package (dist/config.js) printing Pi's VERSION
+//   cli      `<bin.pi> --version`, which loads the CLI itself before it prints
+// Measured with Pi 0.84 on a 4-vCPU Windows 11 ARM64 VM with Defender real-time protection on,
+// when the CLI still imported the package's whole unbundled dist tree (~19k files): runtime
+// ~35 ms, import ~0.4 s cold, cli ~0.7 s warm and ~17 s on a cold file cache (first run after
+// install or reboot); an x64 build under ARM emulation is slower still. Pi 1.x's bundled CLI
+// reads a few dozen files instead; the deadlines keep their cold-start headroom.
 // One 5 s budget used to cover all three, so a cold start overran it on every runtime and the
 // bundled and the system Node failed alike with a message that blamed the runtimes.
 const PI_STAGE_TIMEOUT_MS = Object.freeze({ runtime: 5000, import: 15000, cli: 60000 });
 const PI_STAGES = Object.freeze(['runtime', 'import', 'cli']);
 
 // Full argv of one stage. `--version` is appended only where it means Node's or Pi's version:
-// after `-e` it would make Node print its own version and skip the import.
-function piStageArgs(stage, cli) {
+// after `-e` it would make Node print its own version and skip the import. `pkgDir` is the Pi
+// package the CLI belongs to.
+function piStageArgs(stage, cli, pkgDir) {
   if (stage === 'runtime') return ['--version'];
   if (stage === 'import') {
-    const config = pathToFileURL(path.join(path.dirname(cli), 'config.js')).href;
+    const config = pathToFileURL(path.join(pkgDir, 'dist', 'config.js')).href;
     return ['--input-type=module', '-e', `import(${JSON.stringify(config)}).then(m => process.stdout.write(String(m.VERSION)))`];
   }
   return [cli, '--version'];
@@ -902,15 +919,16 @@ function describePiRuntimeCheck(check) {
 // Verify the packaged Windows launch: the bundled console Node first, then every compatible
 // system Node, each through the runtime → import → cli stages above. The verified launch carries
 // `runtimeChecks` (one entry per attempted runtime with its `stages`) and `piVersion` (the exact
-// version `cli.js --version` printed), so the agent's detect() can trust it without re-importing
-// Pi. A failure throws `EPI_RUNTIME` with the same `runtimeChecks`, the failing attempt's summary
+// version the CLI's `--version` printed), so the agent's detect() can trust it without loading
+// Pi again. A failure throws `EPI_RUNTIME` with the same `runtimeChecks`, the failing attempt's summary
 // (`stage`, `elapsedMs`, `timeoutMs`) and a message that lists every attempt.
 async function verifyPackagedPiLaunch(launch) {
   const key = piLaunchKey(launch);
   if (_piLaunchChecks.has(key)) return _piLaunchChecks.get(key);
   const pending = (async () => {
     const cli = launch.argsPrefix[0];
-    const manifest = JSON.parse(fs.readFileSync(path.join(path.dirname(cli), '..', 'package.json'), 'utf8'));
+    const pkgDir = packagedPiPackageDir();
+    const manifest = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf8'));
     const node = path.join(process.resourcesPath, 'pi', 'node_modules', 'tipatask-node', 'node.exe');
     const engine = require('../../package.json').engines.node;
     const checks = [];
@@ -925,7 +943,7 @@ async function verifyPackagedPiLaunch(launch) {
       checks.push(entry);
       for (const stage of PI_STAGES) {
         const timeoutMs = PI_STAGE_TIMEOUT_MS[stage];
-        const probe = lastProbe = await probePackagedPi({ ...candidate, timeoutMs }, piStageArgs(stage, cli));
+        const probe = lastProbe = await probePackagedPi({ ...candidate, timeoutMs }, piStageArgs(stage, cli, pkgDir));
         let failure = null;
         if (probe.error) failure = probe.output || probe.error.code || probe.error.message;
         else if (stage === 'runtime' && !piNodeMeetsEngine(probe.stdout, engine)) {
@@ -1118,7 +1136,7 @@ function resolveAttentionTerminalBell(projectRoot) {
 // Shared by terminal agents and objective/task-chat providers.
 function projectEnvExtras(projectPath) {
   if (!projectPath) projectPath = require('./project-root').resolveProjectRoot();
-  const { readProjectConfig, CONFIG_FIELDS, piDefaultEntry, piKeyEnvVars } = require('./project-config');
+  const { readProjectConfig, CONFIG_FIELDS, piDefaultEntry, piKeyEnvVars, readLegacyPiKey } = require('./project-config');
   let cfg;
   try { cfg = readProjectConfig(projectPath); } catch { cfg = null; }
   const extras = {
@@ -1141,13 +1159,16 @@ function projectEnvExtras(projectPath) {
     try { require('./account-store').assertTokenProject(extras.API_TOKEN, extras.API_PROJECT_ID); }
     catch { extras.API_TOKEN = ''; }
     // C1121 — PI_MODELS (array of {model,apiKey} rows) is now the sole source for
-    // Pi's OpenRouter key; the flat OPENROUTER_API_KEY config.json field the loop above
-    // reads is legacy-only (pre-C1121 projects). Row 0 wins when both are present — a
-    // project re-configured through the new wizard should use its new key, not a stale
-    // flat one left over from an earlier pass. (TPT163) The key lands under the env var of
-    // the row's own provider — DEEPSEEK_API_KEY for a deepseek row, ANTHROPIC_API_KEY for an
-    // anthropic one. (TPT188) piKeyEnvVars() yields nothing for a keyless row or a provider
-    // with no key env var, so a blank key never overwrites an ambient value.
+    // Pi's OpenRouter key; the flat OPENROUTER_API_KEY key is legacy-only (pre-C1121
+    // projects). Row 0 wins when both are present — a project re-configured through the new
+    // wizard should use its new key, not a stale flat one left over from an earlier pass.
+    // (TPT163) The key lands under the env var of the row's own provider — DEEPSEEK_API_KEY
+    // for a deepseek row, ANTHROPIC_API_KEY for an anthropic one. (TPT188) piKeyEnvVars()
+    // yields nothing for a keyless row or a provider with no key env var, so a blank key never
+    // overwrites an ambient value. (TPT9585) Both keys come from the project key store through
+    // these readers; config.json holds no key.
+    const legacyPiKey = readLegacyPiKey(cfg);
+    if (legacyPiKey) extras.OPENROUTER_API_KEY = legacyPiKey;
     Object.assign(extras, piKeyEnvVars(piDefaultEntry(cfg)));
   }
   return extras;
@@ -1199,7 +1220,7 @@ module.exports = {
   resolveBin, resolveBinAsync, peekResolvedBin, clearBinCache, augmentPathEnv, augmentedPath,
   projectEnvExtras, resolveNvmBinDir, captureLoginShellPath, resolveSpawnModel,
   resolveAttentionTerminalBell, isAsarPath, resolveSpawnServerRoot, resolveBundledBin,
-  resolvePiLaunch, resolvePiLaunchAsync, PROBE_DIRS,
+  resolvePiLaunch, resolvePiLaunchAsync, PROBE_DIRS, PI_CLI_PATH, packagedPiPackageDir,
   PI_STAGE_TIMEOUT_MS, PI_STAGES, piStageArgs, describePiRuntimeCheck, probePackagedPi,
   // Windows launcher/registry resolution (TPT558) — pure helpers, exported for tests
   WIN_LAUNCHER_EXTS, winLauncherExts, selectWindowsLauncher, parseRegQueryPath,

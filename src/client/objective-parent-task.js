@@ -14,6 +14,7 @@
 // "Objective Parent Task (C1339)" for the full mechanism writeup.
 
 import { upsertTaskEntry } from './utils.js';
+import { markdownLinkParts } from '../markdown-links.mjs';
 
 export const OBJECTIVE_PROMPT_SEPARATOR = '\n\n<hr>\n\n';
 export const OBJECTIVE_TITLE_MAX = 60; // matches the planner's own "Titles ≤60 chars" rule
@@ -79,8 +80,57 @@ function truncateTitle(text, max) {
 
 // Strip markdown link/image syntax down to its label text, e.g. "[label](url)" -> "label",
 // "![alt](url)" -> "alt" — a raw prompt sometimes pastes a markdown link as its first line.
+// Same result as text.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1'), in linear time.
 function stripMarkdownLinks(text) {
-  return String(text || '').replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1');
+  let out = '';
+  for (const part of markdownLinkParts(text)) out += part.text;
+  return out;
+}
+
+const SPACE_RUN = /\s+/y;
+const WORD_RUN = /\S+/y;
+
+// An objective session's name, from the prompt it began with (TPT9618): the prompt as the user
+// reads it — each image "![label](url)" left out, each link "[label](url)" (an attached file)
+// reduced to its label — on one line, every run of whitespace one space and none at either end.
+// A prompt with nothing else in it (only an image) is named by its first attachment's label; ''
+// when nothing names it, and the caller shows its own untitled text. A name longer than `max`
+// characters is cut there and ends in `ellipsis`. The composer's File control writes an image as
+// "![name](url)" and a file as "[name](url)" (embed-menu.js), so a prompt that starts with an
+// attachment starts with its markdown. The walk is linear in the prompt and stops once the name
+// is past `max`, so a pasted document or an imported e-mail costs only the part that is read.
+// The Create flyout's session rows (template.html objectiveSessionTitle()) and the session tabs
+// (chat-ui.js deriveTabTitle()) are named by it.
+export function sessionNameFromPrompt(text, { max = Infinity, ellipsis = '' } = {}) {
+  let name = '';
+  let gap = false;
+  // Adds `stretch` to the name; true once the name runs past `max`.
+  const add = (stretch) => {
+    let at = 0;
+    while (at < stretch.length) {
+      SPACE_RUN.lastIndex = at;
+      if (SPACE_RUN.test(stretch)) { gap = true; at = SPACE_RUN.lastIndex; continue; }
+      WORD_RUN.lastIndex = at;
+      WORD_RUN.test(stretch);
+      name += (gap && name ? ' ' : '') + stretch.slice(at, WORD_RUN.lastIndex);
+      gap = false;
+      at = WORD_RUN.lastIndex;
+      if (name.length > max) return true;
+    }
+    return false;
+  };
+  let attachmentLabel = '';
+  for (const part of markdownLinkParts(text)) {
+    if (part.image) {
+      // An image stands on a line of its own: the words on either side of it stay apart.
+      gap = true;
+      if (!attachmentLabel && /\S/.test(part.text)) attachmentLabel = part.text;
+      continue;
+    }
+    if (add(part.text)) break;
+  }
+  if (!name && attachmentLabel) add(attachmentLabel);
+  return name.length > max ? `${name.slice(0, max).trimEnd()}${ellipsis}` : name;
 }
 
 // summary (planner's objective_summary, LLM-written scope summary) wins when present —

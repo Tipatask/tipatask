@@ -30,6 +30,40 @@ const { transliterate } = require('./transliteration');
 // reaches path.join — see the caller in writeRecipe() below.
 const SAFE_RECIPE_FILENAME_RE = /^\d{4}_[a-z0-9_]{1,40}\.md$/;
 
+// The fallback slug keeps four words and 40 characters, so only the start of the recipe is read.
+const SLUG_SOURCE_CHARS = 1000;
+
+// (TPT9621) The start of `content` as the user reads it, for the fallback slug: each markdown
+// image "![label](url)" left out (a space in its place, so the words on either side stay apart)
+// and each link "[label](url)" (an attached file) reduced to its label — a prompt that starts with
+// an attachment is named by its text, not by the attachment's URL. At least `limit` characters
+// when the content has that many. The references are the matches of /!?\[([^\]]*)\]\([^)]*\)/g,
+// found in time linear in the text (a recipe may be an imported e-mail): a label ends at its
+// first "]", so every "[" before that "]" fails or matches the same way the first one does, and
+// the search goes on after it — the scan of markdownLinkParts() in client/objective-parent-task.js.
+// Twin of the API's api/src/lib/recipe-filename.js slugSourceText(); keep the two in step.
+function slugSourceText(content, limit = SLUG_SOURCE_CHARS) {
+  const source = String(content == null ? '' : content);
+  let out = '';
+  let kept = 0;
+  let from = 0;
+  while (out.length < limit) {
+    const open = source.indexOf('[', from);
+    if (open === -1) break;
+    const close = source.indexOf(']', open + 1);
+    if (close === -1) break;
+    if (source.charCodeAt(close + 1) !== 40) { from = close + 1; continue; }
+    const end = source.indexOf(')', close + 2);
+    if (end === -1) break;
+    const image = open > from && source.charCodeAt(open - 1) === 33;
+    const start = image ? open - 1 : open;
+    out += source.slice(kept, start) + (image ? ' ' : source.slice(open + 1, close));
+    kept = from = end + 1;
+  }
+  if (out.length < limit) out += source.slice(kept, kept + limit - out.length);
+  return out.slice(0, limit);
+}
+
 // (C1346) Resolve a PROJECT-scoped recipes dir under .tipatask/, not ai/todo/recipes — recipes
 // are app-generated state with no external reader (getRecipes() in api mode reads only from
 // the API; see tt-recipe-history.md), so they belong alongside the project's other app state
@@ -102,8 +136,9 @@ async function writeRecipe(dir, content, { fallbackSlug = 'recipe', preferredFil
   // counter included — the local NNNN and the API's are computed from different
   // populations (this dir's contents vs. all of this project's DB rows) and drift apart
   // permanently otherwise. Validated + basename-checked since it arrived over the network.
-  // Falls back to local generation (now transliterated, same rule as recipe-filename.js)
-  // when absent or malformed. Either way, the dedup check above already ran first — a
+  // Falls back to local generation (now transliterated, same rule as recipe-filename.js,
+  // read from slugSourceText() — attachment Markdown left out, TPT9621) when absent or
+  // malformed. Either way, the dedup check above already ran first — a
   // preferred name can never resurrect a duplicate write.
   let filename;
   if (preferredFilename
@@ -113,7 +148,7 @@ async function writeRecipe(dir, content, { fallbackSlug = 'recipe', preferredFil
   } else {
     const next = (nums.length > 0 ? Math.max(...nums) : 0) + 1;
     const prefix = String(next).padStart(4, '0');
-    const slug = transliterate(content).split(/\s+/).slice(0, 4).join('_')
+    const slug = transliterate(slugSourceText(content)).split(/\s+/).slice(0, 4).join('_')
       .replace(/[^a-z0-9_]/g, '').slice(0, 40) || fallbackSlug;
     filename = `${prefix}_${slug}.md`;
   }
@@ -122,4 +157,4 @@ async function writeRecipe(dir, content, { fallbackSlug = 'recipe', preferredFil
   return { filename, duplicate: false };
 }
 
-module.exports = { resolveRecipesDir, ensureRecipesDir, listRecipes, writeRecipe };
+module.exports = { resolveRecipesDir, ensureRecipesDir, listRecipes, writeRecipe, slugSourceText, SLUG_SOURCE_CHARS };

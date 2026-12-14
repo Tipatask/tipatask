@@ -91,5 +91,5 @@ test('"Show on Top" on needs no notice, whatever the bundle health', async () =>
   assert.equal(status.onTop, true);
   assert.equal(status.delivery, 'desktop');
   assert.equal(status.conflicts, null);
-  assert.deepEqual(await settingsRow(), { badge: 'desktop banners', hint: true, hintText: '', repair: true, style: true, test: false });
+  assert.deepEqual(await settingsRow(), { badge: 'on top of other apps', hint: true, hintText: '', repair: true, style: true, test: false });
 });

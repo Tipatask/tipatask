@@ -240,7 +240,7 @@ try {
   assert.equal(composerHidden(), true);
   type(FIVE_LINES);
   query('.task-chat-start-go').click();
-  assert.deepEqual(socket.sent, [{ type: 'start-task-chat', model: 'claude:sonnet' }]);
+  assert.deepEqual(socket.sent, [{ type: 'start-task-chat', model: 'claude:sonnet', effort: null }]);
   assert.equal(composerHidden(), false);
   assert.equal(height(), lines(5), 'Start shows the composer at the draft\'s height');
   closeWorkspace();

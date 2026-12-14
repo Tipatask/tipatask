@@ -181,9 +181,17 @@ const NEW_PROJECT_STATUSES = [
   { name: 'canceled', color: 'overlay0', is_workflow_canceled: true },
 ];
 
+// The API's status name and color rule (api/src/lib/task-statuses.js validateStatusFields()):
+// a refused write throws the way api-backend.js's unwrapStatusesApiError() does.
+function checkStatusRule(fields) {
+  const refuse = (code) => { const err = new Error(code); err.statusCode = 400; err.code = code; throw err; };
+  if (fields.name !== undefined && /[<>"\u0000-\u001f\u007f]/.test(fields.name.trim())) refuse('status_name_characters');
+  if (fields.color !== undefined && fields.color !== null && !/^[a-z][a-z0-9-]{0,15}$/i.test(fields.color)) refuse('status_color_invalid');
+}
+
 // Applies the API rules the importer depends on — role hand-off, keyless creates, statuses
-// and tags that must exist — and, to prove the dependency order, refuses a dependency or
-// parent that names a task not created yet.
+// and tags that must exist, the status name and color rule — and, to prove the dependency
+// order, refuses a dependency or parent that names a task not created yet.
 function stubBackend({ failOnCreate = 0 } = {}) {
   const calls = [];
   const statuses = NEW_PROJECT_STATUSES.map((s, i) => ({
@@ -208,6 +216,7 @@ function stubBackend({ failOnCreate = 0 } = {}) {
     async getStatuses(opts) { calls.push(['getStatuses', opts]); return sorted(); },
     async createStatus(fields) {
       calls.push(['createStatus', fields]);
+      checkStatusRule(fields);
       const row = { id: nextStatusId++, name: fields.name, color: fields.color ?? null, display_order: statuses.length, ...Object.fromEntries(ROLE_FLAGS.map((flag) => [flag, false])) };
       takeRole(row, fields);
       statuses.push(row);
@@ -215,6 +224,7 @@ function stubBackend({ failOnCreate = 0 } = {}) {
     },
     async updateStatus(id, fields) {
       calls.push(['updateStatus', id, fields]);
+      checkStatusRule(fields);
       const row = statuses.find((s) => s.id === id);
       if (fields.name !== undefined) row.name = fields.name;
       if (fields.color !== undefined) row.color = fields.color;
@@ -434,7 +444,7 @@ test('importProjectArchive rebuilds the archive with new keys, remapped dependen
 
   // The new project's defaults take the exported workflow: role holders renamed, the custom
   // status created, the order restored, on_fire kept at the end.
-  assert.deepEqual(result.statuses, { created: ['review'], updated: ['backlog', 'doing', 'done', 'dropped'] });
+  assert.deepEqual(result.statuses, { created: ['review'], updated: ['backlog', 'doing', 'done', 'dropped'], renamed: [] });
   const finalStatuses = [...backend.statuses].sort((a, b) => a.display_order - b.display_order);
   assert.deepEqual(
     finalStatuses.map((s) => [s.name, ROLE_FLAGS.find((flag) => s[flag]) || null, s.color]),
@@ -523,6 +533,61 @@ test('importProjectArchive patches dependency and parent cycles in once every ta
   assert.deepEqual(backend.tasks.get('NEW2').dependencies, ['NEW1']);
   assert.deepEqual(backend.tasks.get('NEW4').dependencies, ['NEW3']);
   assert.equal(backend.tasks.get('NEW2').status, 'pending', 'no status in the archive: the workflow-start status');
+});
+
+test('importProjectArchive brings status names and colors the API now refuses into its rule', async (t) => {
+  // (TPT9564) An archive written before the API's status rule: names with markup, a quote and a
+  // control character, a name with nothing left after cleaning, one that cleans onto another
+  // archived status's name, and colors that are not palette tokens.
+  const zipPath = handArchive(t, [], {
+    tasks: {
+      ...MINIMAL_TASKS,
+      statuses: [
+        { name: 'QA "review" <b>', color: 'teal' },
+        { name: 'Blocked', color: '#ff0000' },
+        { name: '"blocked"', color: 'red' },
+        { name: '<>', color: 'var(--c-red)' },
+        { name: 'line\nbreak', color: null },
+        { name: '"pending"', color: 'x" onload="y', is_workflow_start: true },
+      ],
+      tasks: [
+        { id: 'A', title: 'A', status: 'QA "review" <b>' },
+        { id: 'B', title: 'B', status: '"blocked"' },
+        { id: 'C', title: 'C', status: 'Blocked' },
+        { id: 'D', title: 'D', status: 'line\nbreak' },
+        { id: 'E', title: 'E', status: '<>' },
+        { id: 'F', title: 'F', status: '"pending"' },
+      ],
+    },
+  });
+  const backend = stubBackend();
+  const result = await importProjectArchive(zipPath, { projectRoot: scratchDir(t), backend });
+
+  assert.deepEqual(result.statuses.renamed, [
+    { from: 'QA "review" <b>', to: 'QA review b' },
+    { from: '"blocked"', to: 'blocked_2' },
+    { from: '<>', to: 'status' },
+    { from: 'line\nbreak', to: 'line break' },
+    { from: '"pending"', to: 'pending' },
+  ]);
+  // Every status write the API saw passed its rule; a refused color was not sent at all.
+  for (const [, ...args] of backend.calls.filter(([name]) => name === 'createStatus' || name === 'updateStatus')) {
+    const fields = args.at(-1);
+    assert.doesNotThrow(() => checkStatusRule(fields), JSON.stringify(fields));
+  }
+  assert.deepEqual(callsOf(backend, 'createStatus').map(([fields]) => fields), [
+    { name: 'QA review b', color: 'teal' },
+    { name: 'Blocked' },
+    { name: 'blocked_2', color: 'red' },
+    { name: 'status' },
+    { name: 'line break', color: null },
+  ]);
+  const byName = new Map(backend.statuses.map((s) => [s.name, s]));
+  assert.equal(byName.get('pending').color, 'overlay1', 'the matched default keeps its color: the archived one was not a token');
+  assert.equal(byName.get('pending').is_workflow_start, true);
+
+  const statusOf = Object.fromEntries([...backend.tasks.values()].map((task) => [task.title, task.status]));
+  assert.deepEqual(statusOf, { A: 'QA review b', B: 'blocked_2', C: 'Blocked', D: 'line break', E: 'status', F: 'pending' });
 });
 
 test('importProjectArchive writes nothing for an invalid archive', async (t) => {

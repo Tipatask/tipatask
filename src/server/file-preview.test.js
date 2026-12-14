@@ -45,7 +45,7 @@ test('rejects traversal, absolute paths, protected names, and symlinks to forbid
   for (const forbidden of [
     '../project-two/' + doc, path.join(project, doc), 'C:\\dir\\file', '..\\file',
     'other/' + doc, '.env', 'config/.env.local', 'env-link', 'nested/.Git/config',
-    '.tipatask/config.json', '.tipatask-account.json', '.codex/auth.json',
+    '.tipatask/config.json', '.tipatask-account.json', '.tipatask-project-keys.json', '.codex/auth.json',
   ]) {
     await assert.rejects(readFilePreview(project, forbidden), { statusCode: 403, code: 'PREVIEW_FORBIDDEN' }, forbidden);
   }

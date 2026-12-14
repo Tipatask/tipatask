@@ -35,6 +35,10 @@ test('bulk Permission mode stays usable for any selection and Cowboy shows only 
   assert.match(runDomRunner().stdout, /TPT9322_BULK_COWBOY_ON_BYPASS_PASS/);
 });
 
+test('bulk bar groups its controls as selection, fields in two rows, Reset / Apply and Start / Deps / Delete inside the dock', () => {
+  assert.match(runDomRunner().stdout, /TPT9630_BULK_GROUPS_PASS/);
+});
+
 test('bulk permission mode stages, clears overrides, drops Cowboy off Bypass and refreshes shields', () => {
   assert.match(runDomRunner().stdout, /TPT9308_BULK_PERMISSION_MODE_PASS/);
 });

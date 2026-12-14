@@ -271,6 +271,12 @@ const crc32 = typeof zlib.crc32 === 'function' ? zlib.crc32 : null;
 const TAG_DESCRIPTION_MAX = 500; // POST /tags limit
 const STATUS_NAME_MAX = 64;      // POST /statuses limits
 const STATUS_COLOR_MAX = 16;
+// (TPT9564) The API's status write rule (validateStatusFields() in
+// api/src/lib/task-statuses.js, kept here by hand: this repository cannot require the API's
+// files): a name may not hold <, >, " or a control character, and a color is null or a
+// palette token.
+const STATUS_NAME_FORBIDDEN = /[<>"\u0000-\u001f\u007f]/;
+const STATUS_COLOR_TOKEN = /^[a-z][a-z0-9-]{0,15}$/i;
 const TASK_TITLE_MAX = 255;      // POST /tasks limit
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -341,6 +347,68 @@ function isTextList(value) {
 
 function fold(name) {
   return String(name).trim().toLowerCase();
+}
+
+// A status name without the characters the API refuses: a control character becomes a space,
+// <, > and " are dropped, repeated spaces close up and the ends are trimmed. Same as the API's
+// cleanStatusName().
+function cleanStatusName(name) {
+  return String(name ?? '')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/[<>"]/g, '')
+    .replace(/ {2,}/g, ' ')
+    .trim();
+}
+
+// `base` with a `_<n>` suffix, shortened first (never inside a surrogate pair) so the whole
+// name stays within STATUS_NAME_MAX. Same as the API's statusNameWithSuffix().
+function statusNameWithSuffix(base, n) {
+  const suffix = `_${n}`;
+  let head = '';
+  for (const ch of String(base)) {
+    if (head.length + ch.length > STATUS_NAME_MAX - suffix.length) break;
+    head += ch;
+  }
+  return `${head.trimEnd()}${suffix}`;
+}
+
+// (TPT9564) An archive written before the API's status rule can hold status names and colors
+// the API now refuses. They are brought into line the way the API's migration
+// 102_status_name_color_rule.js treats stored rows, so the import sends only values the API
+// accepts: a name loses its forbidden characters (`status` when nothing is left) and takes a
+// _2, _3… suffix when another archived status already has that name; a color that is not a
+// palette token is left out, so a matched project status keeps its own color and a new one
+// gets the default. Tasks follow their status's new name. Pure: returns
+// { statuses, tasks, renamed: [{ from, to }] }, copying only the rows it changes.
+function applyStatusRule(statuses, tasks) {
+  const taken = new Set(statuses.filter((status) => !STATUS_NAME_FORBIDDEN.test(status.name.trim())).map((status) => fold(status.name)));
+  const renames = new Map();
+  const renamed = [];
+  const ruled = statuses.map((status) => {
+    let out = status;
+    if (typeof status.color === 'string' && !STATUS_COLOR_TOKEN.test(status.color)) {
+      out = { ...status };
+      delete out.color;
+    }
+    const name = status.name.trim();
+    if (!STATUS_NAME_FORBIDDEN.test(name)) return out;
+    const base = cleanStatusName(name) || 'status';
+    let next = base;
+    for (let n = 2; taken.has(fold(next)); n += 1) next = statusNameWithSuffix(base, n);
+    taken.add(fold(next));
+    renames.set(fold(name), next);
+    renamed.push({ from: name, to: next });
+    return { ...out, name: next };
+  });
+  if (renames.size === 0) return { statuses: ruled, tasks, renamed };
+  return {
+    statuses: ruled,
+    tasks: tasks.map((task) => {
+      const to = typeof task.status === 'string' ? renames.get(fold(task.status)) : undefined;
+      return to === undefined ? task : { ...task, status: to };
+    }),
+    renamed,
+  };
 }
 
 function textOrNull(value) {
@@ -824,7 +892,8 @@ async function importTasks(backend, tasks, { statusRows, knownTags, result, repo
 // statuses, tags, sprints, tasks. Not resumable: a retry recreates the tasks already made.
 // opts: overwrite (replace existing kb/ files; default false keeps them),
 // onProgress({ step, done, total }), limits (ARCHIVE_LIMITS overrides).
-// Resolves to { ok: true, projectName, kb, statuses, tags, sprints, tasks, dropped }.
+// Resolves to { ok: true, projectName, kb, statuses, tags, sprints, tasks, dropped };
+// statuses.renamed lists the archived status names applyStatusRule() changed.
 // An invalid archive rejects with a ProjectArchiveError before anything is written; any later
 // failure rejects with the original error plus err.importStep and err.imported (the result
 // so far).
@@ -833,12 +902,13 @@ async function importProjectArchive(zipPath, opts = {}) {
   if (!projectRoot) throw new Error('importProjectArchive: projectRoot is required');
   if (!backend) throw new Error('importProjectArchive: backend is required');
   const archive = await readArchive(zipPath, { limits: opts.limits, keepKb: true });
-  const { tasks, sprints, tags, statuses } = archive.data;
+  const { sprints, tags } = archive.data;
+  const { statuses, tasks, renamed } = applyStatusRule(archive.data.statuses, archive.data.tasks);
 
   const result = {
     projectName: archive.summary.projectName,
     kb: { written: [], skipped: [] },
-    statuses: { created: [], updated: [] },
+    statuses: { created: [], updated: [], renamed },
     tags: { registered: [], skipped: [] },
     sprints: { created: [], existing: [] },
     tasks: { created: 0, keyMap: {} },

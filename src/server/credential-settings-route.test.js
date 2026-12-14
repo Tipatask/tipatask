@@ -11,7 +11,9 @@ const path = require('node:path');
 process.env.TIPATASK_USER_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'tt-safe-http-data-'));
 test.after(() => fs.rmSync(process.env.TIPATASK_USER_DATA, { recursive: true, force: true }));
 const { createHttpHandler } = require('./ws-handlers');
-const { writeProjectConfig, readProjectConfig } = require('./project-config');
+const { writeProjectConfig, readProjectConfig, readPiEntries, readVoiceSettings } = require('./project-config');
+const piKeyOf = (root) => readPiEntries(readProjectConfig(root))[0]?.apiKey;
+const configText = (root) => fs.readFileSync(path.join(root, '.tipatask', 'config.json'), 'utf8');
 
 function req(method, url, root, payload) {
   const request = { method, url, headers: { 'x-tipatask-project': root } };
@@ -56,21 +58,24 @@ test('browser settings routes return no stored secret and resolve saves within p
   const saved = await call('POST', '/api/project-config', roots[0], project.data.config);
   assert.equal(saved.status, 200);
   assert.equal(JSON.stringify(saved.data).includes('sentinel-pi-0'), false);
-  assert.equal(readProjectConfig(roots[0]).PI_MODELS[0].apiKey, 'sentinel-pi-0');
-  assert.equal(readProjectConfig(roots[1]).PI_MODELS[0].apiKey, 'sentinel-pi-1');
+  assert.equal(piKeyOf(roots[0]), 'sentinel-pi-0');
+  assert.equal(piKeyOf(roots[1]), 'sentinel-pi-1');
   const replaced = await call('POST', '/api/project-config', roots[0], {
     PI_MODELS: [{ model: 'm1', apiKeyAction: 'replace', apiKey: 'replacement-pi' }],
   });
   assert.equal(replaced.status, 200);
-  assert.equal(readProjectConfig(roots[0]).PI_MODELS[0].apiKey, 'replacement-pi');
+  assert.equal(piKeyOf(roots[0]), 'replacement-pi');
+  // (TPT9585) A browser save keeps the key in the project key store, never in config.json.
+  assert.equal(/replacement-pi|sentinel-|apiKey/.test(configText(roots[0])), false);
   const removed = await call('POST', '/api/project-config', roots[0], { PI_MODELS: [] });
   assert.equal(removed.status, 200);
   assert.deepEqual(readProjectConfig(roots[0]).PI_MODELS, []);
-  assert.equal(readProjectConfig(roots[1]).PI_MODELS[0].apiKey, 'sentinel-pi-1');
+  assert.equal(piKeyOf(roots[1]), 'sentinel-pi-1');
   const cleared = await call('POST', '/api/project-config', roots[0], { assemblyaiKey: { action: 'clear' } });
   assert.equal(cleared.status, 200);
-  assert.equal(readProjectConfig(roots[0]).ASSEMBLYAI_API_KEY, '');
-  assert.equal(readProjectConfig(roots[1]).ASSEMBLYAI_API_KEY, 'sentinel-voice-1');
+  assert.equal(readVoiceSettings(roots[0]).assemblyaiApiKey, null);
+  assert.equal(readVoiceSettings(roots[1]).assemblyaiApiKey, 'sentinel-voice-1');
+  assert.equal(/sentinel-|ASSEMBLYAI_API_KEY/.test(configText(roots[1])), false);
   for (const enabled of [true, false, 'true']) {
     const remote = await call('POST', '/api/project-config', roots[0], { REMOTE_CONTROL_ENABLED: enabled });
     assert.equal(remote.status, 403);

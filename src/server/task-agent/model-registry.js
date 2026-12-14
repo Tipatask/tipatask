@@ -9,7 +9,8 @@ const path = require('node:path');
 
 const TTL_MS = 24 * 60 * 60 * 1000; // 24h — the requested "once per day" ceiling
 // A failed/empty probe (CLI missing, minifier changed the binary layout, network down for
-// Codex) is cached far more briefly than a real result — same "never serve a stale negative
+// Codex, a Claude list that found no concrete version beside its aliases) is cached far more
+// briefly than a real result — same "never serve a stale negative
 // for hours" reasoning base-agent.js's cachedDetect() already applies to CLI availability
 // (NEGATIVE_DETECT_TTL_MS there). Without this, one bad probe would hide a CLI's real model
 // list for a full day.
@@ -20,6 +21,14 @@ const FALLBACK_TTL_MS = 5 * 60 * 1000; // 5 minutes
 // excluded: it showed up in the binary's model table but isn't one of the CLI's own selectable
 // aliases, i.e. not something a normal account can pick via --model.
 const PUBLIC_FAMILIES = ['opus', 'sonnet', 'haiku', 'fable'];
+
+// A concrete Claude model id as --model takes it. Suffixed spellings (`claude-opus-5-5[1m]`) are
+// left out of the concrete rows.
+const CLAUDE_MODEL_ID_RE = /^claude-[a-z0-9][a-z0-9.-]*$/;
+// A model name as the CLI's /model picker shows one version: "<Family> <version>" ("Opus 5.5",
+// "Haiku 4.5"). Its other rows ("Default (recommended)", a plan-mode row) match nothing.
+const CLAUDE_LISTING_LABEL_RE = /^(opus|sonnet|haiku|fable)\s+(\d+(?:\.\d+)*)/i;
+const MAX_CLAUDE_LABEL_CHARS = 40;
 
 // Hardcoded, not scraped — alias inputs change far less often than concrete model ids, and
 // `opusplan` (today's project default, config.js CLAUDE_MODEL fallback) must always be
@@ -51,27 +60,53 @@ function compareVersions(a, b) {
   return 0;
 }
 
-// Matches the installed Claude CLI's embedded model-table records, e.g.
-// id:"claude-opus-5",family:"opus",display_name:"Opus 5",knowledge_cutoff:"May 2026"
+// Matches the model-table records embedded in the JavaScript of Claude CLI builds up to 2.1.337,
+// e.g. id:"claude-opus-5",family:"opus",display_name:"Opus 5",knowledge_cutoff:"May 2026"
 // Deliberately narrow (only the 3 fields this registry needs) so it keeps matching even if
 // unrelated fields around it (knowledge_cutoff, provider_ids, capabilities, …) change shape.
+// From 2.1.339 the CLI ships as compiled bytecode with no such text; its listing replaces this.
 const CLAUDE_ROW_RE = /id:"(claude-[a-z0-9.-]+)",family:"([a-z0-9]+)",display_name:"([^"]{1,40})"/g;
 
-// Pure — takes the raw scanned text (or any string containing these records) and returns
-// the public-family model rows, newest-first per family, with isLatest on the top id of
-// each family. Returns [] on no matches (caller treats that as "probe found nothing" and
-// falls back to the static list) — this must never throw on unexpected input.
-function parseClaudeModelTable(text) {
-  const rows = [];
-  const seen = new Set();
+// Candidate rows ({ id, family, label, version }) from the records in scanned bundle text.
+function claudeTableRecords(text) {
+  const records = [];
   const re = new RegExp(CLAUDE_ROW_RE.source, 'g');
   let m;
   while ((m = re.exec(String(text || '')))) {
     const [, id, family, displayName] = m;
-    if (!PUBLIC_FAMILIES.includes(family)) continue;
-    if (seen.has(id)) continue; // chunk-boundary rescans can re-find the same record
-    seen.add(id);
-    rows.push({ id, family, label: displayName, version: versionTuple(displayName) });
+    records.push({ id, family, label: displayName, version: versionTuple(displayName) });
+  }
+  return records;
+}
+
+// Candidate rows from the `models` of the CLI's stream-JSON `initialize` reply: the list its own
+// /model picker offers (the Agent SDK's supportedModels()). An alias row ("opus") names the
+// version it runs as `resolvedModel`, under that version's `displayName` ("Opus 5.5"); older
+// versions follow as rows whose `value` is the concrete id. CLIs whose rows carry no
+// `resolvedModel` yield only those concrete rows.
+function claudeListingRecords(listing) {
+  if (!Array.isArray(listing)) return [];
+  const records = [];
+  for (const row of listing) {
+    if (!row || typeof row !== 'object' || typeof row.displayName !== 'string') continue;
+    const id = [row.resolvedModel, row.value].find(v => typeof v === 'string' && CLAUDE_MODEL_ID_RE.test(v));
+    const label = row.displayName.trim();
+    const m = CLAUDE_LISTING_LABEL_RE.exec(label);
+    if (!id || !m || label.length > MAX_CLAUDE_LABEL_CHARS) continue;
+    records.push({ id, family: m[1].toLowerCase(), label, version: m[2].split('.').map(n => parseInt(n, 10) || 0) });
+  }
+  return records;
+}
+
+// The public-family rows, newest-first per family, isLatest on the top id of each family.
+// The first record of an id wins; a record a chunk-boundary rescan found twice is dropped.
+function finishClaudeRows(records) {
+  const rows = [];
+  const seen = new Set();
+  for (const record of records) {
+    if (!PUBLIC_FAMILIES.includes(record.family) || seen.has(record.id)) continue;
+    seen.add(record.id);
+    rows.push(record);
   }
   const latestPerFamily = new Map();
   for (const row of rows) {
@@ -85,11 +120,40 @@ function parseClaudeModelTable(text) {
   return rows.map(r => ({ id: r.id, label: r.label, isLatest: latestPerFamily.get(r.family) === r }));
 }
 
-// Aliases first (always present, always isLatest), then the concrete ids found in the binary.
-// Returns just the aliases when the scan found nothing — never an empty list, since the
-// aliases alone are enough to spawn a task (they're what --model already accepts today).
-function buildClaudeModelList(scannedText) {
-  return [...CLAUDE_ALIASES, ...parseClaudeModelTable(scannedText)];
+// Pure — takes the raw scanned text (or any string containing these records) and returns
+// the public-family model rows. Returns [] on no matches; never throws on unexpected input.
+function parseClaudeModelTable(text) {
+  return finishClaudeRows(claudeTableRecords(text));
+}
+
+// Pure — the public-family rows of an `initialize` model listing; [] for anything else.
+function parseClaudeModelListing(listing) {
+  return finishClaudeRows(claudeListingRecords(listing));
+}
+
+// True when the listing alone covers every version /model offers: it names at least one, and its
+// rows say which version each alias runs (`resolvedModel`, which older CLIs leave out). The
+// bundle's model table is scanned only when this is false.
+function claudeListingComplete(listing) {
+  return parseClaudeModelListing(listing).length > 0
+    && listing.some(row => row && typeof row.resolvedModel === 'string');
+}
+
+// Aliases first (always present, always isLatest), then the concrete versions from the CLI's
+// listing and from scanned bundle text, merged (the listing's name wins for an id both carry).
+// Returns just the aliases when neither found a version — never an empty list, since the aliases
+// alone are enough to spawn a task. resolveModels() caches such a list only briefly.
+function buildClaudeModelList(scannedText, listing) {
+  return [...CLAUDE_ALIASES, ...finishClaudeRows([...claudeListingRecords(listing), ...claudeTableRecords(scannedText)])];
+}
+
+const CLAUDE_ALIAS_IDS = new Set(CLAUDE_ALIASES.map(a => a.id));
+
+// True for a Claude list holding nothing but the hardcoded aliases: discovery found no concrete
+// version, so the list must not be cached as a complete catalog.
+function isAliasOnly(agentId, models) {
+  return agentId === 'claude' && Array.isArray(models) && models.length > 0
+    && models.every(m => m && CLAUDE_ALIAS_IDS.has(m.id));
 }
 
 // Pure — takes the parsed JSON body of `codex debug models` (or the on-disk
@@ -146,6 +210,7 @@ function modelDefaults(model, effort) {
 const _cache = new Map();    // agentId -> { models, defaults, source: 'probe'|'fallback', probedAt, key }
 const _inflight = new Map(); // agentId -> Promise<entry> — coalesces concurrent window requests
 const _listeners = new Set(); // fn(agentId, entry) — told after every probe stores an entry
+const _aliasOnlyLogged = new Set(); // `${agentId}\0${probe key}` already reported in this process
 let _diskHydrated = false;
 
 // Calls `listener(agentId, entry)` each time a probe (or its fallback) lands in this process's
@@ -207,13 +272,26 @@ function persistToDisk(config) {
 function isFresh(agentId, entry, now) {
   // An old disk entry can still serve cache-only list reads while its defaults are probed.
   if (!entry.defaults) return false;
+  // Older builds stored an alias-only Claude list as a complete probe for 24 h; probe it again.
+  if (entry.source === 'probe' && isAliasOnly(agentId, entry.models)) return false;
   const missingDefaults = (agentId === 'claude' || agentId === 'codex') && !entry.defaults.model;
   const ttl = entry.source === 'probe' && !missingDefaults ? TTL_MS : FALLBACK_TTL_MS;
   return now - entry.probedAt < ttl;
 }
 
+// One line per agent and CLI build (probe key) per process: discovery found no concrete version.
+function logAliasOnly(agentId, key, probe) {
+  const logKey = `${agentId}\0${key}`;
+  if (_aliasOnlyLogged.has(logKey)) return;
+  _aliasOnlyLogged.add(logKey);
+  const cli = (probe && typeof probe.version === 'string' && probe.version) || key || 'unknown';
+  console.warn(`[model-registry] ${agentId}: model discovery matched no concrete model versions for CLI ${cli}; `
+    + `listing the aliases only and probing again after ${FALLBACK_TTL_MS / 60000} min`);
+}
+
 // The one entry point. Never throws — a probe failure (or empty result) degrades to
-// fallbackModels() instead. `agent` is a BaseTaskAgent instance (has probeModels()/
+// fallbackModels() instead, and an alias-only Claude list is kept but stored as `fallback` (short
+// TTL, not reported as a live catalog). `agent` is a BaseTaskAgent instance (has probeModels()/
 // getModelProbeKey()); `config` is the shared config singleton (for USER_DATA_ROOT + the
 // static fallback lists). Pass { force: true } to bypass TTL/key freshness entirely.
 async function resolveModels(agent, config, { force = false } = {}) {
@@ -235,9 +313,12 @@ async function resolveModels(agent, config, { force = false } = {}) {
     })
     .then((probe) => {
       const models = Array.isArray(probe) ? probe : probe?.models;
-      const live = Array.isArray(models) && models.length > 0;
+      const found = Array.isArray(models) && models.length > 0;
+      const aliasOnly = found && isAliasOnly(agent.id, models);
+      if (aliasOnly) logAliasOnly(agent.id, currentKey, probe);
+      const live = found && !aliasOnly;
       const entry = {
-        models: live ? models : fallbackModels(agent.id, config),
+        models: found ? models : fallbackModels(agent.id, config),
         defaults: modelDefaults(probe?.defaults?.model, probe?.defaults?.effort),
         source: live ? 'probe' : 'fallback',
         probedAt: Date.now(),
@@ -316,6 +397,7 @@ function _resetForTest() {
   _cache.clear();
   _inflight.clear();
   _listeners.clear();
+  _aliasOnlyLogged.clear();
   _diskHydrated = false;
 }
 
@@ -324,10 +406,14 @@ module.exports = {
   FALLBACK_TTL_MS,
   PUBLIC_FAMILIES,
   CLAUDE_ALIASES,
+  CLAUDE_ROW_RE,
   versionTuple,
   compareVersions,
   parseClaudeModelTable,
+  parseClaudeModelListing,
+  claudeListingComplete,
   buildClaudeModelList,
+  isAliasOnly,
   parseCodexCatalog,
   codexCatalogEntry,
   fallbackModels,

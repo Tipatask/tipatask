@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { Window } from 'happy-dom';
@@ -14,7 +15,7 @@ import { Window } from 'happy-dom';
 // Each run bundles a fresh client, so the locale and module state never leak between languages.
 // (TPT9007) The bundle also carries the objective chat (chat-ui.js) and the api-status banner
 // (utils.js), driven by the tests at the end of this file.
-async function withClient(lang, run) {
+async function withClient(lang, run, fetchData = () => ({})) {
   const window = new Window({ url: 'http://localhost:4455/' });
   const scratch = mkdtempSync(join(tmpdir(), 'tt-terminal-i18n-'));
   const globals = new Map();
@@ -41,7 +42,7 @@ async function withClient(lang, run) {
     frame(message) { this.onmessage?.({ data: JSON.stringify(message) }); }
   }
   install('WebSocket', Socket);
-  install('fetch', async () => ({ ok: true, json: async () => ({}) }));
+  install('fetch', async (url) => ({ ok: true, json: async () => fetchData(url) }));
   let state;
   let modal;
   try {
@@ -442,6 +443,40 @@ for (const lang of ['en', 'uk']) {
       assert.ok(view.querySelector('#chat-input').getAttribute('placeholder').startsWith(copy.placeholderBriefStart));
       assert.equal(view.querySelector('#chat-brief-hint').textContent, copy.briefHint);
       state.cleanupInProgress = true; // the exit frame's debounced draft save must not outlive the run
+    });
+  });
+}
+
+for (const interrupted of [false, true]) {
+  test(`objective draft restore ${interrupted ? 'keeps Retry for an interrupted follow-up' : 'keeps Save Tasks without a retry warning'}`, { timeout: 5000 }, async () => {
+    const taskId = 'obj-restore';
+    const messages = [
+      { role: 'user', content: 'Plan the welcome page' },
+      { role: 'assistant', content: 'Here is the plan.', proposalResult: { status: 'cards', reason: '' },
+        cards: [{ type: 'new', task: { id: 'TPT1', title: 'Write the welcome' } }] },
+    ];
+    if (interrupted) messages.push({ role: 'user', content: 'Refine the welcome page' });
+    const probed = Promise.withResolvers();
+    await withClient('en', async ({ chat, state, sockets }) => {
+      await probed.promise;
+      await setImmediate(); // Let the restore continuation handle the probe response.
+      assert.equal(state.chatState.taskId, taskId);
+      assert.equal(sockets.length, 0);
+      const view = document.createElement('div');
+      view.innerHTML = chat.renderObjectiveContent();
+      assert.equal(view.querySelector('.preview-title').textContent.trim(), 'Write the welcome');
+      const save = view.querySelector('.chat-save-btn');
+      assert.equal(save.textContent.trim(), 'Save Tasks');
+      assert.equal(save.disabled, false);
+      assert.equal(!!view.querySelector('.chat-retry-banner'), interrupted);
+      assert.equal(!!view.querySelector('#btn-chat-retry'), interrupted);
+    }, (url) => {
+      if (url === '/api/objective/chat-draft') return { taskId, messages };
+      if (url === '/api/objective/session?taskId=obj-restore') {
+        probed.resolve();
+        return { exists: false };
+      }
+      return {};
     });
   });
 }

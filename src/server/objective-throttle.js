@@ -15,7 +15,7 @@ function clearWatchdog(taskId) {
 
 // Opt-in per active slot. Internal provider retries reuse the same timer; only
 // stream output refreshes it. The returned callback cannot touch a later turn.
-function watchTurn(taskId, onStall) {
+function watchTurn(taskId, onStall, stallMs = STALL_TIMEOUT_MS) {
   if (!_state.active.has(taskId)) return () => {};
   let watch = _watchdogs.get(taskId);
   if (!watch) {
@@ -36,7 +36,7 @@ function watchTurn(taskId, onStall) {
         // if cleanup or sending the frame throws; never release a replacement.
         if (_watchdogs.get(taskId) === watch) recordTimeout(taskId, 'stream-stalled');
       }
-    }, STALL_TIMEOUT_MS);
+    }, stallMs);
     watch.timer.unref?.();
   };
   if (!watch.timer) touch();

@@ -19,6 +19,15 @@ import { Window } from 'happy-dom';
 // once proposals wait unseen, never both — is covered the same ways: template.html's
 // syncLeftNavPanel() run from source over the real item markup, then source scans and palette
 // arithmetic for what styles.css paints.
+// (TPT9600) The session rows under New Objective — one per objective session that is not saved
+// yet — are covered on the same four layers: the rows themselves in happy-dom (what each shows,
+// the keys, a pick, a row that goes), template.html's getObjectiveSessions() and a row's pick
+// through openCreateMode() run from source, then source scans and palette arithmetic.
+// (TPT9601) The New Objective entry stands for the new-objective prompt alone — the objective tab
+// that was not submitted yet. It carries no session's status, it is the current item only while
+// no session is on screen, and its pick opens that prompt and touches no session (the prompt's
+// tab is found or made by chat-ui.js showNewObjectivePrompt(), which chat-tab-navigation.test.js
+// runs from source). A session's state shows on its row here and on its tab header there.
 
 const window = new Window({ url: 'http://127.0.0.1:4455/todo.html' });
 for (const [key, value] of Object.entries({
@@ -30,6 +39,10 @@ for (const [key, value] of Object.entries({
 
 const flyout = await import('./create-flyout.js');
 const { CREATE_MODES, createMode } = await import('./create-modes.js');
+// (TPT9618) The session rows' titles come from objective-parent-task.js, as on the page, where
+// template.html reaches it through chat-ui.js.
+const { sessionNameFromPrompt } = await import('./objective-parent-task.js');
+const { SESSION_TICK } = await import('./session-tick.js');
 const modal = await import('./objective-modal.js');
 const i18n = await import('./i18n.js');
 const dialogFocus = await import('./dialog-focus.js');
@@ -51,10 +64,16 @@ const host = () => document.getElementById('create-flyout');
 const menu = () => host().querySelector('.create-flyout-menu');
 const entries = () => [...host().querySelectorAll('.create-flyout-item')];
 const entry = mode => host().querySelector(`.create-flyout-item[data-mode="${mode}"]`);
+// (TPT9600) The session rows under New Objective, and the group that holds them. A row is looked
+// up by its data, not by an attribute selector: a session id is free text.
+const group = () => host().querySelector('.create-flyout-sessions');
+const rows = () => [...host().querySelectorAll('.create-flyout-session')];
+const row = id => rows().find(el => el.dataset.sessionId === String(id));
 const trigger = () => document.querySelector('#left-nav-panel [data-section="new"]');
 const is = (a, b) => a === b; // node identity as a boolean (assert.equal on nodes inspects them)
-const focused = () => document.activeElement?.dataset.mode || document.activeElement?.dataset.section
-  || document.activeElement?.dataset.action || document.activeElement?.id || 'body';
+const focused = () => document.activeElement?.dataset.mode || document.activeElement?.dataset.sessionId
+  || document.activeElement?.dataset.section || document.activeElement?.dataset.action
+  || document.activeElement?.id || 'body';
 
 function key(target, name, init = {}) {
   const event = new window.KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true, ...init });
@@ -114,7 +133,9 @@ test('mounting builds one body-level menu and makes the Create item its button',
     assert.deepEqual([label.textContent, hint.textContent], expected[el.dataset.mode]);
     assert.equal(label.classList.contains('create-flyout-label') && hint.classList.contains('create-flyout-hint'), true);
     assert.equal(el.querySelector('.create-flyout-icon svg') !== null, true);
-    assert.equal(el.querySelector('.create-flyout-status').hidden, true, 'no status while nothing is planned');
+    assert.deepEqual([...el.children].map(child => child.className),
+      ['create-flyout-icon', 'create-flyout-label', 'create-flyout-hint'],
+      'an icon, a name and a hint: an entry has no status of its own');
   }
 
   assert.equal(trigger().getAttribute('aria-haspopup'), 'menu');
@@ -637,6 +658,12 @@ test('the Create modal is named after the entry that opened it', () => {
 
 // ── What the menu shows ─────────────────────────────────────────────────────────────────────
 
+// A menu item's accessible name and description, and the items in the order the menu shows them.
+const named = el => document.getElementById(el.getAttribute('aria-labelledby'))?.textContent;
+const described = el => (el.getAttribute('aria-describedby') || '').split(' ').filter(Boolean)
+  .map(id => document.getElementById(id).textContent).join(' | ');
+const menuOrder = () => [...menu().querySelectorAll('[role="menuitem"]')].map(el => el.dataset.sessionId || el.dataset.mode);
+
 test('the entry for the mode the modal is showing is marked current', () => {
   reset();
   const current = () => entries().filter(el => el.getAttribute('aria-current') === 'true').map(el => el.dataset.mode);
@@ -654,47 +681,48 @@ test('the entry for the mode the modal is showing is marked current', () => {
   assert.deepEqual(current(), [], 'a Tasks view is no Create mode');
 });
 
-test('New Objective says when a plan is running or waiting to be read', () => {
+// (TPT9601) A plan that runs, or waits to be read, is its session's news: the session's row says
+// it, and the New Objective entry — which opens the new-objective prompt, not that session — never
+// does.
+test('New Objective carries no status: a plan that runs or waits is said by its session\'s row', () => {
   reset();
-  const status = mode => entry(mode).querySelector('.create-flyout-status');
-  const describedBy = mode => entry(mode).getAttribute('aria-describedby').split(' ')
-    .map(id => document.getElementById(id).textContent).join(' | ');
-
-  flyout.syncCreateFlyout({ running: true });
-  assert.equal(status('objective').hidden, false);
-  assert.equal(status('objective').dataset.state, 'running');
-  assert.equal(status('objective').querySelector('.create-flyout-status-text').textContent, 'Planning…');
-  assert.equal(describedBy('objective'), 'Describe a goal — AI plans the tasks | Planning…');
-  assert.equal(status('new_task').hidden, true, 'a plan is an objective\'s');
-  assert.equal(describedBy('new_task'), 'Create a task yourself');
-
-  flyout.syncCreateFlyout({ ready: true });
-  assert.equal(status('objective').dataset.state, 'ready');
-  assert.equal(describedBy('objective'), 'Describe a goal — AI plans the tasks | Ready to review');
-
-  flyout.syncCreateFlyout({ running: true, ready: true });
-  assert.equal(status('objective').dataset.state, 'running', 'a running turn comes first');
-
-  flyout.syncCreateFlyout({});
-  assert.equal(status('objective').hidden, true);
-  assert.equal(status('objective').dataset.state, undefined);
-  assert.equal(status('objective').querySelector('.create-flyout-status-text').textContent, '');
-  assert.equal(describedBy('objective'), 'Describe a goal — AI plans the tasks');
+  const hints = { objective: 'Describe a goal — AI plans the tasks', new_task: 'Create a task yourself' };
+  const texts = () => entries().map(el => el.textContent);
+  const atRest = texts();
+  assert.deepEqual(atRest, ['New Objective' + hints.objective, 'New Task' + hints.new_task]);
+  for (const sessions of [
+    [],
+    [{ id: 'a', title: 'A', running: true }],
+    [{ id: 'a', title: 'A', ready: true }],
+    [{ id: 'a', title: 'A', running: true, current: true }, { id: 'b', title: 'B', ready: true }],
+  ]) {
+    // `running` and `ready` beside `sessions` are what the page once passed for all sessions
+    // together: the menu takes no such state any more
+    flyout.syncCreateFlyout({ current: 'objective', running: true, ready: true, sessions });
+    for (const el of entries()) {
+      assert.equal(described(el), hints[el.dataset.mode], `${el.dataset.mode} is described by its hint alone`);
+      assert.equal(el.hasAttribute('data-state'), false);
+      assert.equal(el.querySelector('[data-state], .create-flyout-status') === null, true);
+    }
+    assert.deepEqual(texts(), atRest, 'no "Planning…" and no "Ready to review" in an entry');
+    assert.deepEqual(rows().map(el => el.dataset.state || ''), sessions.map(session => (session.running ? 'running' : 'ready')),
+      'each session\'s own row says it');
+  }
 });
 
 test('syncing the same state again writes nothing to the DOM', async () => {
   reset();
   mouseClick(trigger());
-  flyout.syncCreateFlyout({ current: 'objective', running: true });
+  flyout.syncCreateFlyout({ current: 'objective' });
   const records = [];
   const observer = new window.MutationObserver(list => records.push(...list));
   observer.observe(host(), { subtree: true, attributes: true, childList: true, characterData: true });
   try {
     // the page syncs on every render and on every objective status event while a turn streams
-    for (let i = 0; i < 5; i++) flyout.syncCreateFlyout({ current: 'objective', running: true });
+    for (let i = 0; i < 5; i++) flyout.syncCreateFlyout({ current: 'objective' });
     await new Promise(resolve => setTimeout(resolve, 0));
     assert.deepEqual(records.map(r => `${r.type}:${r.attributeName || ''}`), []);
-    flyout.syncCreateFlyout({ current: 'objective', ready: true });
+    flyout.syncCreateFlyout({ current: 'new_task' });
     await new Promise(resolve => setTimeout(resolve, 0));
     assert.equal(records.length > 0, true, 'a real change is written');
   } finally {
@@ -704,26 +732,27 @@ test('syncing the same state again writes nothing to the DOM', async () => {
 
 test('the menu follows the project language', () => {
   reset();
-  flyout.syncCreateFlyout({ ready: true });
+  flyout.syncCreateFlyout({});
   const texts = () => [menu().getAttribute('aria-label'), ...entries().flatMap(el => [
     el.querySelector('.create-flyout-label').textContent, el.querySelector('.create-flyout-hint').textContent,
-  ]), entry('objective').querySelector('.create-flyout-status-text').textContent];
+  ])];
   const en = texts();
   for (const locale of ['uk', 'zh', 'es']) {
     i18n.setLocale(locale);
-    flyout.syncCreateFlyout({ ready: true });
+    flyout.syncCreateFlyout({});
     const now = texts();
     assert.deepEqual(now, [i18n.t('nav.create'), i18n.t('nav.newObjective'), i18n.t('nav.objectiveSub'),
-      i18n.t('nav.newTask'), i18n.t('nav.taskSub'), i18n.t('nav.createFlyoutReady')], locale);
+      i18n.t('nav.newTask'), i18n.t('nav.taskSub')], locale);
     now.forEach((text, index) => assert.notEqual(text, en[index], `${locale}: "${text}" is translated`));
   }
   i18n.setLocale('en');
 });
 
-test('every string the flyout and the modal heading use exists in en, uk, zh and es', () => {
+test('every string the flyout, the modal heading and the session tabs\' marks use exists in en, uk, zh and es', () => {
   const keys = ['nav.create', 'nav.createFlyoutPlanning', 'nav.createFlyoutReady',
+    'nav.createFlyoutSessions', 'nav.createFlyoutUntitled',
     ...CREATE_MODES.flatMap(mode => [mode.labelKey, mode.hintKey])];
-  assert.equal(new Set(keys).size, 7);
+  assert.equal(new Set(keys).size, 9);
   for (const locale of ['en', 'uk', 'zh', 'es']) {
     for (const name of keys) {
       const text = i18n.LOCALES[locale][name];
@@ -731,6 +760,441 @@ test('every string the flyout and the modal heading use exists in en, uk, zh and
       if (locale !== 'en') assert.notEqual(text, i18n.LOCALES.en[name], `${locale} ${name} is still English`);
     }
   }
+});
+
+// ── Session rows (TPT9600) ──────────────────────────────────────────────────────────────────
+// Under New Objective the menu lists the objective sessions that are not saved yet. The page
+// passes them to syncCreateFlyout() as `sessions`; a row's pick is onSelect('objective', id).
+
+test('each unsaved session gets a row under New Objective: a menu item named by its title', () => {
+  reset();
+  assert.equal(group().hidden, true, 'no session: no rows, and the menu is as it was');
+  assert.deepEqual(menuOrder(), ['objective', 'new_task']);
+  assert.equal(group().getAttribute('role'), 'group');
+  assert.equal(is(group().previousElementSibling, entry('objective')) && is(group().nextElementSibling, entry('new_task')), true,
+    'the rows sit between New Objective and New Task');
+
+  flyout.syncCreateFlyout({ sessions: [
+    { id: 'obj-1', title: 'Add a billing webhook' },
+    { id: 'obj-2', title: '  Fix   login\n redirect ' },
+  ] });
+  assert.equal(group().hidden, false);
+  assert.equal(group().getAttribute('aria-label'), 'Objectives not saved yet');
+  assert.deepEqual(menuOrder(), ['objective', 'obj-1', 'obj-2', 'new_task'], 'in the order given, under New Objective');
+  assert.equal(rows().length, 2);
+  for (const el of rows()) {
+    assert.equal(el.tagName, 'BUTTON');
+    assert.equal(el.getAttribute('type'), 'button');
+    assert.equal(el.getAttribute('role'), 'menuitem');
+    assert.equal(el.getAttribute('tabindex'), '-1');
+    assert.equal(is(el.parentElement, group()), true);
+    assert.equal(el.querySelector('.create-flyout-session-mark').getAttribute('aria-hidden'), 'true');
+    // at rest: no status, not current
+    assert.equal(el.hasAttribute('data-state'), false);
+    assert.equal(el.hasAttribute('aria-describedby'), false);
+    assert.equal(el.hasAttribute('aria-current'), false);
+    assert.equal(el.classList.contains('is-current'), false);
+    const status = el.querySelector('.create-flyout-session-status');
+    assert.equal(status.hidden, true, 'the status is spoken, not shown: the mark shows it');
+    assert.equal(status.textContent, '');
+  }
+  assert.equal(named(row('obj-1')), 'Add a billing webhook');
+  assert.equal(row('obj-1').querySelector('.create-flyout-session-title').textContent, 'Add a billing webhook');
+  assert.equal(named(row('obj-2')), 'Fix login redirect', 'one line: runs of white space collapse');
+  const ids = [...host().querySelectorAll('[id]')].map(el => el.id);
+  assert.equal(new Set(ids).size, ids.length, 'every id in the menu is unique');
+
+  flyout.syncCreateFlyout({});
+  assert.equal(rows().length, 0, 'no sessions passed: no rows');
+  assert.equal(group().hidden, true);
+  assert.deepEqual(menuOrder(), ['objective', 'new_task']);
+});
+
+test('each row shows its own session\'s status: planning, ready, or none', () => {
+  reset();
+  flyout.syncCreateFlyout({ sessions: [
+    { id: 'a', title: 'A', running: true },
+    { id: 'b', title: 'B', ready: true },
+    { id: 'c', title: 'C', running: true, ready: true },
+    { id: 'd', title: 'D' },
+  ] });
+  assert.deepEqual(rows().map(el => el.dataset.state || ''), ['running', 'ready', 'running', ''], 'a running turn comes first');
+  assert.deepEqual(rows().map(described), ['Planning…', 'Ready to review', 'Planning…', '']);
+  assert.deepEqual(rows().map(named), ['A', 'B', 'C', 'D'], 'the status is a description, never part of the name');
+  for (const el of rows()) {
+    const status = el.querySelector('.create-flyout-session-status');
+    assert.equal(el.getAttribute('aria-describedby') ?? '', el.dataset.state ? status.id : '');
+    assert.equal(status.hidden, true);
+  }
+  // the states are the rows' alone: the New Objective entry above them says none of it
+  assert.equal(described(entry('objective')), 'Describe a goal — AI plans the tasks');
+
+  flyout.syncCreateFlyout({ sessions: [
+    { id: 'a', title: 'A', running: true }, { id: 'b', title: 'B', ready: true }, { id: 'c', title: 'C' }, { id: 'd', title: 'D' },
+  ] });
+  assert.deepEqual(rows().map(el => el.dataset.state || ''), ['running', 'ready', '', '']);
+  assert.equal(described(row('c')), '', 'a status that ended is no longer described');
+  assert.equal(row('c').querySelector('.create-flyout-session-status').textContent, '');
+
+  // the plan lands: planning → ready; it is looked at: ready → none
+  flyout.syncCreateFlyout({ sessions: [{ id: 'a', title: 'A', ready: true }] });
+  assert.equal(row('a').dataset.state, 'ready');
+  assert.equal(described(row('a')), 'Ready to review');
+  flyout.syncCreateFlyout({ sessions: [{ id: 'a', title: 'A' }] });
+  assert.equal(row('a').hasAttribute('data-state'), false);
+  assert.equal(row('a').hasAttribute('aria-describedby'), false);
+});
+
+// (TPT9629) A ready row's mark is the tick its tab header shows in the Create modal
+// (.chat-tab-tick, the same glyph); a planning row keeps its spinner. While the mark shows a status
+// it is an image named in that status's words in the project language; the plain ring stays hidden.
+test('a ready row shows the tab\'s tick, a planning row its spinner, each named in the project language', () => {
+  reset();
+  const mark = id => row(id).querySelector('.create-flyout-session-mark');
+  const says = el => [el.textContent, el.getAttribute('role'), el.getAttribute('aria-label'), el.getAttribute('title'), el.getAttribute('aria-hidden')];
+  const chatUi = read('chat-ui.js');
+  assert.match(chatUi, /import \{ SESSION_TICK \} from '\.\/session-tick\.js';/);
+  assert.match(chatUi, /mark === 'done' \? `<span class="chat-tab-tick">\$\{SESSION_TICK\}<\/span>`/, 'the tab draws the same glyph');
+  assert.equal(SESSION_TICK, '\u2713');
+  try {
+    for (const locale of ['en', 'uk', 'zh', 'es']) {
+      i18n.setLocale(locale);
+      const planning = i18n.t('nav.createFlyoutPlanning');
+      const ready = i18n.t('nav.createFlyoutReady');
+      assert.notEqual(planning, 'nav.createFlyoutPlanning', `${locale}: planning has its own words`);
+      assert.notEqual(ready, 'nav.createFlyoutReady', `${locale}: ready has its own words`);
+      flyout.syncCreateFlyout({ sessions: [{ id: 'a', title: 'A', running: true }, { id: 'b', title: 'B', ready: true }, { id: 'c', title: 'C' }] });
+      assert.deepEqual(says(mark('a')), ['', 'img', planning, planning, null], `${locale}: planning keeps its spinner`);
+      assert.deepEqual(says(mark('b')), [SESSION_TICK, 'img', ready, ready, null], `${locale}: ready shows the tick`);
+      assert.deepEqual(says(mark('c')), ['', null, null, null, 'true'], `${locale}: the plain ring says nothing`);
+      assert.equal(named(row('b')), 'B', `${locale}: the mark is never part of the row's name`);
+    }
+  } finally {
+    i18n.setLocale('en');
+  }
+  // the turn completes with the menu open: the same mark turns into the tick in place
+  flyout.openCreateFlyout({ via: 'click' });
+  const before = mark('a');
+  flyout.syncCreateFlyout({ sessions: [{ id: 'a', title: 'A', ready: true }] });
+  assert.equal(mark('a') === before, true, 'the same mark, no rebuild');
+  assert.equal(flyout.isCreateFlyoutOpen(), true, 'the menu stays open');
+  assert.deepEqual(says(mark('a')), [SESSION_TICK, 'img', 'Ready to review', 'Ready to review', null]);
+  // another turn runs: the tick goes, the spinner comes
+  flyout.syncCreateFlyout({ sessions: [{ id: 'a', title: 'A', running: true }] });
+  assert.deepEqual(says(mark('a')), ['', 'img', 'Planning…', 'Planning…', null]);
+  flyout.closeCreateFlyout();
+});
+
+// (TPT9601) The Create modal shows one thing at a time, and the menu marks the item that leads to
+// it: a session's row while that session is on screen, the New Objective entry while the modal is
+// on the new-objective prompt (no session on screen), the New Task entry for the task form.
+test('one item is current at a time: the row of the session on screen, else the entry for what the modal shows', () => {
+  reset();
+  const items = () => [...menu().querySelectorAll('[role="menuitem"]')];
+  const id = el => el.dataset.sessionId || el.dataset.mode;
+  const current = () => items().filter(el => el.getAttribute('aria-current') === 'true').map(id);
+  const marked = () => items().filter(el => el.classList.contains('is-current')).map(id);
+  const sessions = on => ['a', 'b'].map(name => ({ id: name, title: name, current: name === on }));
+
+  flyout.syncCreateFlyout({ sessions: sessions(null) });
+  assert.deepEqual([current(), marked()], [[], []], 'the modal is closed');
+
+  // session b is on screen: its row, and not New Objective — that entry does not lead there
+  flyout.syncCreateFlyout({ current: 'objective', sessions: sessions('b') });
+  assert.deepEqual([current(), marked()], [['b'], ['b']]);
+  assert.equal(entry('objective').hasAttribute('aria-current'), false);
+  flyout.syncCreateFlyout({ current: 'objective', sessions: sessions('a') });
+  assert.deepEqual([current(), marked()], [['a'], ['a']]);
+  assert.equal(row('b').hasAttribute('aria-current'), false);
+
+  // the new-objective prompt is on screen, beside two sessions: the entry, and no row
+  flyout.syncCreateFlyout({ current: 'objective', sessions: sessions(null) });
+  assert.deepEqual([current(), marked()], [['objective'], ['objective']]);
+  // a session's tab is picked again, and the entry gives the mark back
+  flyout.syncCreateFlyout({ current: 'objective', sessions: sessions('a') });
+  assert.deepEqual([current(), marked()], [['a'], ['a']]);
+
+  // New Task is on screen: its entry, and no row
+  flyout.syncCreateFlyout({ current: 'new_task', sessions: sessions(null) });
+  assert.deepEqual([current(), marked()], [['new_task'], ['new_task']]);
+  // the modal is closed again
+  flyout.syncCreateFlyout({ current: null, sessions: sessions(null) });
+  assert.deepEqual([current(), marked()], [[], []]);
+  // with no session at all, the objective on screen can only be the prompt
+  flyout.syncCreateFlyout({ current: 'objective' });
+  assert.deepEqual([current(), marked()], [['objective'], ['objective']]);
+});
+
+test('a session with no title gets a placeholder name', () => {
+  reset();
+  flyout.syncCreateFlyout({ sessions: [{ id: 'a', title: '' }, { id: 'b', title: ' \n ' }, { id: 'c' }, { id: 'd', title: null }] });
+  assert.deepEqual(rows().map(named), Array(4).fill('Untitled objective'));
+});
+
+test('a row goes once its session is left out — saved or closed — and the rows that stay are the same buttons', () => {
+  reset();
+  const sync = ids => flyout.syncCreateFlyout({ sessions: ids.map(id => ({ id, title: `Session ${id}` })) });
+  const order = () => rows().map(el => el.dataset.sessionId);
+  sync(['a', 'b', 'c']);
+  const [a, b, c] = rows();
+  sync(['a', 'c']);
+  assert.deepEqual(order(), ['a', 'c']);
+  assert.equal(b.isConnected, false, 'the saved session\'s row is removed');
+  assert.equal(is(rows()[0], a) && is(rows()[1], c), true, 'rows are kept by session id, not rebuilt');
+  // new sessions take their place in the page's order
+  sync(['d', 'a', 'c', 'e']);
+  assert.deepEqual(order(), ['d', 'a', 'c', 'e']);
+  assert.equal(is(row('a'), a) && is(row('c'), c), true);
+  sync(['c', 'a']);
+  assert.deepEqual(order(), ['c', 'a']);
+  assert.equal(is(row('a'), a) && is(row('c'), c), true);
+  sync([]);
+  assert.equal(rows().length, 0);
+  assert.equal(group().hidden, true, 'the last one gone: the group is hidden again');
+  assert.equal(a.isConnected || c.isConnected, false);
+  // the same id later is a new row
+  sync(['a']);
+  assert.equal(is(row('a'), a), false);
+  assert.equal(named(row('a')), 'Session a');
+});
+
+test('what the page passes is taken as it comes: one row per id, a title is text, anything else is skipped', () => {
+  reset();
+  flyout.syncCreateFlyout({ sessions: [
+    { id: 'a', title: 'first' }, null, { title: 'no id' }, { id: '', title: 'empty id' },
+    { id: 'a', title: 'again' }, { id: 7, title: 'a number' }, 'text', { id: 'x"y]', title: '<img src=x onerror=boom()> & co' },
+  ] });
+  assert.deepEqual(rows().map(el => [el.dataset.sessionId, named(el)]),
+    [['a', 'first'], ['7', 'a number'], ['x"y]', '<img src=x onerror=boom()> & co']]);
+  assert.equal(host().querySelector('img'), null, 'a title is never parsed as markup');
+  for (const sessions of [null, undefined, 'obj-1', { id: 'a' }, 3]) {
+    flyout.syncCreateFlyout({ sessions });
+    assert.equal(rows().length, 0, `${JSON.stringify(sessions)} is no list of sessions`);
+    assert.equal(group().hidden, true);
+  }
+});
+
+test('syncing the same sessions again writes nothing; a change to one session touches only its row', () => {
+  reset();
+  mouseClick(trigger());
+  const sessions = (b = {}) => [
+    { id: 'a', title: 'A', running: true, current: true },
+    { id: 'b', title: 'B', ...b },
+    { id: 'c', title: 'C', ready: true },
+  ];
+  const sync = b => flyout.syncCreateFlyout({ current: 'objective', sessions: sessions(b) });
+  sync();
+  const observer = new window.MutationObserver(() => {});
+  observer.observe(host(), { subtree: true, attributes: true, childList: true, characterData: true });
+  try {
+    // the page syncs on every render and on every objective status event while a turn streams
+    for (let i = 0; i < 5; i++) sync();
+    assert.deepEqual(observer.takeRecords().map(r => `${r.type}:${r.attributeName || ''}`), []);
+    sync({ running: true });
+    const records = observer.takeRecords();
+    assert.equal(records.length > 0, true, 'a real change is written');
+    assert.equal(records.every(r => row('b').contains(r.target)), true, 'only that session\'s row is written to');
+  } finally {
+    observer.disconnect();
+  }
+});
+
+test('the arrow keys walk the rows between the two entries; Home, End, Left and Escape work from a row', () => {
+  reset();
+  flyout.syncCreateFlyout({ sessions: [{ id: 's1', title: 'One' }, { id: 's2', title: 'Two' }] });
+  trigger().focus();
+  key(trigger(), 'ArrowDown');
+  assert.equal(focused(), 'objective');
+  const walk = [];
+  for (let i = 0; i < 4; i++) {
+    const event = key(document.activeElement, 'ArrowDown');
+    assert.equal(event.defaultPrevented, true, 'never scrolls the page');
+    walk.push(focused());
+  }
+  assert.deepEqual(walk, ['s1', 's2', 'new_task', 'objective'], 'down the menu in the order it shows, wrapping');
+  const back = [];
+  for (let i = 0; i < 4; i++) { key(document.activeElement, 'ArrowUp'); back.push(focused()); }
+  assert.deepEqual(back, ['new_task', 's2', 's1', 'objective']);
+  key(document.activeElement, 'ArrowDown');
+  key(document.activeElement, 'End');
+  assert.equal(focused(), 'new_task');
+  key(document.activeElement, 'ArrowUp');
+  key(document.activeElement, 'Home');
+  assert.equal(focused(), 'objective');
+
+  // Left on a row closes the menu back onto the Create item, as on an entry
+  key(document.activeElement, 'ArrowDown');
+  assert.equal(focused(), 's1');
+  const left = key(document.activeElement, 'ArrowLeft');
+  assert.equal(left.defaultPrevented, true);
+  assert.equal(flyout.isCreateFlyoutOpen(), false);
+  assert.equal(focused(), 'new');
+
+  // Up on the Create item still lands on the last entry, not on a row
+  key(trigger(), 'ArrowUp');
+  assert.equal(focused(), 'new_task');
+
+  // Escape on a row closes the menu, and nothing else hears it
+  key(document.activeElement, 'ArrowUp');
+  assert.equal(focused(), 's2');
+  const heard = [];
+  const listener = (event) => { if (event.key === 'Escape') heard.push(event.target.dataset.sessionId); };
+  document.addEventListener('keydown', listener, true);
+  document.addEventListener('keydown', listener);
+  try {
+    const escape = key(document.activeElement, 'Escape');
+    assert.equal(escape.defaultPrevented, true);
+    assert.deepEqual(heard, []);
+  } finally {
+    document.removeEventListener('keydown', listener, true);
+    document.removeEventListener('keydown', listener);
+  }
+  assert.equal(flyout.isCreateFlyoutOpen(), false);
+  assert.equal(focused(), 'new');
+});
+
+test('with the keyboard in the menu, the row under the pointer takes focus too', () => {
+  reset();
+  flyout.syncCreateFlyout({ sessions: [{ id: 's1', title: 'One' }] });
+  mouseClick(trigger());
+  row('s1').dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true }));
+  assert.equal(host().contains(document.activeElement), false, 'a pointer menu leaves focus where it is');
+
+  flyout.closeCreateFlyout();
+  trigger().focus();
+  key(trigger(), 'ArrowRight');
+  assert.equal(focused(), 'objective');
+  row('s1').querySelector('.create-flyout-session-title').dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true }));
+  assert.equal(focused(), 's1', 'one highlighted item, not two');
+  entry('new_task').dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true }));
+  assert.equal(focused(), 'new_task');
+});
+
+test('a pick of a row closes the menu, returns focus to the Create item and reports the objective with its session', () => {
+  reset();
+  const picks = [];
+  let seen = null;
+  flyout.mountCreateFlyout({
+    trigger: trigger(),
+    onSelect: (...args) => { seen = { open: flyout.isCreateFlyoutOpen(), focus: focused() }; picks.push(args); },
+  });
+  flyout.syncCreateFlyout({ sessions: [{ id: 'obj-1', title: 'One' }, { id: 'obj-2', title: 'Two', running: true }] });
+  trigger().focus();
+  key(trigger(), 'ArrowDown');
+  key(document.activeElement, 'ArrowDown');
+  key(document.activeElement, 'ArrowDown');
+  assert.equal(focused(), 'obj-2');
+  document.activeElement.click(); // Enter and Space on a menu item
+  assert.deepEqual(picks, [['objective', 'obj-2']]);
+  assert.deepEqual(seen, { open: false, focus: 'new' },
+    'closed and refocused before the page acts, so the Create modal returns focus to the item');
+  assert.equal(trigger().getAttribute('aria-expanded'), 'false');
+
+  // a mouse click anywhere in the row: its mark, its title
+  for (const part of ['.create-flyout-session-mark', '.create-flyout-session-title']) {
+    mouseClick(trigger());
+    mouseClick(row('obj-1').querySelector(part));
+    assert.deepEqual(picks.at(-1), ['objective', 'obj-1'], part);
+    assert.equal(flyout.isCreateFlyoutOpen(), false);
+  }
+  // the two entries report their mode alone, as before
+  mouseClick(trigger());
+  mouseClick(entry('objective'));
+  mouseClick(trigger());
+  mouseClick(entry('new_task').querySelector('.create-flyout-hint'));
+  assert.deepEqual(picks.slice(-2), [['objective'], ['new_task']]);
+  // the gap between two rows is not a pick
+  mouseClick(trigger());
+  mouseClick(group());
+  assert.equal(picks.length, 5);
+  assert.equal(flyout.isCreateFlyoutOpen(), true);
+});
+
+test('a row removed under the keyboard hands focus to New Objective; a row that stays keeps it', () => {
+  reset();
+  const sync = ids => flyout.syncCreateFlyout({ sessions: ids.map(id => ({ id, title: id })) });
+  sync(['s1', 's2', 's3']);
+  trigger().focus();
+  key(trigger(), 'ArrowDown');
+  key(document.activeElement, 'ArrowDown');
+  key(document.activeElement, 'ArrowDown');
+  assert.equal(focused(), 's2');
+  const kept = document.activeElement;
+  // the session before it is saved, and one is added on each side: s2 is neither moved nor blurred
+  sync(['s0', 's2', 's3', 's4']);
+  assert.deepEqual(rows().map(el => el.dataset.sessionId), ['s0', 's2', 's3', 's4']);
+  assert.equal(is(document.activeElement, kept), true);
+  // s2 itself is saved while the keyboard is on it
+  sync(['s0', 's3', 's4']);
+  assert.equal(focused(), 'objective', 'never left on a removed item');
+  assert.equal(flyout.isCreateFlyoutOpen(), true);
+  // rows that go while the menu is closed take focus from nothing
+  flyout.closeCreateFlyout();
+  document.getElementById('board-btn').focus();
+  sync([]);
+  assert.equal(focused(), 'board-btn');
+});
+
+test('in a menu taller than its box, the item the keyboard lands on is scrolled into view', () => {
+  reset();
+  flyout.syncCreateFlyout({ sessions: [{ id: 's1', title: 'One' }, { id: 's2', title: 'Two' }] });
+  const box = menu();
+  // The box: 202px tall from y=100, a 1px border and 6px of padding inside it; its content is taller.
+  const geometry = { scrollHeight: 600, clientHeight: 200, clientTop: 1 };
+  for (const [name, value] of Object.entries(geometry)) Object.defineProperty(box, name, { value, configurable: true });
+  box.getBoundingClientRect = () => ({ top: 100, bottom: 302, left: 206, right: 492, width: 286, height: 202 });
+  const stubbed = [];
+  const at = (el, top, height = 28) => {
+    stubbed.push(el);
+    el.getBoundingClientRect = () => ({ top, bottom: top + height, left: 213, right: 485, width: 272, height });
+  };
+  try {
+    trigger().focus();
+    at(entry('objective'), 107, 54); // where it rests: just below the border and the padding
+    key(trigger(), 'ArrowDown');
+    assert.equal(box.scrollTop, 0, 'already in view: nothing scrolls');
+    at(row('s1'), 163);
+    key(document.activeElement, 'ArrowDown');
+    assert.equal(box.scrollTop, 0);
+    at(row('s2'), 290); // its foot, 318, is below the padding edge at 302 - 1 - 6
+    key(document.activeElement, 'ArrowDown');
+    assert.equal(focused(), 's2');
+    assert.equal(box.scrollTop, 23, 'down just far enough to clear the padding');
+    box.scrollTop = 100;
+    at(entry('objective'), 60, 54); // now above the box's top
+    key(document.activeElement, 'Home');
+    assert.equal(box.scrollTop, 53, 'up until the entry rests below the top padding');
+    // a menu that fits its box is never scrolled
+    Object.defineProperty(box, 'scrollHeight', { value: 200, configurable: true });
+    at(entry('new_task'), 900, 54);
+    key(document.activeElement, 'End');
+    assert.equal(focused(), 'new_task');
+    assert.equal(box.scrollTop, 53);
+  } finally {
+    for (const name of Object.keys(geometry)) delete box[name];
+    delete box.getBoundingClientRect;
+    for (const el of stubbed) delete el.getBoundingClientRect;
+    box.scrollTop = 0;
+  }
+});
+
+test('the rows follow the project language; a session\'s own title is never translated', () => {
+  reset();
+  const sessions = [{ id: 'a', title: '', running: true }, { id: 'b', title: 'Kept as typed', ready: true }];
+  flyout.syncCreateFlyout({ sessions });
+  const texts = () => [group().getAttribute('aria-label'), named(row('a')), described(row('a')), described(row('b'))];
+  const en = texts();
+  assert.deepEqual(en, ['Objectives not saved yet', 'Untitled objective', 'Planning…', 'Ready to review']);
+  for (const locale of ['uk', 'zh', 'es']) {
+    i18n.setLocale(locale);
+    flyout.syncCreateFlyout({ sessions });
+    const now = texts();
+    assert.deepEqual(now, [i18n.t('nav.createFlyoutSessions'), i18n.t('nav.createFlyoutUntitled'),
+      i18n.t('nav.createFlyoutPlanning'), i18n.t('nav.createFlyoutReady')], locale);
+    now.forEach((text, index) => assert.notEqual(text, en[index], `${locale}: "${text}" is translated`));
+    assert.equal(named(row('b')), 'Kept as typed');
+  }
+  i18n.setLocale('en');
 });
 
 // ── Where it sits ───────────────────────────────────────────────────────────────────────────
@@ -765,10 +1229,11 @@ test('opening measures the Create item and the menu, and hands the top to the st
   mouseClick(trigger());
   assert.equal(host().style.getPropertyValue('--create-flyout-top'), `${window.innerHeight - 150 - 8}px`);
 
-  // a longer string made the open menu taller: it is placed again
+  // a session row made the open menu taller: it is placed again
   rects.menuHeight = 260;
-  flyout.syncCreateFlyout({ running: true });
+  flyout.syncCreateFlyout({ sessions: [{ id: 's1', title: 'One' }] });
   assert.equal(host().style.getPropertyValue('--create-flyout-top'), `${window.innerHeight - 260 - 8}px`);
+  flyout.syncCreateFlyout({});
   delete host().getBoundingClientRect;
 });
 
@@ -836,9 +1301,12 @@ function templateFunction(name) {
   return match[0];
 }
 
-// openCreateMode() and leaveTaskSurfacesForNav() from source, over a fake page.
-function pickHarness({ tab = 'board', workspaceOpen = false, workspaceCloses = true, terminal = false, chat = true } = {}) {
-  const calls = { renders: [], focused: 0, navSyncs: 0, dismissed: [], stored: [], closeRequests: 0, detached: [], sessionSyncs: 0, events: [], perf: [] };
+// openCreateMode(), leaveTaskSurfacesForNav() and openNewObjectiveForm() from source, over a fake page.
+// (TPT9600) `tabs` adds objective session tabs after the active one, for a pick of a session row.
+// (TPT9601) The active tab holds a session (`chat`, the default) or is the new-objective prompt;
+// `full` is the objective with every tab holding a session and no room for one more.
+function pickHarness({ tab = 'board', workspaceOpen = false, workspaceCloses = true, terminal = false, chat = true, tabs = null, full = false, chatWindow = false } = {}) {
+  const calls = { renders: [], focused: 0, navSyncs: 0, dismissed: [], stored: [], closeRequests: 0, detached: [], sessionSyncs: 0, events: [], perf: [], perfEnds: [], shown: [], prompts: [], composerFocus: [], windowCloses: [] };
   let finishRender;
   const state = {
     activeTab: tab,
@@ -847,15 +1315,48 @@ function pickHarness({ tab = 'board', workspaceOpen = false, workspaceCloses = t
     activeTerminal: terminal ? { detach: options => calls.detached.push(options) } : null,
     pendingRestoreContext: { scrollY: 420 },
   };
+  state.tabsState = [...(chat ? [{ tabId: 'tab-1', chatState: state.chatState }] : []), ...(tabs || [])];
   let closeWorkspace;
   const context = vm.createContext({
     state, calls, Event: class { constructor(type) { this.type = type; } },
+    // (TPT9606) task-chat.js closeWindow(): collapses a standalone chat window, if one is open.
+    window: { TipTask: { taskChat: { closeWindow: () => {
+      calls.windowCloses.push({ open: chatWindow, tab: state.activeTab, renders: calls.renders.length });
+      const had = chatWindow;
+      chatWindow = false;
+      return had;
+    } } } },
     ACTIVE_NEW_TAB_KEY: 'todo-active-new-form',
     sessionStorage: { setItem: (name, value) => calls.stored.push([name, value]) },
     isNewSectionTab: (t = state.activeTab) => t === 'objective' || t === 'new_task',
     perfStart: (name, detail) => { calls.perf.push([name, detail]); return name; },
-    perfEnd: () => {},
+    perfEnd: (name, detail) => { calls.perfEnds.push([name, detail]); },
+    // What the pick itself dismisses. A picked session's "Objective complete" card goes inside
+    // showObjectiveSession() (chat-tab-navigation.test.js), which this stub of it leaves out.
     dismissObjectiveNotification: id => calls.dismissed.push(id),
+    // chat-ui.js showObjectiveSession(), as far as the pick reads it: the session becomes the
+    // active tab, or there is no such tab (chat-tab-navigation.test.js runs the function itself).
+    showObjectiveSession: (id) => {
+      calls.shown.push({ id, tab: state.activeTab, renders: calls.renders.length });
+      const next = state.tabsState.find(candidate => candidate.tabId === id);
+      if (!next) return false;
+      state.activeTabId = id;
+      state.chatState = next.chatState;
+      return true;
+    },
+    // chat-ui.js showNewObjectivePrompt(), as far as the pick reads it: the new-objective prompt —
+    // a tab with no chat — becomes the active tab, made when there is none; or every tab holds a
+    // session and there is no room for one more (chat-tab-navigation.test.js runs the function).
+    showNewObjectivePrompt: () => {
+      calls.prompts.push({ tab: state.activeTab, renders: calls.renders.length });
+      if (!state.chatState) return true;
+      if (full) return false;
+      let prompt = state.tabsState.find(candidate => !candidate.chatState);
+      if (!prompt) state.tabsState.push(prompt = { tabId: 'tab-prompt', chatState: null });
+      state.activeTabId = prompt.tabId;
+      state.chatState = null;
+      return true;
+    },
     syncLeftNavFromState: () => { calls.navSyncs++; },
     objectiveModal: { focusObjectiveModal: () => { calls.focused++; return true; } },
     loadAndRender: (options) => {
@@ -868,11 +1369,15 @@ function pickHarness({ tab = 'board', workspaceOpen = false, workspaceCloses = t
       return new Promise((resolve) => { closeWorkspace = () => { workspaceOpen = false; resolve(workspaceCloses); }; });
     },
     document: {
-      getElementById: id => (id === 'task-edit-modal' ? { hidden: !workspaceOpen } : null),
+      getElementById: (id) => {
+        if (id === 'task-edit-modal') return { hidden: !workspaceOpen };
+        if (id === 'chat-input') return { focus: (options) => { calls.composerFocus.push({ options, tab: state.activeTab, renders: calls.renders.length }); } };
+        return null;
+      },
       dispatchEvent: event => calls.events.push(event.type),
     },
   });
-  vm.runInContext(['leaveTaskSurfacesForNav', 'openCreateMode'].map(templateFunction).join('\n'), context);
+  vm.runInContext(['leaveTaskSurfacesForNav', 'openCreateMode', 'openNewObjectiveForm'].map(templateFunction).join('\n'), context);
   return {
     context, state, calls,
     finishRender: async () => { finishRender(); await new Promise(resolve => setImmediate(resolve)); },
@@ -880,19 +1385,71 @@ function pickHarness({ tab = 'board', workspaceOpen = false, workspaceCloses = t
   };
 }
 
-test('New Objective opens the Create modal on the objective and clears its ready tick', async () => {
+// (TPT9601) The New Objective entry: openCreateMode('objective'), with no session named.
+
+test('New Objective opens the Create modal on the new-objective prompt and leaves the session as it was', async () => {
   const h = pickHarness({ tab: 'backlog' });
+  const session = h.state.chatState;
   h.context.openCreateMode('objective');
+  assert.deepEqual(h.calls.prompts, [{ tab: 'backlog', renders: 0 }],
+    'the prompt becomes the active tab first: before the mode is read, before anything renders');
+  assert.deepEqual(h.calls.shown, [], 'no session is asked for');
   assert.equal(h.state.activeTab, 'objective');
+  assert.equal(h.state.activeTabId, 'tab-prompt');
+  assert.equal(h.state.chatState, null, 'a prompt nobody submitted, not the session that was active');
+  assert.equal(h.state.tabsState[0].chatState === session, true, 'the session keeps its tab and its chat');
+  assert.equal(session.tickSeen, false, 'its proposals have not been looked at: its ready marks stay');
+  assert.deepEqual(h.calls.dismissed, [], 'and so does its "Objective complete" card');
   assert.deepEqual(h.calls.stored, [['todo-active-new-form', 'objective']]);
-  assert.equal(h.state.chatState.tickSeen, true, 'opening the objective is what "seen" means');
-  assert.deepEqual(h.calls.dismissed, ['tab-1'], 'its "Objective complete" card goes with it');
   assert.equal(h.calls.renders.length, 1);
   assert.deepEqual({ ...h.calls.renders[0].options }, { scrollToTop: true });
   assert.equal(h.calls.renders[0].tab, 'objective', 'the mode is set before the render reads it');
   assert.deepEqual(JSON.parse(JSON.stringify(h.calls.perf)), [['nav-section-switch', { section: 'new', mode: 'objective', from: 'backlog' }]]);
   await h.finishRender();
   assert.equal(h.calls.focused, 0, 'a render that opens the modal moves focus in itself');
+  assert.equal(h.calls.perfEnds.length, 1);
+});
+
+test('New Objective with the prompt already the active tab opens the modal on it', () => {
+  // an unsubmitted tab beside a session, and the objective with no tab at all
+  for (const tabs of [[{ tabId: 'tab-2', chatState: { tickSeen: false } }], null]) {
+    const h = pickHarness({ tab: 'board', chat: false, tabs });
+    h.context.openCreateMode('objective');
+    assert.equal(h.calls.prompts.length, 1);
+    assert.equal(h.state.activeTab, 'objective');
+    assert.equal(h.state.chatState, null);
+    assert.equal(h.state.activeTabId, null, 'the active tab is left as it is');
+    assert.equal(h.state.tabsState.length, tabs ? 1 : 0, 'no tab is made');
+    if (tabs) assert.equal(tabs[0].chatState.tickSeen, false);
+    assert.deepEqual(h.calls.dismissed, []);
+    assert.equal(h.calls.renders.length, 1);
+  }
+});
+
+test('New Objective with every tab holding a session and no room for one more opens nothing', () => {
+  for (const tab of ['board', 'new_task', 'objective']) {
+    const h = pickHarness({ tab, full: true });
+    const session = h.state.chatState;
+    h.context.openCreateMode('objective');
+    assert.equal(h.calls.prompts.length, 1, tab);
+    assert.equal(h.state.activeTab, tab, 'the page stays where it was');
+    assert.equal(h.state.activeTabId, 'tab-1');
+    assert.equal(h.state.chatState === session, true, 'the active session is not swapped out');
+    assert.equal(session.tickSeen, false);
+    assert.deepEqual(h.calls.renders, []);
+    assert.deepEqual(h.calls.stored, [], 'the last Create mode is not rewritten');
+    assert.deepEqual([h.calls.navSyncs, h.calls.focused], [0, 0]);
+    assert.deepEqual(h.calls.dismissed, []);
+    assert.deepEqual(JSON.parse(JSON.stringify(h.calls.perfEnds)), [['nav-section-switch', { bailed: true }]], 'the timing span is closed');
+  }
+  // the sessions are still reached through their rows, and New Task still opens
+  const row = pickHarness({ tab: 'board', full: true, tabs: [{ tabId: 'tab-2', chatState: { tickSeen: false } }] });
+  row.context.openCreateMode('objective', 'tab-2');
+  assert.deepEqual([row.state.activeTab, row.state.activeTabId, row.calls.renders.length], ['objective', 'tab-2', 1]);
+  assert.deepEqual(row.calls.prompts, []);
+  const task = pickHarness({ tab: 'board', full: true });
+  task.context.openCreateMode('new_task');
+  assert.deepEqual([task.state.activeTab, task.calls.renders.length], ['new_task', 1]);
 });
 
 test('New Task opens the Create modal on the task form and leaves the objective\'s tick alone', async () => {
@@ -901,17 +1458,13 @@ test('New Task opens the Create modal on the task form and leaves the objective\
   assert.equal(h.state.activeTab, 'new_task');
   assert.deepEqual(h.calls.stored, [['todo-active-new-form', 'new_task']]);
   assert.equal(h.state.chatState.tickSeen, false, 'the proposals have not been looked at');
+  assert.equal(h.state.activeTabId, 'tab-1', 'the objective\'s active tab is left alone');
   assert.deepEqual(h.calls.dismissed, []);
+  assert.deepEqual([h.calls.prompts, h.calls.shown], [[], []], 'New Task asks for no objective tab');
   assert.equal(h.calls.renders.length, 1);
   assert.equal(h.calls.renders[0].tab, 'new_task');
   await h.finishRender();
   assert.equal(h.calls.focused, 0);
-
-  // with no chat at all there is nothing to mark, and nothing throws
-  const bare = pickHarness({ tab: 'board', chat: false });
-  bare.context.openCreateMode('objective');
-  assert.equal(bare.state.activeTab, 'objective');
-  assert.deepEqual(bare.calls.dismissed, []);
 });
 
 test('a pick of the other mode switches the open modal and moves focus into it', async () => {
@@ -936,13 +1489,24 @@ test('a pick of the other mode switches the open modal and moves focus into it',
 test('a pick of the mode that is already showing renders nothing and refocuses the modal', () => {
   for (const mode of ['objective', 'new_task']) {
     const h = pickHarness({ tab: mode });
+    const session = h.state.chatState;
     h.context.openCreateMode(mode);
     assert.equal(h.state.activeTab, mode);
     assert.deepEqual(h.calls.renders, [], 'no render: it would wipe an in-progress composer');
-    assert.equal(h.calls.navSyncs, 1, 'the ready tick can have changed');
+    assert.equal(h.calls.navSyncs, 1, 'the current item can have changed');
     assert.equal(h.calls.focused, 1);
-    assert.equal(h.state.chatState.tickSeen, mode === 'objective');
+    assert.equal(session.tickSeen, false, 'an entry\'s pick marks no session seen');
+    assert.deepEqual(h.calls.dismissed, []);
+    // New Objective over a session on screen: the pane goes to the prompt's tab, in place
+    // (chat-ui.js showNewObjectivePrompt()), and the page renders nothing
+    assert.equal(h.calls.prompts.length, mode === 'objective' ? 1 : 0);
+    assert.equal(h.state.chatState === null, mode === 'objective');
   }
+  // the prompt is what the modal already shows: nothing changes but focus
+  const prompt = pickHarness({ tab: 'objective', chat: false });
+  prompt.context.openCreateMode('objective');
+  assert.deepEqual(prompt.calls.renders, []);
+  assert.deepEqual([prompt.calls.navSyncs, prompt.calls.focused], [1, 1]);
 });
 
 test('anything that is not New Task opens the objective', () => {
@@ -979,6 +1543,139 @@ test('an open task terminal is minimized, and an open task workspace closed, bef
   assert.deepEqual(kept.calls.renders, []);
 });
 
+// (TPT9606) The chat window leaves the left menu usable beside it: a pick collapses it first —
+// the session runs on — so the Create modal never opens hidden behind it.
+test('an open chat window is collapsed before Create opens, and a workspace waits first', async () => {
+  const h = pickHarness({ tab: 'backlog', chatWindow: true });
+  h.context.openCreateMode('new_task');
+  assert.deepEqual(h.calls.windowCloses, [{ open: true, tab: 'backlog', renders: 0 }],
+    'collapsed once, before the mode changes and before anything renders');
+  assert.equal(h.state.activeTab, 'new_task');
+  assert.equal(h.calls.renders.length, 1);
+
+  const workspace = pickHarness({ workspaceOpen: true });
+  workspace.context.openCreateMode('objective');
+  assert.deepEqual(workspace.calls.windowCloses, [], 'the workspace closes first; its chat is its own');
+  await workspace.closeWorkspace();
+  assert.equal(workspace.calls.windowCloses.length, 1, 'then the navigation runs through as usual');
+  assert.equal(workspace.state.activeTab, 'objective');
+});
+
+// (TPT9600) A pick of a session row: openCreateMode('objective', sessionId).
+
+test('a pick of a session row opens the Create modal on that session', async () => {
+  const picked = { tickSeen: false };
+  const h = pickHarness({ tab: 'backlog', tabs: [{ tabId: 'tab-2', chatState: picked }] });
+  const before = h.state.chatState;
+  h.context.openCreateMode('objective', 'tab-2');
+  assert.deepEqual(h.calls.shown, [{ id: 'tab-2', tab: 'backlog', renders: 0 }],
+    'the session becomes the active tab first: before the mode is read, before anything renders');
+  assert.equal(h.state.activeTab, 'objective');
+  assert.equal(h.state.activeTabId, 'tab-2');
+  assert.equal(h.state.chatState === picked, true);
+  assert.equal(picked.tickSeen, true, 'the picked session is the one on screen: its proposals are seen');
+  assert.equal(before.tickSeen, false, 'the session that was active before is not');
+  assert.deepEqual(h.calls.prompts, [], 'a session was named: no prompt is asked for');
+  assert.deepEqual(h.calls.dismissed, [], 'the other session\'s "Objective complete" card stays');
+  assert.deepEqual(h.calls.stored, [['todo-active-new-form', 'objective']]);
+  assert.equal(h.calls.renders.length, 1, 'one render, which opens the modal on the picked tab');
+  assert.equal(h.calls.renders[0].tab, 'objective');
+  await h.finishRender();
+  assert.equal(h.calls.focused, 0, 'a render that opens the modal moves focus in itself');
+});
+
+test('a pick of a session row with New Task showing switches the open modal to that session', async () => {
+  const picked = { tickSeen: false };
+  const h = pickHarness({ tab: 'new_task', tabs: [{ tabId: 'tab-2', chatState: picked }] });
+  h.context.openCreateMode('objective', 'tab-2');
+  assert.deepEqual(h.calls.shown, [{ id: 'tab-2', tab: 'new_task', renders: 0 }]);
+  assert.equal(h.state.activeTab, 'objective');
+  assert.equal(h.state.activeTabId, 'tab-2');
+  assert.equal(picked.tickSeen, true);
+  assert.equal(h.calls.renders.length, 1);
+  assert.equal(h.calls.focused, 0, 'not before the objective is rendered');
+  await h.finishRender();
+  assert.equal(h.calls.focused, 1, 'the modal was already open, so focus is moved here');
+});
+
+test('a pick of a session row with the objective showing switches tabs in place: no render', () => {
+  const picked = { tickSeen: false };
+  const h = pickHarness({ tab: 'objective', tabs: [{ tabId: 'tab-2', chatState: picked }] });
+  const before = h.state.chatState;
+  h.context.openCreateMode('objective', 'tab-2');
+  assert.deepEqual(h.calls.shown, [{ id: 'tab-2', tab: 'objective', renders: 0 }]);
+  assert.deepEqual(h.calls.renders, [], 'the tab switch repaints the pane; a full render would reload the board behind it');
+  assert.equal(h.state.activeTabId, 'tab-2');
+  assert.equal(picked.tickSeen, true);
+  assert.equal(before.tickSeen, false);
+  assert.deepEqual(h.calls.dismissed, []);
+  assert.equal(h.calls.navSyncs, 1, 'the rows and the Create item follow: another row is current, a ready dot is gone');
+  assert.equal(h.calls.focused, 1, 'keyboard focus goes into the modal');
+
+  // the row of the session that is already on screen: nothing changes but focus
+  const same = pickHarness({ tab: 'objective', tabs: [{ tabId: 'tab-2', chatState: { tickSeen: false } }] });
+  same.context.openCreateMode('objective', 'tab-1');
+  assert.equal(same.state.activeTabId, 'tab-1');
+  assert.deepEqual(same.calls.renders, []);
+  assert.equal(same.calls.focused, 1);
+});
+
+test('a pick of a row whose session was saved or closed meanwhile opens New Objective as its entry does', async () => {
+  const other = { tickSeen: false };
+  const h = pickHarness({ tab: 'board', tabs: [{ tabId: 'tab-2', chatState: other }] });
+  const active = h.state.chatState;
+  h.context.openCreateMode('objective', 'gone');
+  assert.deepEqual(h.calls.shown, [{ id: 'gone', tab: 'board', renders: 0 }]);
+  assert.deepEqual(h.calls.prompts, [{ tab: 'board', renders: 0 }], 'no such session: the new-objective prompt');
+  assert.equal(h.state.activeTab, 'objective');
+  assert.equal(h.state.chatState, null);
+  assert.deepEqual([active.tickSeen, other.tickSeen], [false, false], 'no session is marked seen');
+  assert.deepEqual(h.calls.dismissed, []);
+  assert.equal(h.calls.renders.length, 1);
+});
+
+test('only a session row\'s pick names a session: New Objective asks for the prompt, New Task for no tab', () => {
+  const other = { tickSeen: false };
+  const entry = pickHarness({ tab: 'board', tabs: [{ tabId: 'tab-2', chatState: other }] });
+  const active = entry.state.chatState;
+  entry.context.openCreateMode('objective');
+  assert.deepEqual(entry.calls.shown, [], 'no session is switched to');
+  assert.equal(entry.calls.prompts.length, 1);
+  assert.equal(entry.state.chatState, null);
+  assert.equal(['tab-1', 'tab-2'].includes(entry.state.activeTabId), false, 'neither session is the active tab');
+  assert.deepEqual([active.tickSeen, other.tickSeen], [false, false], 'neither is marked seen');
+  // New Task never reads a session id
+  const task = pickHarness({ tab: 'board', tabs: [{ tabId: 'tab-2', chatState: other }] });
+  task.context.openCreateMode('new_task', 'tab-2');
+  assert.deepEqual([task.calls.shown, task.calls.prompts], [[], []]);
+  assert.equal(task.state.activeTab, 'new_task');
+  assert.equal(task.state.activeTabId, 'tab-1');
+  assert.equal(other.tickSeen, false);
+  assert.deepEqual(task.calls.dismissed, []);
+});
+
+test('a row\'s pick over an open task workspace waits for it to close, then opens that session', async () => {
+  const picked = { tickSeen: false };
+  const h = pickHarness({ workspaceOpen: true, tabs: [{ tabId: 'tab-2', chatState: picked }] });
+  h.context.openCreateMode('objective', 'tab-2');
+  assert.equal(h.calls.closeRequests, 1);
+  assert.deepEqual(h.calls.shown, [], 'no tab is switched while the discard confirm is up');
+  assert.equal(h.state.activeTabId, 'tab-1');
+  assert.deepEqual(h.calls.renders, []);
+  await h.closeWorkspace();
+  assert.deepEqual(h.calls.shown, [{ id: 'tab-2', tab: 'board', renders: 0 }], 'the pick is taken again with its session');
+  assert.equal(h.state.activeTab, 'objective');
+  assert.equal(h.state.activeTabId, 'tab-2');
+  assert.equal(picked.tickSeen, true);
+  assert.equal(h.calls.renders.length, 1);
+
+  const kept = pickHarness({ workspaceOpen: true, workspaceCloses: false, tabs: [{ tabId: 'tab-2', chatState: { tickSeen: false } }] });
+  kept.context.openCreateMode('objective', 'tab-2');
+  await kept.closeWorkspace();
+  assert.deepEqual(kept.calls.shown, [], 'the user kept the workspace: the pick is dropped');
+  assert.equal(kept.state.activeTabId, 'tab-1');
+});
+
 // ── 4. Wiring ───────────────────────────────────────────────────────────────────────────────
 
 function extractFunctionBody(source, name) {
@@ -1001,7 +1698,8 @@ test('template.html: the Create item is the flyout\'s button, not a section link
   assert.equal(/else if \(section === 'new'\)|ACTIVE_NEW_TAB_KEY/.test(nav), false, 'no "open the last mode" branch is left');
   // mounted once with the panel, synced on every pass
   assert.ok(nav.indexOf('createFlyout.mountCreateFlyout(') < nav.indexOf("document.body.classList.toggle(\n    'left-nav-collapsed'"));
-  assert.match(nav, /createFlyout\.syncCreateFlyout\(\{\s*current: isNewSection \? state\.activeTab : null,\s*running: isStreaming,\s*ready: isReady,\s*\}\);/);
+  // (TPT9601) what the modal shows and the sessions: the menu takes no state for all sessions together
+  assert.match(nav, /createFlyout\.syncCreateFlyout\(\{\s*current: isNewSection \? state\.activeTab : null,\s*sessions: getObjectiveSessions\(isNewSection\),\s*\}\);/);
   // always named: the collapsed rail hides the label, and there is no tooltip to fall back on
   assert.match(nav, /applyNavLabel\(newBtn, 'nav\.create', \{ tooltip: false \}\);/);
   assert.match(nav, /newBtn\.setAttribute\('aria-label', stateLabel \|\| t\('nav\.create'\)\);/);
@@ -1014,6 +1712,9 @@ test('template.html: the Create item is the flyout\'s button, not a section link
 
 // syncLeftNavPanel() from source, over reset()'s left menu with its Create item swapped for the
 // real markup. The panel exists, so only the per-render sync runs: the part that sets the marks.
+// (TPT9600) It reads the objective's tabs for the flyout's session rows, so the functions it
+// takes them from run from source beside it; fromState() is the page's own entry,
+// syncLeftNavFromState(), with every argument derived from `page`.
 function navHarness() {
   reset();
   const nav = templateFunction('syncLeftNavPanel');
@@ -1033,13 +1734,17 @@ function navHarness() {
     syncAgentQuotaSidebarLocale: () => {},
     setLeftNavCollapsed: () => {},
     createFlyout: flyout,
+    sessionNameFromPrompt,
   });
   const holder = document.createElement('div');
   holder.innerHTML = vm.runInContext('`' + markup[0] + '`', context);
   trigger().replaceWith(holder.firstElementChild);
   flyout.mountCreateFlyout({ trigger: trigger(), onSelect: () => {} });
-  vm.runInContext(nav, context);
+  vm.runInContext([sessionSources(), nav,
+    ...['getObjectiveNavState', 'syncLeftNavFromState', 'isTasksSectionTab', 'isNewSectionTab'].map(templateFunction)].join('\n'), context);
   return {
+    page,
+    fromState: () => context.syncLeftNavFromState(),
     sync: ({ modalOpen = false, streaming = false, ready = false } = {}) => {
       page.activeTab = modalOpen ? 'objective' : 'board';
       context.syncLeftNavPanel(!modalOpen, modalOpen, streaming, ready);
@@ -1153,6 +1858,366 @@ test('template.html and styles.css: the running marks and the dot are never set,
   assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(block.replace(/\/\*[\s\S]*?\*\//g, '')), false, 'no hard-coded hex colours');
 });
 
+// ── The session rows' data (TPT9600) ────────────────────────────────────────────────────────
+// template.html's getObjectiveSessions() says which objective sessions get a row and what each
+// row shows, from the objective's tabs (chat-ui.js state.tabsState). Run from source.
+
+// The title cap, objectiveSessionTitle() and getObjectiveSessions(), as template.html has them.
+function sessionSources() {
+  const cap = /^const OBJECTIVE_SESSION_TITLE_MAX = \d+;$/m.exec(templateSrc);
+  assert.ok(cap, 'OBJECTIVE_SESSION_TITLE_MAX is a one-line number constant in template.html');
+  return [cap[0], templateFunction('objectiveSessionTitle'), templateFunction('getObjectiveSessions')].join('\n');
+}
+
+// Values built inside the vm belong to its realm: compare their JSON.
+const plain = value => JSON.parse(JSON.stringify(value));
+
+function sessionsOf(page, isNewSection = false) {
+  const context = vm.createContext({ state: page, sessionNameFromPrompt });
+  vm.runInContext(sessionSources(), context);
+  return plain(context.getObjectiveSessions(isNewSection));
+}
+
+const asked = content => ({ role: 'user', content });
+const answered = (extra = {}) => ({ role: 'assistant', content: 'A plan', ...extra });
+const proposals = () => answered({ cards: [{ id: 'TPT1' }] });
+// A tab as chat-ui.js keeps it: a tab with no chat is a New Objective form nobody has submitted.
+const sessionTab = (tabId, messages, extra = {}) => ({
+  tabId, title: `tab ${tabId}`, status: 'done', chatState: messages ? { messages } : null, ...extra,
+});
+
+test('template.html: a session is a tab whose prompt was submitted, and stays one until its tab goes', () => {
+  const page = {
+    activeTab: 'board',
+    activeTabId: 'A',
+    tabsState: [
+      sessionTab('A', [asked('Add a billing webhook'), proposals()]),
+      sessionTab('B', null), // the unsubmitted form
+      sessionTab('C', [asked('Fix the login redirect')], { status: 'streaming' }),
+    ],
+  };
+  assert.deepEqual(sessionsOf(page).map(session => [session.id, session.title]),
+    [['A', 'Add a billing webhook'], ['C', 'Fix the login redirect']], 'in the order of the tabs');
+  // Saving a session's tasks, or closing its tab, removes the tab: its row goes with it.
+  page.tabsState.splice(0, 1);
+  assert.deepEqual(sessionsOf(page).map(session => session.id), ['C']);
+  // no tab holds a chat: no rows
+  for (const tabsState of [[sessionTab('B', null)], [], null, undefined]) {
+    assert.deepEqual(sessionsOf({ activeTab: 'board', activeTabId: 'B', tabsState }), []);
+  }
+});
+
+test('template.html: each session carries its own state — running, ready, neither', () => {
+  const page = {
+    activeTab: 'board',
+    activeTabId: 'ready',
+    tabsState: [
+      sessionTab('sent', [asked('one')], { status: 'streaming' }), // sent, nothing streamed back yet
+      sessionTab('streaming', [asked('two'), answered({ streaming: true })], { status: 'done' }), // a stale tab status
+      sessionTab('again', [asked('three'), proposals(), asked('more'), answered({ streaming: true })], { status: 'streaming' }),
+      sessionTab('ready', [asked('four'), proposals()]),
+      sessionTab('seen', [asked('five'), proposals()]),
+      sessionTab('talk', [asked('six'), answered()]), // a reply with no proposals
+      // a chat restored with no messages: computeTabStatus() (chat-ui.js) calls it idle
+      sessionTab('bare', undefined, { chatState: {}, status: 'idle' }),
+    ],
+  };
+  page.tabsState[4].chatState.tickSeen = true;
+  const states = isNewSection => Object.fromEntries(sessionsOf(page, isNewSection)
+    .map(({ id, running, ready }) => [id, running ? 'running' : ready ? 'ready' : '']));
+  // (TPT9629) ready once the plan is in, seen or not — whenever the session's tab header shows the
+  // done tick or the unseen-proposals dot (chat-tab-navigation.test.js holds the two to one rule)
+  assert.deepEqual(states(false), {
+    sent: 'running', streaming: 'running', again: 'running', ready: 'ready', seen: 'ready', talk: 'ready', bare: '',
+  });
+  for (const session of sessionsOf(page)) {
+    assert.equal(session.running && session.ready, false, `${session.id}: one state at a time`);
+    assert.equal(session.current, false, 'the Create modal is closed: no session is on screen');
+  }
+
+  // The Create modal shows the objective on the "ready" tab: that session is current. Its plan is
+  // in, so it stays ready — the row shows the tick its tab on screen shows.
+  page.activeTab = 'objective';
+  const shown = sessionsOf(page, true);
+  assert.deepEqual(shown.filter(session => session.current).map(session => session.id), ['ready']);
+  assert.equal(shown.find(session => session.id === 'ready').ready, true);
+  // a session whose proposals came with no finished turn status is ready only while they wait unseen
+  const unfinished = sessionTab('pending', [asked('seven'), proposals()], { status: 'idle' });
+  page.tabsState.push(unfinished);
+  page.activeTabId = 'pending';
+  assert.equal(sessionsOf(page, true).find(session => session.id === 'pending').ready, false, 'on screen');
+  page.activeTabId = 'ready';
+  assert.equal(sessionsOf(page, true).find(session => session.id === 'pending').ready, true, 'waiting unseen');
+  page.tabsState.pop();
+  assert.equal(states(true).sent, 'running', 'the other sessions keep their own state');
+  // a running session on screen is both current and running
+  page.activeTabId = 'again';
+  assert.deepEqual(plain(sessionsOf(page, true).find(session => session.id === 'again')),
+    { id: 'again', title: 'three', running: true, ready: false, current: true });
+  assert.equal(states(true).ready, 'ready', 'left for another tab unseen: ready again');
+
+  // The modal shows New Task: the objective is not on screen, so no session is current.
+  page.activeTab = 'new_task';
+  page.activeTabId = 'ready';
+  assert.equal(sessionsOf(page, true).some(session => session.current), false);
+  assert.equal(states(true).ready, 'ready');
+  // The modal is closed, whatever tab the objective last showed.
+  page.activeTab = 'objective';
+  assert.equal(sessionsOf(page, false).some(session => session.current), false);
+});
+
+test('template.html: a session\'s title is its tab\'s pinned label, else its prompt on one line, cut at 80 characters', () => {
+  const titleOf = (tab) => {
+    const [session] = sessionsOf({ activeTab: 'board', activeTabId: tab.tabId, tabsState: [tab] });
+    return session.title;
+  };
+  const tab = (messages, extra = {}) => ({ tabId: 'A', title: '', status: 'done', chatState: { messages }, ...extra });
+  // the whole prompt, not the 30 characters the tab header keeps
+  const prompt = 'Let customers export their invoices as PDF from the billing page';
+  assert.equal(titleOf(tab([asked(prompt)], { title: prompt.slice(0, 30) })), prompt);
+  assert.equal(titleOf(tab([asked('Line one\n\n  line two\tand three  ')])), 'Line one line two and three');
+  // a tab opened with a label of its own (a split, an import) keeps it
+  assert.equal(titleOf(tab([asked('Split this task into subtasks: …')], { title: 'Split TPT12', titlePinned: true })), 'Split TPT12');
+  assert.equal(titleOf(tab([asked('The prompt')], { title: '', titlePinned: true })), 'The prompt', 'an empty pinned label names nothing');
+  // the cap
+  const exact = 'a'.repeat(80);
+  assert.equal(titleOf(tab([asked(exact)])), exact);
+  assert.equal(titleOf(tab([asked(`${exact}b`)])), `${exact}…`);
+  assert.equal(titleOf(tab([asked(`${'a'.repeat(79)} ${'b'.repeat(40)}`)])), `${'a'.repeat(79)}…`, 'no space before the ellipsis');
+  const huge = titleOf(tab([asked('word '.repeat(400000))]));
+  assert.equal(huge.length <= 81 && huge.endsWith('…'), true, 'a pasted document is cut like any other prompt');
+  // the first message that says something
+  assert.equal(titleOf(tab([answered(), asked(''), asked('The real prompt')])), 'The real prompt');
+  // nothing to name it by: the tab's own title, else none — the row then shows its placeholder
+  assert.equal(titleOf(tab([answered()], { title: 'Imported' })), 'Imported');
+  assert.equal(titleOf(tab([asked('   \n ')], { title: 'Imported' })), 'Imported');
+  assert.equal(titleOf(tab([answered()])), '');
+  assert.equal(titleOf({ tabId: 'A', status: 'done', chatState: {} }), '');
+});
+
+// (TPT9618) The composer's File control writes an image as "![name](url)" and a file as
+// "[name](url)": a prompt that starts with an attachment starts with its markdown.
+test('template.html: a session\'s title reads its prompt as the user does — attached images left out, attached files by name', () => {
+  const titleOf = (content, extra = {}) => {
+    const tab = { tabId: 'A', title: '', status: 'done', chatState: { messages: [asked(content)] }, ...extra };
+    return sessionsOf({ activeTab: 'board', activeTabId: 'A', tabsState: [tab] })[0].title;
+  };
+  const image = '![img](https://web.tipatask.com/api/projects/2/images/539)';
+  const file = '[invoice-spec.pdf](https://web.tipatask.com/api/projects/2/files/77)';
+  // a prompt that starts with an image
+  assert.equal(titleOf(`${image} Let in-progress new objective chat button have same size`),
+    'Let in-progress new objective chat button have same size');
+  assert.equal(titleOf(`${image}\n\n${image}\nCompare the two screenshots`), 'Compare the two screenshots');
+  // one that starts with a file
+  assert.equal(titleOf(`${file} Build the export this spec describes`), 'invoice-spec.pdf Build the export this spec describes');
+  // an image between words keeps them apart, as it stands on a line of its own
+  assert.equal(titleOf(`Make this${image}look like the mockup`), 'Make this look like the mockup');
+  // one that is only an image: the attachment's label, the first one that says something
+  assert.equal(titleOf(image), 'img');
+  assert.equal(titleOf(`  ${image.replace('img', '')}\n![Billing page.png](https://web.tipatask.com/api/projects/2/images/540)\n${image}\n`),
+    'Billing page.png');
+  // nothing names it: the tab's own title, else none — the row then shows its placeholder
+  assert.equal(titleOf('![](https://web.tipatask.com/api/projects/2/images/539)', { title: 'Imported' }), 'Imported');
+  assert.equal(titleOf('![ ](https://web.tipatask.com/api/projects/2/images/539)'), '');
+  // the cap counts what the row shows, not the markdown in front of it
+  assert.equal(titleOf(`${image} ${'a'.repeat(80)}`), 'a'.repeat(80));
+  assert.equal(titleOf(`${image} ${'a'.repeat(80)}b`), `${'a'.repeat(80)}…`);
+  // a tab opened with a label of its own still keeps it
+  assert.equal(titleOf(`${image} Split this task`, { title: 'Split TPT12', titlePinned: true }), 'Split TPT12');
+  // a pasted document or an imported e-mail full of brackets is read in one pass, where a pattern
+  // that backtracks reads the rest of the second of these again from every "["
+  assert.equal(titleOf('[]'.repeat(200000)), `${'[]'.repeat(40)}…`);
+  assert.equal(titleOf(`${'['.repeat(200000)}](x`), `${'['.repeat(80)}…`);
+  assert.equal(titleOf(`${image} `.repeat(50000)), 'img');
+});
+
+test('the rows follow the objective\'s tabs through the left menu\'s sync; the Create item\'s marks stay as they were', () => {
+  const { page, fromState, marks, icon } = navHarness();
+  const plus = icon().firstElementChild;
+  const shown = () => rows().map(el => [el.dataset.sessionId, el.dataset.state || '', el.classList.contains('is-current') ? 'current' : '']);
+  // (TPT9601) New Objective says nothing of any session, and is the current item only while the
+  // modal is on the new-objective prompt.
+  const entrySays = () => described(entry('objective'));
+  const entryCurrent = () => entry('objective').classList.contains('is-current');
+  const hint = i18n.t('nav.objectiveSub');
+  const named = () => trigger().getAttribute('aria-label');
+
+  // No objective yet: the menu is the two entries.
+  fromState();
+  assert.equal(rows().length, 0);
+  assert.equal(group().hidden, true);
+  assert.equal(entryCurrent(), false, 'the Create modal is closed');
+
+  // The New Objective form is open and nothing is submitted: still no row, and the entry is current.
+  page.tabsState = [sessionTab('A', null)];
+  page.activeTabId = 'A';
+  page.activeTab = 'objective';
+  fromState();
+  assert.equal(rows().length, 0);
+  assert.equal(entryCurrent(), true, 'the modal is on the new-objective prompt');
+
+  // The prompt is submitted: a row, running and current; the Create item spins.
+  page.tabsState[0] = sessionTab('A', [asked('Add a billing webhook')], { status: 'streaming' });
+  fromState();
+  assert.deepEqual(shown(), [['A', 'running', 'current']]);
+  assert.equal(row('A').querySelector('.create-flyout-session-title').textContent, 'Add a billing webhook');
+  assert.deepEqual(marks(), { arc: true, running: false, dot: false });
+  assert.deepEqual([entrySays(), entryCurrent()], [hint, false],
+    'a session is on screen now: its row says it runs and is current, New Objective neither');
+  const rowA = row('A');
+
+  // The modal is closed while it plans: the row is no longer current.
+  page.activeTab = 'board';
+  fromState();
+  assert.deepEqual(shown(), [['A', 'running', '']]);
+  assert.deepEqual([marks(), named()], [{ arc: true, running: true, dot: false }, i18n.t('nav.createRunning')]);
+
+  // Its proposals land: the row turns ready, in place; the Create item shows its dot.
+  page.tabsState[0].status = 'done';
+  page.tabsState[0].chatState.messages.push(proposals());
+  fromState();
+  assert.deepEqual(shown(), [['A', 'ready', '']]);
+  assert.equal(is(row('A'), rowA), true, 'the same button: a pointer or the keyboard resting on it is not disturbed');
+  assert.deepEqual([marks(), named()], [{ arc: false, running: false, dot: true }, i18n.t('nav.createReady')]);
+  assert.equal(entrySays(), hint);
+
+  // A second session starts planning: each row shows its own state, the Create item the arc alone.
+  page.tabsState.push(sessionTab('B', [asked('Fix the login redirect')], { status: 'streaming' }));
+  fromState();
+  assert.deepEqual(shown(), [['A', 'ready', ''], ['B', 'running', '']]);
+  assert.deepEqual(marks(), { arc: true, running: true, dot: false }, 'a running turn comes first: no dot beside the arc');
+  assert.equal(entrySays(), hint);
+
+  // (TPT9601) New Objective is picked while one plan waits and one runs: the modal opens on a new
+  // prompt tab. Neither session is touched — each row keeps its state, neither is current — and
+  // the entry is the current item.
+  page.tabsState.push(sessionTab('C', null));
+  page.activeTab = 'objective';
+  page.activeTabId = 'C';
+  fromState();
+  assert.deepEqual(shown(), [['A', 'ready', ''], ['B', 'running', '']]);
+  assert.equal(entryCurrent(), true);
+  assert.deepEqual(marks(), { arc: true, running: false, dot: false });
+
+  // The first session is opened from its row (openCreateMode() marks it seen): current, and
+  // (TPT9629) still ready — its row shows the tick its tab header does; the Create item, no dot.
+  page.activeTabId = 'A';
+  page.tabsState[0].chatState.tickSeen = true;
+  fromState();
+  assert.deepEqual(shown(), [['A', 'ready', 'current'], ['B', 'running', '']]);
+  assert.equal(row('A').querySelector('.create-flyout-session-mark').textContent, SESSION_TICK);
+  assert.equal(entryCurrent(), false);
+  assert.deepEqual(marks(), { arc: true, running: false, dot: false });
+
+  // Its tasks are saved: the tab is gone, and so is the row. The other row is the same button.
+  const rowB = row('B');
+  page.tabsState.splice(0, 1);
+  page.activeTabId = 'B';
+  page.activeTab = 'board';
+  fromState();
+  assert.deepEqual(shown(), [['B', 'running', '']]);
+  assert.equal(rowA.isConnected, false);
+  assert.equal(is(row('B'), rowB), true);
+
+  // The last session is closed: the rows are gone and the Create item is at rest.
+  page.tabsState = [];
+  page.activeTabId = null;
+  fromState();
+  assert.equal(rows().length, 0);
+  assert.equal(group().hidden, true);
+  assert.deepEqual([marks(), named(), entrySays(), entryCurrent()],
+    [{ arc: false, running: false, dot: false }, i18n.t('nav.create'), hint, false]);
+  assert.equal(is(icon().firstElementChild, plus) && icon().childElementCount === 1, true, 'the + icon is untouched throughout');
+});
+
+// (TPT9601) The other New Objective controls follow the entry's rule: the empty board's Create
+// Objective and a new project's first-open prompt (openNewObjectiveForm()), and the burger menu's
+// Objective item.
+
+test('the New Objective form opens on the new-objective prompt, beside a session that runs or waits', async () => {
+  const h = pickHarness({ tab: 'board' });
+  const session = h.state.chatState;
+  const opened = h.context.openNewObjectiveForm({ focus: true });
+  assert.deepEqual(h.calls.prompts, [{ tab: 'board', renders: 0 }], 'the prompt becomes the active tab before anything renders');
+  assert.equal(h.state.activeTab, 'objective');
+  assert.equal(h.state.activeTabId, 'tab-prompt');
+  assert.equal(h.state.chatState, null);
+  assert.equal(session.tickSeen, false, 'the session is not marked seen');
+  assert.deepEqual(h.calls.dismissed, [], 'and keeps its "Objective complete" card');
+  assert.deepEqual(h.calls.stored, [['todo-active-new-form', 'objective']]);
+  assert.equal(h.calls.renders.length, 1);
+  assert.deepEqual(plain(h.calls.renders[0]), { options: { scrollToTop: true }, tab: 'objective' });
+  assert.deepEqual(h.calls.composerFocus, [], 'the caret waits for the render');
+  await h.finishRender();
+  await opened;
+  assert.deepEqual(plain(h.calls.composerFocus), [{ options: { preventScroll: true }, tab: 'objective', renders: 1 }]);
+
+  // the empty board's CTA asks for no caret
+  const cta = pickHarness({ tab: 'board', chat: false });
+  const done = cta.context.openNewObjectiveForm();
+  assert.equal(cta.state.activeTab, 'objective');
+  assert.equal(cta.calls.renders.length, 1);
+  await cta.finishRender();
+  await done;
+  assert.deepEqual(cta.calls.composerFocus, []);
+});
+
+test('the New Objective form with every tab holding a session and no room for one more opens nothing', async () => {
+  const h = pickHarness({ tab: 'board', full: true });
+  const session = h.state.chatState;
+  await h.context.openNewObjectiveForm({ focus: true });
+  assert.equal(h.calls.prompts.length, 1);
+  assert.equal(h.state.activeTab, 'board');
+  assert.equal(h.state.activeTabId, 'tab-1');
+  assert.equal(h.state.chatState, session);
+  assert.deepEqual(h.calls.renders, []);
+  assert.deepEqual(h.calls.stored, []);
+  assert.deepEqual(h.calls.composerFocus, []);
+});
+
+test('template.html: the burger menu\'s Objective item is a New Objective pick; its Create item reopens the modal as it was', () => {
+  const at = templateSrc.indexOf("app.querySelectorAll('.mobile-menu-item').forEach(btn => {");
+  assert.notEqual(at, -1, 'the burger menu\'s item handler exists');
+  const end = templateSrc.indexOf('\n  });\n', at);
+  assert.notEqual(end, -1);
+  const handler = templateSrc.slice(at, end).replace(/^\s*\/\/.*$/gm, '');
+  // Objective: the prompt, or nothing when there is no room for one — and no session is touched
+  assert.match(handler, /\} else \{\s*if \(tab === 'objective' && !showNewObjectivePrompt\(\)\) \{\s*toggleMobileMenu\(false\);\s*return;\s*\}\s*state\.activeTab = tab;\s*\}/);
+  const [create, rest] = handler.split('} else {');
+  assert.equal(/tickSeen|dismissObjectiveNotification|showObjectiveSession/.test(rest), false,
+    'the Objective item marks no session seen and dismisses no card');
+  // Create: the mode the modal was last in, on the objective tab that was active — whose session
+  // is seen, and its card dismissed, only when the objective is the mode that opens
+  assert.match(create, /if \(tab === 'new'\) \{\s*if \(!isNewSection\) \{[\s\S]*?\}\s*if \(state\.activeTab === 'objective'\) \{\s*if \(state\.chatState\) state\.chatState\.tickSeen = true;\s*if \(state\.activeTabId\) dismissObjectiveNotification\(state\.activeTabId\);\s*\}\s*$/);
+  assert.equal((create.match(/tickSeen = /g) || []).length, 1);
+  assert.equal((create.match(/dismissObjectiveNotification\(/g) || []).length, 1);
+  assert.equal(create.includes('showNewObjectivePrompt'), false);
+  // every New Objective control goes through the one helper: the flyout's entry, the shared
+  // opener of the empty board and the first-open prompt, and this menu's item
+  assert.equal((templateSrc.match(/showNewObjectivePrompt\(\)/g) || []).length, 3);
+  assert.match(templateFunction('openNewObjectiveForm'), /^async function openNewObjectiveForm\(\{ focus = false \} = \{\}\) \{\n  if \(!showNewObjectivePrompt\(\)\) return;\n  state\.activeTab = 'objective';/);
+});
+
+test('template.html: the rows are synced from the objective\'s tabs, and a row\'s pick reaches the tab switch', () => {
+  const nav = extractFunctionBody(templateSrc, 'syncLeftNavPanel');
+  assert.match(nav, /createFlyout\.syncCreateFlyout\(\{[^}]*\bsessions: getObjectiveSessions\(isNewSection\),\s*\}\);/);
+  // one handler for entries and rows: the flyout passes a row's session id as the second argument
+  assert.match(nav, /createFlyout\.mountCreateFlyout\(\{\s*trigger: panel\.querySelector\('\[data-section="new"\]'\),\s*onSelect: openCreateMode,\s*\}\);/);
+  const pick = extractFunctionBody(templateSrc, 'openCreateMode');
+  assert.match(pick, /^function openCreateMode\(mode, sessionId\) \{/);
+  assert.match(pick, /leaveTaskSurfacesForNav\(\(\) => openCreateMode\(next, sessionId\)\)/, 'a pick retried after the workspace closes keeps its session');
+  // the tab the pick names — the row's session, else (TPT9601) the new-objective prompt — is made
+  // the active tab before the pick decides between "already showing" and a render
+  assert.match(pick, /if \(next === 'objective'\) \{[\s\S]*?if \(sessionId && showObjectiveSession\(sessionId\)\) \{\s*if \(state\.chatState\) state\.chatState\.tickSeen = true;\s*\} else if \(!showNewObjectivePrompt\(\)\) \{[\s\S]{0,260}?return;\s*\}\s*\}\s*const alreadyShown = state\.activeTab === next;/);
+  assert.equal((pick.match(/showObjectiveSession\(/g) || []).length, 1);
+  assert.equal((pick.match(/showNewObjectivePrompt\(/g) || []).length, 1);
+  assert.equal((pick.match(/tickSeen = /g) || []).length, 1, 'only a session row\'s pick marks a session seen');
+  assert.match(templateSrc, /const \{[^}]*\bshowObjectiveSession,[^}]*\} = chatUI;/);
+  assert.match(templateSrc, /const \{[^}]*\bshowNewObjectivePrompt,[^}]*\} = chatUI;/);
+  assert.match(read('chat-ui.js'), /^export function showObjectiveSession\(tabId\) \{/m);
+  assert.match(read('chat-ui.js'), /^export function showNewObjectivePrompt\(\) \{/m);
+});
+
 test('no Objective / Task tab strip is rendered, bound or styled anywhere', () => {
   for (const file of ['template.html', 'chat-ui.js', 'task-board.js', 'composer-header.js', 'chat-task-preview.js', 'objective-modal.js']) {
     const src = read(file);
@@ -1206,7 +2271,7 @@ test('styles.css: the menu never leaves the window', () => {
   assert.match(card, /width: max-content;/);
   assert.equal(/white-space:\s*nowrap/.test(rule('.create-flyout-label') + rule('.create-flyout-hint') + rule('.create-flyout-item')), false,
     'entries wrap in a narrow window');
-  assert.match(rule('.create-flyout-item'), /grid-template-columns: auto minmax\(0, 1fr\) auto;/);
+  assert.match(rule('.create-flyout-item'), /grid-template-columns: auto minmax\(0, 1fr\);/);
 });
 
 test('styles.css: the menu shows above every surface that leaves the left menu uncovered', () => {
@@ -1242,8 +2307,9 @@ test('styles.css: the menu is painted from the palette, with the accent tokens m
   assert.match(rule('.create-flyout-item:focus-visible'), /outline: 2px solid var\(--c-primary-border\);/);
   assert.match(block, /\.create-flyout-item\.is-current,\s*\.create-flyout-item\.is-current:hover,\s*\.create-flyout-item\.is-current:focus \{\s*background-color: var\(--left-nav-active-bg\);\s*box-shadow: inset 3px 0 0 var\(--left-nav-active-fg\);/);
   assert.match(rule('.create-flyout-item.is-current .create-flyout-label'), /color: var\(--left-nav-active-fg\);/);
-  assert.match(rule('.create-flyout-status'), /color: var\(--c-primary-text\);/);
-  assert.match(rule('.create-flyout-status[data-state="ready"]'), /color: var\(--c-success\);/);
+  // (TPT9601) an entry has no status to paint: a session's state is on its row
+  assert.equal(css.includes('create-flyout-status'), false);
+  assert.match(rule('.create-flyout-item'), /grid-template-areas:\s*"icon label"\s*"icon hint";/);
   assert.match(block, /@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?animation: none;/);
   assert.match(block, /@media \(forced-colors: active\) \{\s*\.create-flyout-item\.is-current \{\s*outline: 1px solid Highlight;/);
 
@@ -1258,6 +2324,106 @@ test('styles.css: the Create item shows it opens a menu, and only while its labe
   assert.match(css, /body\.left-nav-collapsed \.left-nav-label,\s*body\.left-nav-collapsed \.left-nav-chevron \{\s*display: none;\s*\}/);
   assert.match(css, /@media \(max-width: 768px\) \{\s*\.create-flyout \{ --create-flyout-rail: 56px; \}\s*\.left-nav-chevron \{ display: none; \}\s*\}/);
   assert.match(rule('.left-nav-btn[aria-expanded="true"]:not(.active)'), /background-color: var\(--left-nav-btn-state-bg\);/);
+});
+
+// (TPT9600) The session rows under New Objective.
+test('styles.css: a session row is an entry\'s size, one indented line in the entries\' own colours', () => {
+  const start = css.indexOf('/* ── Create flyout (TPT9390) ──');
+  const end = css.indexOf('.sidebar-toggle {');
+  assert.ok(start > 0 && end > start);
+  const block = css.slice(start, end).replace(/\/\*[\s\S]*?\*\//g, '');
+  const value = (body, property) => new RegExp(`(?:^|[;\\s])${property}:\\s*([^;]+);`).exec(body)?.[1];
+
+  // indented to the entries' text column: the first column is their icon tile, the gap is
+  // theirs, and the mark is centred where the icon is
+  const row = rule('.create-flyout-session');
+  const item = rule('.create-flyout-item');
+  const icon = rule('.create-flyout-icon');
+  const tile = value(icon, 'width');
+  assert.equal(tile, '2.1rem');
+  assert.equal(value(row, 'grid-template-columns'), `${tile} minmax(0, 1fr)`);
+  assert.equal(value(row, 'column-gap'), value(item, 'column-gap'));
+  assert.match(rule('.create-flyout-session-mark'), /justify-self: center;/);
+  assert.match(row, /align-items: center;/, 'the mark and the title sit in the middle of the row\'s height');
+  assert.equal(parseFloat(value(row, 'font-size')) < parseFloat(value(rule('.create-flyout-label'), 'font-size')), true,
+    'a row is quieter than the entry it belongs to');
+
+  // (TPT9616) an entry's size: its padding, its corners, and its height — one token both take
+  // as their least height, so the row and the entries come out exactly the same height
+  assert.equal(value(row, 'padding'), value(item, 'padding'), 'the same padding as an entry, on all four sides');
+  assert.equal(value(row, 'border-radius'), value(item, 'border-radius'));
+  assert.equal(value(row, 'min-height'), 'var(--create-flyout-item-height)');
+  assert.equal(value(item, 'min-height'), 'var(--create-flyout-item-height)');
+  // the token is an entry's own height while its label and hint take a line each: the block
+  // padding around the taller of the icon tile and label line + gap + hint line — built from the
+  // entry's rules, so a change to any of those numbers that leaves the token behind fails here
+  const [padTop, , padBottom] = value(item, 'padding').split(' ');
+  assert.equal(padTop, padBottom, 'an entry is padded alike above and below');
+  const label = rule('.create-flyout-label');
+  const hint = rule('.create-flyout-hint');
+  assert.equal(value(icon, 'height'), tile, 'the icon tile is square');
+  assert.equal(value(rule('.create-flyout-menu'), '--create-flyout-item-height'),
+    `calc(2 * ${padTop} + max(${value(icon, 'height')}, ${value(label, 'font-size')} * ${value(label, 'line-height')}`
+    + ` + ${value(item, 'row-gap')} + ${value(hint, 'font-size')} * ${value(hint, 'line-height')}))`);
+  assert.equal(value(row, 'height'), undefined, 'a least height, never a fixed one');
+
+  // one line, cut with an ellipsis; a long title never widens the menu or pushes New Task around
+  assert.match(rule('.create-flyout-session-title'), /overflow: hidden;\s*white-space: nowrap;\s*text-overflow: ellipsis;/);
+  assert.match(row, /minmax\(0, 1fr\)/, 'the title column may shrink below its text');
+  assert.match(rule('.create-flyout-sessions'), /contain: inline-size;/);
+  assert.match(rule('.create-flyout-sessions'), /display: flex;\s*flex-direction: column;\s*gap: 2px;\s*flex-shrink: 0;/);
+  assert.match(block, /\.create-flyout-sessions\[hidden\] \{ display: none; \}/, 'display: flex would otherwise show the empty group');
+  assert.match(rule('.create-flyout-menu:has(.create-flyout-session)'),
+    /min-width: min\(15rem, calc\(100vw - var\(--create-flyout-rail\) - 14px\)\);/,
+    'room for a readable title in a language with short entry texts, and never past the window');
+  assert.match(row, /flex-shrink: 0;/, 'in a short window the menu scrolls; rows are not squeezed');
+
+  // the entries' grounds and rings, token for token
+  assert.match(row, /background-color: transparent;\s*color: var\(--c-text\);/);
+  assert.match(row, /border: 0;/);
+  assert.match(block, /\.create-flyout-session:hover,\s*\.create-flyout-session:focus \{\s*background-color: var\(--left-nav-btn-state-bg\);/);
+  assert.equal(rule('.create-flyout-session:focus-visible').replace(/\s+/g, ' ').trim(),
+    rule('.create-flyout-item:focus-visible').replace(/\s+/g, ' ').trim(), 'the same keyboard ring as an entry');
+  assert.match(block, /\.create-flyout-session\.is-current,\s*\.create-flyout-session\.is-current:hover,\s*\.create-flyout-session\.is-current:focus \{\s*background-color: var\(--left-nav-active-bg\);\s*box-shadow: inset 3px 0 0 var\(--left-nav-active-fg\);/);
+  assert.match(rule('.create-flyout-session.is-current .create-flyout-session-title'), /color: var\(--left-nav-active-fg\);/);
+
+  // the mark: a plain ring, a spinner while the plan runs, a dot once proposals wait
+  const ring = rule('.create-flyout-session-mark');
+  assert.match(ring, /border: 1\.5px solid currentColor;\s*border-radius: 50%;\s*color: var\(--c-text-secondary\);/);
+  const spinner = rule('.create-flyout-session[data-state="running"] .create-flyout-session-mark');
+  assert.match(spinner, /border-top-color: currentColor;\s*color: var\(--c-primary-text\);\s*animation: spin 0\.8s linear infinite;/);
+  assert.match(css, /@keyframes spin \{/);
+  // (TPT9629) ready: the tab's tick — the same token, weight and size as .chat-tab-tick, no ring
+  const tick = rule('.create-flyout-session[data-state="ready"] .create-flyout-session-mark');
+  assert.match(tick, /width: auto;\s*height: auto;\s*border: 0;\s*border-radius: 0;\s*color: var\(--c-success\);\s*font-weight: 700;\s*font-size: 0\.75rem;\s*line-height: 1;/);
+  assert.equal(/background/.test(tick), false, 'a glyph, not a filled dot');
+  assert.match(rule('.chat-tab-tick'), /color: var\(--c-success\); font-weight: 700; font-size: 0\.75rem;/);
+
+  // reduced motion: no spinning, no fade; forced colours: the marks and the current row stay visible
+  const media = (query) => {
+    const at = block.indexOf(`@media (${query}) {`);
+    assert.ok(at >= 0, `the flyout has a ${query} block`);
+    const next = block.indexOf('@media', at + 1);
+    return block.slice(at, next < 0 ? block.length : next);
+  };
+  const calm = media('prefers-reduced-motion: reduce');
+  assert.match(calm, /\.create-flyout-session\[data-state="running"\] \.create-flyout-session-mark \{ animation: none; \}/);
+  assert.match(calm, /\.create-flyout-session \{ transition: none; \}/);
+  const forced = media('forced-colors: active');
+  assert.match(forced, /\.create-flyout-session\.is-current \{\s*outline: 1px solid Highlight;\s*outline-offset: -3px;\s*\}/);
+  assert.match(forced, /\.create-flyout-session:focus-visible \{\s*outline: 2px solid Highlight;\s*outline-offset: -2px;\s*\}/);
+  assert.match(forced, /\.create-flyout-session-mark \{\s*forced-color-adjust: none;\s*color: ButtonText;\s*\}/);
+  assert.match(forced, /\.create-flyout-session\[data-state="running"\] \.create-flyout-session-mark \{\s*border-color: transparent;\s*border-top-color: Highlight;\s*\}/);
+  assert.match(forced, /\.create-flyout-session\[data-state="ready"\] \.create-flyout-session-mark \{\s*color: Highlight;\s*\}/);
+
+  // a project's brand colours mark the current row with the same secondary accent as the entry
+  const bar = css.indexOf('box-shadow: inset 3px 0 0 var(--c-accent-2-border);');
+  assert.ok(bar > 0, 'the brand-accent selection bar rule');
+  const open = css.lastIndexOf('{', bar);
+  const marked = css.slice(css.lastIndexOf('}', open) + 1, open).replace(/\/\*[\s\S]*?\*\//g, '')
+    .split(',').map(selector => selector.trim());
+  assert.equal(marked.includes('html[data-brand-accents] .create-flyout-item.is-current'), true);
+  assert.equal(marked.includes('html[data-brand-accents] .create-flyout-session.is-current'), true);
 });
 
 // ── Palette arithmetic ──────────────────────────────────────────────────────────────────────
@@ -1323,19 +2489,15 @@ function paletteSet() {
 }
 
 test('flyout and heading text clear AA on every ground they sit on, in every palette', () => {
-  const { root, dark, darkIds, palettes } = paletteSet();
+  const { palettes } = paletteSet();
   const activeBgPercent = mixPercent('--left-nav-active-bg', block(':root'));
-  const accentPercent = { light: mixPercent('--c-primary-text', block(':root')), dark: mixPercent('--c-primary-text', block('\\.theme-dark')) };
 
   for (const { id, values } of palettes) {
-    const isDark = darkIds.has(id);
     const card = rgb(values['--c-bg-card']);
     const page = rgb(values['--c-bg']);
     const primary = rgb(values['--c-primary']);
     const text = rgb(values['--c-text']);
     const secondary = rgb(values['--c-text-secondary']);
-    const success = rgb((isDark ? dark : root)['--c-success']);
-    const accentText = mix(primary, text, isDark ? accentPercent.dark : accentPercent.light);
     const grounds = {
       card,
       'hover tint': over(values['--c-primary-light'], card),
@@ -1345,11 +2507,7 @@ test('flyout and heading text clear AA on every ground they sit on, in every pal
       const ratio = contrast(fg, bg);
       assert.ok(ratio >= 4.5, `${id}: ${name} on ${ground} is ${ratio.toFixed(2)}:1; expected at least 4.5:1`);
     };
-    for (const [ground, bg] of Object.entries(grounds)) {
-      need('the hint (--c-text-secondary)', secondary, bg, ground);
-      need('"Ready to review" (--c-success)', success, bg, ground);
-      need('"Planning…" (--c-primary-text)', accentText, bg, ground);
-    }
+    for (const [ground, bg] of Object.entries(grounds)) need('the hint (--c-text-secondary)', secondary, bg, ground);
     need('the label (--c-text)', text, grounds.card, 'card');
     need('the label (--c-text)', text, grounds['hover tint'], 'hover tint');
     // the Create modal's heading row sits on the page colour
@@ -1385,4 +2543,89 @@ test('the Create item\'s arc and dot clear 3:1 on every ground they sit on, in e
     need('the dot (--c-success)', dot, 'card');
     need('the dot (--c-success)', dot, 'hover tint');
   }
+});
+
+// (TPT9600) A row's title is text (4.5:1) and its mark a graphic (3:1). Each is checked in the
+// colour its own rule names, on every ground a row shows: the card, the hover and keyboard tint,
+// and the tint of the session the Create modal is showing.
+test('a session row\'s title and mark clear AA on every ground the row shows, in every palette', () => {
+  const colourToken = selector => /(?:^|[;\s])color: var\((--[\w-]+)\);/.exec(rule(selector))?.[1];
+  assert.deepEqual({
+    title: colourToken('.create-flyout-session'),
+    currentTitle: colourToken('.create-flyout-session.is-current .create-flyout-session-title'),
+    ring: colourToken('.create-flyout-session-mark'),
+    spinner: colourToken('.create-flyout-session[data-state="running"] .create-flyout-session-mark'),
+    dot: colourToken('.create-flyout-session[data-state="ready"] .create-flyout-session-mark'),
+  }, {
+    title: '--c-text', currentTitle: '--left-nav-active-fg', ring: '--c-text-secondary',
+    spinner: '--c-primary-text', dot: '--c-success',
+  }, 'the colours the arithmetic below is done for');
+
+  const { root, dark, darkIds, palettes } = paletteSet();
+  const percent = name => ({ light: mixPercent(name, block(':root')), dark: mixPercent(name, block('\\.theme-dark')) });
+  const activeBgPercent = mixPercent('--left-nav-active-bg', block(':root'));
+  const activeFgPercent = percent('--left-nav-active-fg');
+  const accentPercent = percent('--c-primary-text');
+  let checked = 0;
+  for (const { id, values } of palettes) {
+    const isDark = darkIds.has(id);
+    const theme = isDark ? 'dark' : 'light';
+    const card = rgb(values['--c-bg-card']);
+    const primary = rgb(values['--c-primary']);
+    const text = rgb(values['--c-text']);
+    const grounds = {
+      card,
+      'hover tint': over(values['--c-primary-light'], card),
+      'current row': mix(primary, card, activeBgPercent),
+    };
+    const need = (name, fg, ground, least) => {
+      const ratio = contrast(fg, grounds[ground]);
+      assert.ok(ratio >= least, `${id}: ${name} on ${ground} is ${ratio.toFixed(2)}:1; expected at least ${least}:1`);
+      checked++;
+    };
+    need('the title (--c-text)', text, 'card', 4.5);
+    need('the title (--c-text)', text, 'hover tint', 4.5);
+    need('the current row\'s title (--left-nav-active-fg)', mix(primary, text, activeFgPercent[theme]), 'current row', 4.5);
+    const marks = {
+      'the ring (--c-text-secondary)': rgb(values['--c-text-secondary']),
+      'the spinner (--c-primary-text)': mix(primary, text, accentPercent[theme]),
+      'the ready dot (--c-success)': rgb((isDark ? dark : root)['--c-success']),
+    };
+    for (const [name, colour] of Object.entries(marks)) {
+      for (const ground of Object.keys(grounds)) need(name, colour, ground, 3);
+    }
+  }
+  assert.equal(checked, palettes.length * 12);
+});
+
+// (TPT9601) A session's ready dot on its tab header in the Create modal is the dot of its row
+// here, on the modal's own ground. The tab on screen never carries it (chat-ui.js tabMark();
+// chat-tab-navigation.test.js), so the dot meets the panel's --c-bg and the hover tint a tab that
+// is not selected takes. A graphic: 3:1.
+test('a session tab\'s ready dot is its row\'s dot, and clears 3:1 on the Create modal in every palette', () => {
+  const rules = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  const dot = rule('.chat-tab-ready');
+  assert.match(dot, /flex-shrink: 0;\s*width: 8px;\s*height: 8px;\s*border-radius: 50%;\s*background-color: var\(--c-success\);/);
+  assert.match(rule('.create-flyout-session[data-state="ready"] .create-flyout-session-mark'), /color: var\(--c-success\);/, 'the same token as the row\'s dot');
+  assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(dot), false, 'no hard-coded hex colour');
+  // forced colours drop background colours: the dot keeps one of its own
+  assert.match(rules, /@media \(forced-colors: active\) \{\s*\.chat-tab-ready \{\s*forced-color-adjust: none;\s*background-color: Highlight;\s*\}\s*\}/);
+  // the grounds the arithmetic below is done for
+  assert.match(rule('.objective-modal-panel'), /background: var\(--c-bg\);/);
+  assert.match(rule('.chat-tab'), /background: transparent;/);
+  assert.match(rules, /\.chat-tab:hover \{ background: var\(--c-primary-lighter\);/);
+
+  const { root, dark, darkIds, palettes } = paletteSet();
+  let checked = 0;
+  for (const { id, values } of palettes) {
+    const success = rgb((darkIds.has(id) ? dark : root)['--c-success']);
+    const page = rgb(values['--c-bg']);
+    const grounds = { 'the modal': page, 'a tab under the pointer': over(values['--c-primary-lighter'], page) };
+    for (const [ground, bg] of Object.entries(grounds)) {
+      const ratio = contrast(success, bg);
+      assert.ok(ratio >= 3, `${id}: the ready dot (--c-success) on ${ground} is ${ratio.toFixed(2)}:1; expected at least 3:1`);
+      checked++;
+    }
+  }
+  assert.equal(checked, palettes.length * 2);
 });

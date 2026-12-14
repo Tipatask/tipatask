@@ -131,7 +131,7 @@ test('parent cards expose regular Start and open their own terminal with the pin
 test('unpinned parent uses the regular agent selection modal', async () => {
   const selected = [];
   state.availableAgents = ['claude', 'codex']; state.sessionAgent = null;
-  cards.registerCardCallbacks({ onOpenTerminal: (...args) => opened.push(args), onOpenAgentSelectorModal: (...args) => selected.push(args) });
+  cards.registerCardCallbacks({ onOpenTerminal: (...args) => opened.push(args), onOpenAgentSelectorModal: (...args) => { selected.push(args); } });
   await cards.startTaskById('P2', {}, { id: 'P2', title: 'Choose provider', status: 'pending', isObjective: true });
   assert.equal(selected.length, 1);
   assert.equal(selected[0][0], 'P2');

@@ -19,12 +19,13 @@ test('Objective reply files stay inside Create across streaming, restoration and
   const reads = [];
   const checkout = '/api/project/file-preview?path=reports%2Fbrief.pdf';
   const upload = '/api/files/2/7';
+  const draftPdf = '/api/files/1/17';
   const revision = '/api/projects/2/files/artifacts/9/revisions/3/content';
   window.fetch = async (url, options) => {
-    if ([checkout, upload, revision, '/api/images/2/1', '/api/project/file-preview?path=missing.txt'].includes(url)) {
+    if ([draftPdf, checkout, upload, revision, '/api/images/2/1', '/api/project/file-preview?path=missing.txt'].includes(url)) {
       reads.push({ url, options });
       if (url === checkout) return Response.json({ kind: 'pdf', content: btoa('%PDF') });
-      if (url === upload) return new Response('%PDF', { headers: { 'Content-Type': 'application/pdf' } });
+      if (url === upload || url === draftPdf) return new Response('%PDF', { headers: { 'Content-Type': 'application/pdf' } });
       if (url === revision) return new Response('# Revision three', { headers: { 'X-Tipatask-Preview-Type': 'text/markdown' } });
       if (url.includes('/images/')) return new Response('image', { headers: { 'Content-Type': 'image/png' } });
       return new Response(null, { status: 404 });
@@ -47,18 +48,38 @@ test('Objective reply files stay inside Create across streaming, restoration and
   state.activeTab = 'objective';
   state.activeTabId = 'one';
   const reply = { role: 'assistant', content: '', streaming: true };
-  state.chatState = { taskId: 'one', messages: [reply] };
   const body = modal.openObjectiveModal().body;
   const repaint = () => {
     modal.renderObjectiveModalBody(body, chat.renderObjectiveContent());
     chat.attachChatHandlers();
   };
+  const drafted = '[report.pdf](https://api.example/api/projects/1/files/17)';
+  const panel = () => body.querySelector('.preview-drawer-panel:not([hidden])');
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  state.chatState = null;
+  repaint();
+  const input = body.querySelector('#chat-input');
+  input.value = drafted;
+  input.dispatchEvent(new window.Event('input'));
+  body.querySelector('.attachment-tile--file button.attachment-tile-text').click();
+  await settle();
+  assert.equal(panel().querySelector('iframe')?.title, 'report.pdf');
+  assert.equal(input.value, drafted);
+  body.querySelector('.attachment-tile-remove').click();
+  assert.equal(input.value, '');
+  body.querySelector('.preview-drawer-close').click();
+  assert.equal(panel(), null);
+  state.chatState = { taskId: 'one', messages: [{ role: 'user', content: drafted }, reply] };
   repaint();
   const external = 'https://example.org/brief.pdf';
-  reply.content = '[Project](reports/brief.pdf) [Upload](https://api.example/api/projects/2/files/7) '
+  reply.content = 'Reading the files.\n\n[Project](reports/brief.pdf) [Upload](https://api.example/api/projects/2/files/7) '
     + '[Revision](https://api.example' + revision + ') [Image](/api/projects/2/images/1) '
     + '[Missing](missing.txt) [Website](' + external + ')';
   chat.updateStreamingBubble();
+  const paragraphs = () => Array.from(body.querySelectorAll('.chat-stream-text.task-chat-md > p'), p => p.textContent);
+  const liveParagraphs = paragraphs();
+  assert.equal(liveParagraphs.length, 2);
+  assert.equal(liveParagraphs[0], 'Reading the files.');
   const click = (href, scope = '.chat-stream-text') => {
     const link = body.querySelector(scope + ' a[href="' + href + '"]');
     assert.ok(link, href);
@@ -66,8 +87,9 @@ test('Objective reply files stay inside Create across streaming, restoration and
     (link.lastElementChild || link).dispatchEvent(event);
     return event.defaultPrevented;
   };
-  const panel = () => body.querySelector('.preview-drawer-panel:not([hidden])');
-  const settle = () => new Promise(resolve => setImmediate(resolve));
+  assert.ok(click(draftPdf, '.chat-msg--user'));
+  await settle();
+  assert.match(panel().querySelector('iframe').src, /^blob:/);
   assert.ok(click('reports/brief.pdf'));
   await settle();
   const pdf = panel().querySelector('iframe');
@@ -79,6 +101,7 @@ test('Objective reply files stay inside Create across streaming, restoration and
     title: 'Brief', description: reply.content,
   } }] }];
   repaint();
+  assert.deepEqual(paragraphs(), liveParagraphs);
   assert.equal(panel().querySelector('iframe'), pdf);
   assert.ok(click(upload, '.preview-desc'));
   await settle();
@@ -94,7 +117,7 @@ test('Objective reply files stay inside Create across streaming, restoration and
   assert.equal(panel().textContent, 'Файл не знайдено.');
   assert.ok(click('reports/brief.pdf'));
   assert.equal(panel().querySelector('iframe'), pdf);
-  assert.deepEqual(reads.map(r => r.url), [checkout, upload, revision, '/api/images/2/1', '/api/project/file-preview?path=missing.txt']);
+  assert.deepEqual(reads.map(r => r.url), [draftPdf, draftPdf, checkout, upload, revision, '/api/images/2/1', '/api/project/file-preview?path=missing.txt']);
   assert.ok(reads.every(r => r.options.headers['x-tipatask-project'] === 'fixture'));
 
   // Observe the browser handoff at document level and suppress navigation in this DOM fixture.
@@ -102,7 +125,7 @@ test('Objective reply files stay inside Create across streaming, restoration and
   document.addEventListener('click', e => { webHref = e.target.closest('a').href; e.preventDefault(); }, { once: true });
   click(external);
   assert.equal(webHref, external);
-  assert.equal(body.querySelectorAll('.preview-drawer-tab').length, 5);
+  assert.equal(body.querySelectorAll('.preview-drawer-tab').length, 6);
   state.chatState = { taskId: 'two', messages: [reply] };
   repaint();
   assert.equal(body.querySelector('.preview-drawer'), null);

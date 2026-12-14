@@ -23,6 +23,10 @@ test('Task Edit DOM flows preserve save, locks, tabs, cleanup, and task switchin
   assert.match(runDomRunner().stdout, /TPT337_DOM_PASS/);
 });
 
+test('Task Edit refreshes the matching task across terminal completion and preserves unsaved fields', () => {
+  assert.match(runDomRunner().stdout, /LIVE_TASK_EDIT_STATUS_PASS/);
+});
+
 test('Saving an agent assignee adds or removes Start without reopening (TPT568)', () => {
   assert.match(runDomRunner().stdout, /TPT568_START_SYNC_PASS/);
 });
@@ -41,6 +45,14 @@ test('A failed open says "Could not open task", only a lost request says "Networ
 
 test('Cached Task Edit submits only text and closes cleanly after a queued save', () => {
   assert.match(runDomRunner().stdout, /TPT9516_QUEUED_EDIT_PASS/);
+});
+
+test('Compare view chips tell screen readers which tags and dependencies are removed or added, in the project language (TPT9611)', () => {
+  assert.match(runDomRunner().stdout, /TPT9611_DIFF_CHIP_STATE_PASS/);
+});
+
+test('Compare view titles and raw-mode description mark changed words as <del> / <ins>, unchanged words as plain text (TPT9612)', () => {
+  assert.match(runDomRunner().stdout, /TPT9612_DIFF_TITLE_SEMANTICS_PASS/);
 });
 
 test('Task Edit module imports without initializing board, cards, chat, or terminal', async () => {
@@ -70,4 +82,8 @@ test('Cowboy-coding mode shows only in Bypass, clears when the mode leaves it an
 
 test('A read-only Task Edit keeps dependency chips without a remove button once the task list lands (TPT9512)', () => {
   assert.match(runDomRunner().stdout, /TPT9512_READONLY_DEPS_PASS/);
+});
+
+test('Task Edit ranks exact keys first, explains blocked dependencies and accepts only available rows', () => {
+  assert.match(runDomRunner().stdout, /DEPENDENCY_CYCLE_PICKER_PASS/);
 });

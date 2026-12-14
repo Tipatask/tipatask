@@ -14,12 +14,13 @@ const { fileMimeExtensions } = require('../attachment-mime');
 const { resolveAttachmentDir } = require('../attachment-paths');
 const { isTaskKeyLike } = require('../task-key-format');
 const { getApiOrigin, resolveInternalAttachmentUrl, localReference } = require('./attachment-url');
+const { findMarkdownRefs, replaceMarkdownRefs } = require('./markdown-refs');
 
-// Plain markdown link, deliberately excluding image syntax via a negative lookbehind —
-// `![alt](url)` is image-attach.js's territory, not this module's. An ordinary link whose text
-// happens to look like an image ref (`[screenshot.png](url)`) is still a *link* here; whether
-// it gets localized depends only on isInternalFileUrl() below, not on the link text.
-const FILE_REF_RE = /(?<!!)\[([^\]]*)\]\(([^)\s]+)\)/g;
+// Plain markdown links [text](url), image syntax excluded: a "[" right after "!" opens no
+// link here — `![alt](url)` is image-attach.js's territory, not this module's. An ordinary link
+// whose text happens to look like an image ref (`[screenshot.png](url)`) is still a *link* here;
+// whether it gets localized depends only on isInternalFileUrl() below, not on the link text.
+// markdown-refs.js reads them in one pass.
 
 // (C1483: was a bespoke REAL_TASK_KEY_RE capped at 4-char prefixes, 2 short of the
 // TASK_KEY_RE contract's 6 — replaced with the shared isTaskKeyLike(), mirrors
@@ -37,14 +38,7 @@ const MAX_FILE_BYTES = 2 * 1024 * 1024; // slack above the API's 1 MB upload cap
 const FILE_BLOCK_HEADER = 'Task file attachments (read these before implementing):';
 
 function extractFileRefs(text) {
-  if (!text) return [];
-  const refs = [];
-  FILE_REF_RE.lastIndex = 0;
-  let m;
-  while ((m = FILE_REF_RE.exec(text)) !== null) {
-    refs.push({ full: m[0], alt: m[1], url: m[2], start: m.index, end: m.index + m[0].length });
-  }
-  return refs;
+  return findMarkdownRefs(text, { image: false });
 }
 
 // Only the relative and apiBaseUrl-absolute shapes — the same two shapes image-attach.js
@@ -154,11 +148,10 @@ async function fetchTaskFileUrls(taskId, { baseUrl, token, projectId }) {
 
 function rewriteRefs(text, urlToPath) {
   if (!text || !urlToPath.size) return text;
-  FILE_REF_RE.lastIndex = 0;
-  return text.replace(FILE_REF_RE, (match, alt, url, offset, whole) => {
-    const localPath = urlToPath.get(url);
-    if (!localPath) return match;
-    return localReference(alt, localPath, whole, offset, offset + match.length);
+  return replaceMarkdownRefs(text, extractFileRefs(text), (ref) => {
+    const localPath = urlToPath.get(ref.url);
+    if (!localPath) return ref.full;
+    return localReference(ref.alt, localPath, text, ref.start, ref.end);
   });
 }
 

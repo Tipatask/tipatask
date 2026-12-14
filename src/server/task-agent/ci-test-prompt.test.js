@@ -157,6 +157,8 @@ for (const [label, opts, doc] of [
       'the whole suite',
       '`node scripts/run-tests.js`',
       'pinned',
+      'timeout 300s',
+      'exit 0',
       '`# fail 0`',
       'no guard violation',
       'is not a CI result',
@@ -179,6 +181,9 @@ test('buildCiTestDirective: full wording names the CI job, what differs there, t
   assert.match(note, /a change under `ai\/todo\/server\/src`, `ai\/todo\/server\/main`, `ai\/todo\/server\/main\.js` or `ai\/todo\/server\/preload\.js` \(or to `scripts\/`, `templates\/` or `package\.json`, which tests also read\) can break a test file you never opened/);
   assert.match(note, /before the commit \(before completion when this run does not commit\), run the whole suite from `ai\/todo\/server` under the Node pinned in its `\.nvmrc`: `node scripts\/run-tests\.js`/);
   assert.match(note, /Require `# fail 0` in the totals and no guard violation after them/);
+  assert.match(note, /Start the suite once as a background job[^\n]*wait once for that job's exit/);
+  assert.match(note, /completion notification or its wait on the same handle/);
+  assert.match(note, /stop the captured job if still running before any retry/);
   assert.match(note, /A focused run of this task's own tests is not a CI result/);
   assert.match(note, /Fix every failure your change caused, in whichever test file it appears/);
   assert.match(note, /already red before your change is a caveat to report with that evidence/);
@@ -206,6 +211,7 @@ test('buildCiTestDirective: compact wording is short, names no MCP tool, asks no
   const agent = bareAgent();
   for (const opts of [MONOREPO, MONOREPO_NO_DOC, STANDALONE]) {
     const compact = agent.buildCiTestDirective({ ...opts, compact: true });
+    assert.match(compact, /In one Bash call \(timeout 300s\), append `& wait "\$!"`/);
     assert.ok(compact.length < agent.buildCiTestDirective(opts).length);
     assert.ok(compact.length < 600, `compact directive is ${compact.length} chars`);
     for (const tool of MCP_TOOLS) assert.ok(!compact.includes(tool), `compact wording must not name ${tool}`);

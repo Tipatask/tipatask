@@ -75,7 +75,7 @@ function resolveAdmissionPolicy({ env = process.env, directory, hardware, read =
     ? Math.max(out.unknownMiB, CODEX_UNKNOWN_DEFAULT_MIB) : out.unknownMiB;
   out.swapReopenMiB = Math.min(out.swapReopenMiB, out.swapCloseMiB);
   out.fingerprint = JSON.stringify({ ...Object.fromEntries(Object.keys(FIELDS).map(key => [key, out[key]])),
-    codexUnknownMiB: out.codexUnknownMiB, firstSlotVersion: 1, rampBudgetVersion: out.mode === 'ramp' ? 2 : undefined });
+    codexUnknownMiB: out.codexUnknownMiB, firstSlotVersion: 1, rampBudgetVersion: out.mode === 'ramp' ? 3 : undefined });
   return out;
 }
 
@@ -209,14 +209,19 @@ function decideAdmission({ policy, state, telemetry, now, running, reservedBytes
   const useStepBudget = belowRampCeiling && !insideRampBase;
   const insideHardwareCap = ramp && running < policy.staticCap;
   const measuredBudget = measured ? launch + measured.launchBytes + measured.growthBytes : fullBudget;
-  const baseBudget = launch + (rampBudget?.launchBytes ?? reservedBytes);
+  const pendingLaunchBytes = rampBudget?.launchBytes ?? reservedBytes;
+  // A full minute with no swap-outs and normal host pressure supports one more
+  // base launch. A reservation that the host sample has yet to cover still
+  // needs its budget, so concurrent starts cannot all spend the same sample.
+  const quietBase = insideHardwareCap && coordinated && processFresh && observation.pressure === 'normal'
+    && observation.swapBytes === 0 && pendingLaunchBytes === 0;
+  const baseBudget = quietBase ? 0 : launch + pendingLaunchBytes;
   const headroomRequired = useStepBudget ? rampStepRequiredBytes
     : insideHardwareCap ? baseBudget : Math.max(fullBudget, measuredBudget);
   const baseShortfall = insideHardwareCap && freshHostSample(host, policy, now) && host.reclaimableEstimateBytes < baseBudget;
-  const recoveryRequired = useStepBudget ? rampStepRequiredBytes : headroomRequired + policy.recoveryExtraMiB * MiB;
-  // Quiet means: fresh coordinated normal-pressure host and process telemetry, a fully
-  // observed minute with swap-outs under the reopen threshold, and headroom above the
-  // admission threshold plus the recovery margin, held since `since` for `windowMs`.
+  const recoveryRequired = quietBase || useStepBudget ? headroomRequired : headroomRequired + policy.recoveryExtraMiB * MiB;
+  // Recovery and ramp steps share the quiet window, but a step always needs
+  // its full launch budget and recovery margin, even below the hardware cap.
   const quietFor = (since, windowMs, requiredHeadroom = recoveryRequired) => observation.fresh && processFresh && coordinated && host.pressure === 'normal'
     && since !== null && host.sampledAt - since >= windowMs
     && observation.swapBytes !== null && observation.swapBytes < policy.swapReopenMiB * MiB

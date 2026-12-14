@@ -78,8 +78,11 @@ test('Workflow saves only project mode, refreshes hints/nav, survives reopen and
   assert.equal(h.calls.settings, 1);
   assert.equal(h.calls.policySyncs, 1, 'a rebuilt row gets its policy lock back');
   assert.equal(h.row().querySelectorAll('[role="option"]').length, AGENT_PERMISSION_MODES.length + 1);
-  assert.match(h.row().textContent, /Agent permissions/);
+  // (TPT9560) One term: the row says Permission mode, as the task form and the card shield do,
+  // and its last hint says which tasks start in the project mode.
+  assert.equal(h.row().querySelector('label').textContent, 'Permission mode');
   assert.match(h.row().querySelector('.settings-row-hint').textContent, /Until a mode is chosen/);
+  assert.equal([...h.row().querySelectorAll('.settings-row-hint')].at(-1).textContent, t('permissionMode.projectNote'));
   assert.ok(h.shield().classList.contains('permission-mode-icon--inherited'));
   h.choose('plan');
   await h.settle();
@@ -100,7 +103,7 @@ test('Workflow saves only project mode, refreshes hints/nav, survives reopen and
   assert.equal(h.calls.settings, count, 'nav reads cached default synchronously');
   assert.ok(h.shield().classList.contains('permission-mode-icon--plan'));
   setLocale('uk'); await h.context._populateSettingsWorkflowTab();
-  assert.equal(h.row().querySelector('label').textContent, 'Дозволи агента');
+  assert.equal(h.row().querySelector('label').textContent, 'Режим дозволів');
 });
 
 test('nav shields follow task overrides and project defaults, including collapsed rail and unset', async tc => {

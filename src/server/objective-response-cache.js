@@ -26,9 +26,9 @@ function _evictOldest() {
 /**
  * Build a stable SHA-256 cache key from task state + user prompt + project + model.
  *
- * @param {{ taskId: string, task: object|null, tasks: object[], userText: string, projectPath?: string, provider?: string, model?: string }} opts
+ * @param {{ taskId: string, task: object|null, tasks: object[], userText: string, projectPath?: string, provider?: string, model?: string, effort?: string|null }} opts
  */
-function buildKey({ taskId, task, tasks, userText, projectPath, provider, model, presetRules }) {
+function buildKey({ taskId, task, tasks, userText, projectPath, provider, model, effort, presetRules }) {
   const status = task ? task.status : null;
   const tags = task ? (task.tags || []).map(t => t.toLowerCase()).sort() : [];
 
@@ -41,7 +41,9 @@ function buildKey({ taskId, task, tasks, userText, projectPath, provider, model,
   // v3 (C1029): include provider+model — the chat-model-selector means a first-turn
   // re-ask with the same text but a different model must NOT replay the other model's
   // cached answer. v2 kept projectPath so per-project responses never collide across windows.
-  const payload = JSON.stringify({ v: 3, taskId, status, tags, counts, userTextSha, projectPath: projectPath || '', provider: provider || '', model: model || '', presetRules: presetRules || undefined });
+  // `effort` (the effort picked with the model) is left out when none was picked, so those keys
+  // stay byte-identical; a picked effort keys its own answers.
+  const payload = JSON.stringify({ v: 3, taskId, status, tags, counts, userTextSha, projectPath: projectPath || '', provider: provider || '', model: model || '', effort: effort || undefined, presetRules: presetRules || undefined });
   return crypto.createHash('sha256').update(payload).digest('hex');
 }
 

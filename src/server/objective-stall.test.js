@@ -38,8 +38,9 @@ function harness(t, overrides = {}) {
     './spawn-utils': { augmentPathEnv: () => ({}), projectEnvExtras: () => ({}), cliSpawnSpec: require('./spawn-utils').cliSpawnSpec },
     './task-agent/attachments': { localizeAttachments: async ({ prompt }) => ({ prompt }) },
     'node:fs/promises': { unlink: async () => {}, writeFile: async (file, data) => { writes.push({ file, data }); } },
-    'node:child_process': { spawn() {
+    'node:child_process': { spawn(command, args) {
       const proc = new EventEmitter();
+      proc.args = args;
       proc.pid = 90000 + processes.length;
       proc.stdout = new EventEmitter();
       proc.stderr = new EventEmitter();
@@ -51,7 +52,7 @@ function harness(t, overrides = {}) {
   });
   const session = { type: 'objective', tabId: 'test-tab', firstPrompt: 'Plan this',
     messages: [{ role: 'user', content: 'Plan this', timestamp: 0 }],
-    timingMilestones: {}, totalTokens: { input: 0, output: 0, cacheCreation: 0, cacheRead: 0, costUsd: 0 },
+    buffer: '', timingMilestones: {}, totalTokens: { input: 0, output: 0, cacheCreation: 0, cacheRead: 0, costUsd: 0 },
     _cachedTagsSerialized: new Set(), tagArchCache: new Map(),
     _cacheTrail: [], _profileTrail: [], _priorCacheRead: 0,
     ws: { OPEN: 1, readyState: 1, send: text => frames.push(JSON.parse(text)) },
@@ -254,6 +255,27 @@ test('a malformed stream-json line is skipped without logging and the next line 
   assert.equal(h.session.turnBuffer, 'ok');
 });
 
+for (const [reason, baseDeadline, idleMs, limitMs] of [
+  ['turn-deadline', 1000, 60000, 4000],
+  ['stream-stalled', 600000, 300000, 480000],
+  ['stream-idle-timeout', 600000, 60000, 240000],
+]) {
+  test(`Max Fable turn expires at its scaled ${reason} limit and can retry from its prompt`, t => {
+    const h = harness(t, { OBJECTIVE_TURN_MAX_MS: baseDeadline, OBJECTIVE_STREAM_IDLE_MS: idleMs, OBJECTIVE_MAX_RETRIES: 0 });
+    Object.assign(h.session, { providerType: 'claude', selectedModel: 'claude-fable-5', selectedEffort: 'max' });
+    h.start();
+    const args = h.processes[0].args;
+    assert.equal(args[args.indexOf('--effort') + 1], 'max');
+    t.mock.timers.tick(limitMs - 1);
+    assert.equal(h.errors().length, 0);
+    assert.equal(h.processes.length, 1);
+    t.mock.timers.tick(1);
+    assert.deepEqual(h.errors().map(e => [e.reason, e.effort, e.limitMs]), [[reason, 'max', limitMs]]);
+    assert.equal(h.session.messages[0].content, 'Plan this');
+    assert.equal(h.throttle.getStatus().active, 0);
+  });
+}
+
 test('silent Claude turn expires across automatic retries, emits one error and drains queue', t => {
   const h = harness(t);
   h.start();
@@ -369,3 +391,50 @@ for (const timing of [false, true]) {
     assert.deepEqual(h.frames.filter(f => f.type === 'data').map(f => f.data), ['Only message.']);
   });
 }
+
+test('Claude objective streams distinct notes, saves their paragraphs and parses the final proposal', async t => {
+  const h = harness(t, { OBJECTIVE_TIMING_ENABLED: true, OBJECTIVE_MAX_NUDGES: 0 });
+  h.start();
+  const stream = event => h.out({ type: 'stream_event', event });
+  const block = type => stream({ type: 'content_block_start', content_block: { type } });
+  const delta = text => stream({ type: 'content_block_delta', delta: { type: 'text_delta', text } });
+  const full = text => h.out({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
+  const proposal = '```json\n{"changes":[{"type":"new","task":{"title":"Update the guide"}}]}\n```';
+
+  stream({ type: 'message_start' });
+  block('text');
+  delta('Reading');
+  delta(' the guide.');
+  full('Reading the guide.');
+  block('tool_use');
+  assert.equal(h.session.turnBuffer, 'Reading the guide.', 'a tool alone adds no trailing break');
+  stream({ type: 'message_start' });
+  block('text');
+  delta('');
+  delta('Found');
+  delta(' the heading.\n');
+  block('text');
+  delta(proposal.slice(0, 15));
+  delta(proposal.slice(15));
+  h.out({ type: 'result', subtype: 'success', result: proposal });
+  await h.settled();
+
+  const expected = 'Reading the guide.\n\nFound the heading.\n\n' + proposal;
+  assert.equal(h.frames.filter(f => f.type === 'data').map(f => f.data).join(''), expected);
+  assert.equal(h.session.buffer, expected);
+  assert.equal(h.session.turnBuffer, expected);
+  assert.equal(h.session.messages.at(-1).content, expected);
+  assert.equal(h.session.messages.at(-1).cards[0].task.title, 'Update the guide');
+});
+
+test('Claude objective separates full-message fallback blocks and preserves existing blank lines', t => {
+  const h = harness(t, { OBJECTIVE_TIMING_ENABLED: true });
+  h.start();
+  const full = (...blocks) => h.out({ type: 'assistant', message: { content: blocks } });
+  const text = text => ({ type: 'text', text });
+  h.out({ type: 'content_block_delta', delta: { type: 'text_delta', text: 'First.\n\n' } });
+  full(text('First.\n\n'), { type: 'tool_use' });
+  h.out({ type: 'message_start' });
+  full(text('Second.'), text('Third.\n'), text('\nFourth.'));
+  assert.equal(h.session.turnBuffer, 'First.\n\nSecond.\n\nThird.\n\nFourth.');
+});

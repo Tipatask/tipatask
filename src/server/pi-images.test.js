@@ -6,9 +6,13 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const path = require('node:path');
+// (TPT9585) writeProjectConfig() keeps this file's Pi/AssemblyAI keys in the project key store
+// under TIPATASK_USER_DATA: own user-data root, the runner's shared one is rewritten concurrently.
+process.env.TIPATASK_USER_DATA = require('node:fs').mkdtempSync(path.join(os.tmpdir(), 'tt-pi-images-data-'));
+test.after(() => require('node:fs').rmSync(process.env.TIPATASK_USER_DATA, { recursive: true, force: true }));
 const { pathToFileURL } = require('node:url');
-const { sanitizePiModels, rendererPiModels, resolvePiModelWrites } = require('./project-config');
-const { generatePiImages, loadPiImages, IMAGE_API } = require('./pi-image-provider');
+const { sanitizePiModels, rendererPiModels, resolvePiModelWrites, writeProjectConfig } = require('./project-config');
+const { generatePiImages, listImageModels, loadPiImages, exportTarget, IMAGE_API } = require('./pi-image-provider');
 const { decodeImage, safeFolder } = require('./image-task-store');
 const { startImageTask, storeFor, resolveImageEntry } = require('./image-task');
 const { IMAGE_DEFAULTS } = require('../pi-image-settings');
@@ -44,7 +48,7 @@ test('image defaults reject traversal, absolute paths, unsupported providers/cou
   assert.deepEqual(sanitizePiModels([{ ...IMAGE, provider: 'deepseek' }]), []);
 });
 
-test('real bundled Pi image collection uses the dedicated request contract with one request', async () => {
+test('image generation uses the dedicated request contract with one request', async () => {
   let calls = 0;
   const result = await generatePiImages({ ...IMAGE, imageDefaults: { aspectRatio: '16:9', count: 1 } }, 'Draw a teal circle', {
     fetchFn: async (url, opts) => {
@@ -58,7 +62,36 @@ test('real bundled Pi image collection uses the dedicated request contract with 
   });
   assert.equal(calls, 1);
   assert.deepEqual(result.output, imageResult().output);
-  assert.ok((await loadPiImages()).createImagesModels);
+  assert.deepEqual(result.usage, { cost: 0.04 });
+});
+
+// (TPT9574) Offline discovery reads the bundled Pi's public model catalog through pi-ai's exports map.
+test('offline image model discovery falls back to the bundled Pi catalog, then to Recraft V3', async () => {
+  const offline = async () => { throw new Error('offline'); };
+  assert.equal(typeof (await loadPiImages()).getBuiltinImageModels, 'function');
+  const models = await listImageModels({ fetchFn: offline });
+  assert.equal(models[0].id, 'recraft/recraft-v3');
+  assert.ok(models.length > 1 && models.every(m => typeof m.id === 'string' && m.name), JSON.stringify(models.slice(0, 3)));
+  const chatOnly = { getBuiltinImageModels: () => [{ id: 'a/chat-image', api: 'openrouter-chat-images' }] };
+  for (const loadLibrary of [async () => chatOnly, async () => { throw new Error('missing'); }]) {
+    assert.deepEqual(await listImageModels({ fetchFn: offline, loadLibrary }), [{ id: 'recraft/recraft-v3', name: 'Recraft V3' }]);
+  }
+});
+
+test('a package entry point is read from its exports map and stays inside the package', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tt-pi-exports-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  await fs.mkdir(path.join(dir, 'dist', 'providers'), { recursive: true });
+  await fs.writeFile(path.join(dir, 'dist', 'providers', 'all.js'), '');
+  await fs.writeFile(path.join(dir, 'dist', 'index.js'), '');
+  const write = exportsMap => fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ exports: exportsMap }));
+  await write({ '.': './dist/index.js', './providers/*': { types: './dist/providers/*.d.ts', import: './dist/providers/*.js' } });
+  assert.equal(exportTarget(dir, './providers/all'), path.join(dir, 'dist', 'providers', 'all.js'));
+  assert.equal(exportTarget(dir, '.'), path.join(dir, 'dist', 'index.js'));
+  assert.throws(() => exportTarget(dir, './providers/none'), { code: 'runtime' });
+  assert.throws(() => exportTarget(dir, './models'), { code: 'runtime' });
+  await write({ './providers/*': '../outside/*.js' });
+  assert.throws(() => exportTarget(dir, './providers/all'), { code: 'runtime' });
 });
 
 test('provider failures, empty responses and cancellation never retry a paid request', async () => {
@@ -209,6 +242,19 @@ test('a selected image row with a missing key is refused without text fallback',
   await fs.writeFile(path.join(f.projectRoot, '.tipatask/config.json'), JSON.stringify({ PI_MODELS: [{ ...IMAGE, apiKey: '' }, { model: 'text', apiKey: 'key' }] }));
   assert.throws(() => resolveImageEntry(f.projectRoot, IMAGE.model, f.task), { code: 'auth' });
   assert.equal(require('./pi-custom-endpoint').piTaskEntryForModel({ PI_MODELS: [{ ...IMAGE, apiKey: '' }] }, IMAGE.model).entry.purpose, 'image');
+});
+
+// (TPT9585) config.json rows carry no key: an image row's key is read from the project key store.
+test('an image row keyed in the project key store resolves with that key, and bad settings are not reported as a missing key', async t => {
+  const f = await fixture(t);
+  const cfgPath = path.join(f.projectRoot, '.tipatask/config.json');
+  writeProjectConfig(f.projectRoot, { PI_MODELS: [{ ...IMAGE, apiKey: 'store-key' }] });
+  const onDisk = JSON.parse(await fs.readFile(cfgPath, 'utf8'));
+  assert.equal(Object.hasOwn(onDisk.PI_MODELS[0], 'apiKey'), false);
+  assert.equal(resolveImageEntry(f.projectRoot, IMAGE.model, f.task).apiKey, 'store-key');
+  onDisk.PI_MODELS[0].imageDefaults = { ...IMAGE_DEFAULTS, count: 11 };
+  await fs.writeFile(cfgPath, JSON.stringify(onDisk));
+  assert.throws(() => resolveImageEntry(f.projectRoot, IMAGE.model, f.task), { code: 'settings' });
 });
 
 test('an unsafe output folder fails before a paid request', async t => {

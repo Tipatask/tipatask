@@ -4,12 +4,17 @@ const { isImageModel } = require('../../pi-image-settings');
 
 // Objective-chat provider/model registry (C1029).
 // Leaf module — depends only on config + project-config (and pi-custom-endpoint's row-capability
-// helper, itself depending only on project-config) + task-agent detection, never
+// helper, itself depending only on project-config) + task-agent detection, its model registry
+// and its effort levels, never
 // on claude-session.js/dispatch.js/context-manager.js, so it can be safely required
 // by all of them without creating an import cycle.
 
 const config = require('../config');
 const { listTaskAgentStatusesPeek, listAgentModels, peekAgentModels } = require('../task-agent');
+const { toCodexEffort } = require('../codex-env');
+const { STALL_TIMEOUT_MS } = require('../objective-throttle');
+const { EFFORT_LEVELS } = require('../task-agent/base-agent');
+const { peekModelEntry } = require('../task-agent/model-registry');
 const { resolveBinAsync, peekResolvedBin } = require('../spawn-utils');
 const { readProjectConfig, readPiEntries, readAvailableAgents, piConfiguredModelIds } = require('../project-config');
 const { piRowSupportsTools } = require('../pi-custom-endpoint');
@@ -49,6 +54,21 @@ const SELECTABLE_PROVIDERS = ['claude', 'codex', 'gemini', 'pi'];
 // named explicitly to appear. Kept as an explicit const rather than derived from the plugin
 // registry so a future Gemini task-agent plugin can't silently flip this default back on.
 const OPT_IN_ONLY_PROVIDERS = ['gemini'];
+
+// Reasoning effort a selection may carry: the levels the Task Edit agent picker offers
+// (client task-board.js renderAgentPicker() via agentFlyoutMenu()). That picker opens one effort
+// flyout per agent, shared by every model row of the agent, so the levels depend on the agent
+// alone: the four task levels (base-agent.js EFFORT_LEVELS, client constants.js EFFORT_LEVELS)
+// for Claude Code, Codex and Pi (client agent-pick-memory.js AGENT_PICK_EFFORT_AGENTS), plus
+// its "Default (<level>)" row, 'inherit', for the two agents whose CLI reports a default level
+// of its own (claude, codex — client constants.js systemEffortPick()). Gemini has no effort.
+const EFFORT_PROVIDERS = Object.freeze(['claude', 'codex', 'pi']);
+const EFFORT_INHERIT = 'inherit';
+const EFFORT_INHERIT_PROVIDERS = Object.freeze(['claude', 'codex']);
+// Providers whose objective/chat turns always pass an effort: with none picked, OBJECTIVE_EFFORT
+// (so a heavier user-level CLI setting cannot leak into a planner turn). Pi and Gemini turns pass
+// none unless one is picked, and Gemini never has one.
+const DEFAULT_EFFORT_PROVIDERS = Object.freeze(['claude', 'codex']);
 
 // (C1101) Config fields a project's .tipatask/config.json can override the global
 // default for — currently just Pi's ("Other Model") wizard-collected model. Extend
@@ -155,16 +175,35 @@ function configForProject(projectPath) {
   return view || config;
 }
 
+// The effort values a selection of `providerId`'s `model` may carry (see EFFORT_PROVIDERS):
+// [] for Gemini, an unknown provider, or no model.
+function selectionEfforts(providerId, model) {
+  if (!EFFORT_PROVIDERS.includes(providerId) || typeof model !== 'string' || !model) return [];
+  return EFFORT_INHERIT_PROVIDERS.includes(providerId) ? [...EFFORT_LEVELS, EFFORT_INHERIT] : [...EFFORT_LEVELS];
+}
+
+// A client-sent effort for a selection → the accepted value (trimmed, lower-case), or null when
+// absent or not one the picker offers for that agent and model — an unknown effort is dropped,
+// never passed to a CLI.
+function normalizeSelectionEffort(providerId, model, effort) {
+  if (typeof effort !== 'string') return null;
+  const level = effort.trim().toLowerCase();
+  return level && selectionEfforts(providerId, model).includes(level) ? level : null;
+}
+
 // "claude:claude-opus-5" → { providerId: 'claude', model: 'claude-opus-5' }. Splits on the
-// FIRST ':' only (model ids never contain one, but keep this robust either way).
-function parseSelection(str) {
+// FIRST ':' only (model ids never contain one, but keep this robust either way). The effort
+// travels beside the string (the WS frame's `effort`), never inside it: a valid one adds
+// `effort`; without one, or with one the agent does not offer, the result is exactly as before.
+function parseSelection(str, effort) {
   if (typeof str !== 'string' || !str) return null;
   const i = str.indexOf(':');
   if (i < 0) return null;
   const providerId = str.slice(0, i);
   const model = str.slice(i + 1);
   if (!providerId || !model) return null;
-  return { providerId, model };
+  const level = normalizeSelectionEffort(providerId, model, effort);
+  return level ? { providerId, model, effort: level } : { providerId, model };
 }
 
 function formatSelection(providerId, model) {
@@ -247,13 +286,25 @@ function resolveSelection(str) {
   return { providerId, model: config[meta.defaultKey] || '' };
 }
 
+// The effort `session` picked for its `providerId` turns — session.selectedEffort, as
+// applyModelSelection() stored it beside session.selectedModel — re-checked against the picker's
+// levels. null when none was picked, for a spec chat (it never takes a selection), or when the
+// session now runs another provider.
+function selectedEffortFor(session, providerId) {
+  if (!session || session.type === 'specChat') return null;
+  if ((session.providerType || config.OBJECTIVE_PROVIDER) !== providerId) return null;
+  return normalizeSelectionEffort(providerId, session.selectedModel, session.selectedEffort);
+}
+
 // Current effective {providerId, model} for a live session (or the project default
-// when no session/selection exists yet, e.g. the board watcher's global config frame).
+// when no session/selection exists yet, e.g. the board watcher's global config frame),
+// plus `effort` when the session picked one.
 function currentSelection(session, cfg) {
   const providerId = (session && session.providerType) || cfg.OBJECTIVE_PROVIDER;
   const meta = PROVIDER_META[providerId] || PROVIDER_META.claude;
   const model = (session && session.selectedModel) || cfg[meta.defaultKey] || '';
-  return { providerId, model };
+  const effort = selectedEffortFor(session, providerId);
+  return effort ? { providerId, model, effort } : { providerId, model };
 }
 
 // Configured/default model for a provider, no session involved — the value a fresh spawn
@@ -278,6 +329,55 @@ function getProviderSessionId(session, providerId) {
 function resolveProviderModel(session, providerId, cfg) {
   const meta = PROVIDER_META[providerId] || PROVIDER_META.claude;
   return (session && session.selectedModel) || (cfg && cfg[meta.defaultKey]) || '';
+}
+
+// The default level `providerId`'s CLI reports for itself (model-registry.js, a cache peek that
+// never probes) — already in the CLI's own vocabulary. null when unknown or not reported.
+function cliDefaultEffort(providerId, cfg) {
+  if (!EFFORT_INHERIT_PROVIDERS.includes(providerId) || !cfg || !cfg.USER_DATA_ROOT) return null;
+  try {
+    const entry = peekModelEntry(providerId, cfg);
+    return (entry && entry.defaults && entry.defaults.effort) || null;
+  } catch {
+    return null;
+  }
+}
+
+// The effort a `providerId` objective/chat turn passes to its CLI, resolved the way a task
+// terminal resolves a task's effort (task-agent/base-agent.js resolveEffort()): a picked level
+// through `nativeLevel` (the CLI's own name for it — codex-env.js toCodexEffort() for Codex);
+// a picked 'inherit' as the default level the CLI reports (cliDefaultEffort(), not mapped), or
+// null when it reports none — no effort flag, so the CLI runs its own default. With nothing
+// picked: OBJECTIVE_EFFORT for Claude Code and Codex and null (no effort flag) for Pi and Gemini,
+// exactly what a turn without a picked effort ran at before. `cfg` supplies OBJECTIVE_EFFORT and
+// USER_DATA_ROOT: callers pass their own config.
+function resolveProviderEffort(session, providerId, cfg = config, nativeLevel = (level) => level) {
+  const picked = selectedEffortFor(session, providerId);
+  if (!picked) return DEFAULT_EFFORT_PROVIDERS.includes(providerId) ? nativeLevel(cfg.OBJECTIVE_EFFORT) : null;
+  if (picked === EFFORT_INHERIT) return cliDefaultEffort(providerId, cfg);
+  return nativeLevel(picked);
+}
+
+// Snapshot the native CLI effort once per turn, including a known inherited default.
+// Task/project chat and spec chat share the spawners but keep their existing budgets.
+function objectiveTurnLimits(session, providerId, cfg = config) {
+  const effort = resolveProviderEffort(session, providerId, cfg, providerId === 'codex' ? toCodexEffort : undefined) || null;
+  const multipliers = { high: 2, xhigh: 3, max: 4 };
+  const scale = session?.type === 'objective' && Object.hasOwn(multipliers, effort) ? multipliers[effort] : 1;
+  // Node treats a delay above its signed 32-bit maximum as a one-millisecond timer.
+  const scaled = ms => Math.min(ms * scale, 2 ** 31 - 1);
+  return {
+    effort,
+    deadlineMs: scaled(cfg.OBJECTIVE_TURN_MAX_MS),
+    idleMs: scaled(providerId === 'codex' ? cfg.OBJECTIVE_CODEX_STREAM_IDLE_MS : cfg.OBJECTIVE_STREAM_IDLE_MS),
+    stallMs: scaled(STALL_TIMEOUT_MS),
+  };
+}
+
+// True when `session` picked an effort for its `providerId` turns — a Claude turn then also
+// exports it as CLAUDE_CODE_EFFORT_LEVEL, as a task terminal does for a task's effort.
+function hasSelectedEffort(session, providerId) {
+  return !!selectedEffortFor(session, providerId);
 }
 
 function clearProviderSessionId(session, providerId) {
@@ -379,6 +479,7 @@ function listObjectiveProviders(cfg, { statuses = null } = {}) {
       selectable: enabled && available && models.length > 0,
       reason,
       defaultModel: getProviderDefaultModel(providerId, cfg),
+      defaultEffort: resolveProviderEffort(null, providerId, cfg),
       models,
       // (C1515) The validation superset applyModelSelection() enforces — see
       // allowedModelIds()'s comment. Bare model-id strings (unlike `models`, which is
@@ -430,17 +531,25 @@ module.exports = {
   OPT_IN_ONLY_PROVIDERS,
   REGISTRY_AGENTS,
   PROJECT_MODEL_KEYS,
+  EFFORT_PROVIDERS,
+  EFFORT_INHERIT,
   offeredModelIds,
   allowedModelIds,
   configForProject,
+  selectionEfforts,
+  normalizeSelectionEffort,
   parseSelection,
   formatSelection,
   isValidSelection,
   resolveSelection,
+  selectedEffortFor,
   currentSelection,
   getProviderSessionId,
   getProviderDefaultModel,
   resolveProviderModel,
+  resolveProviderEffort,
+  objectiveTurnLimits,
+  hasSelectedEffort,
   clearProviderSessionId,
   clearAllProviderSessionIds,
   listObjectiveProviders,

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { resolveObjectURL } from 'node:buffer';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { JSDOM } from 'jsdom';
@@ -175,31 +176,44 @@ test('the sanitizer keeps the attachment classes and lazy loading, and nothing m
   assert.ok(output.querySelector('a.file-attachment-link > span.file-attachment-icon + span.file-attachment-name'));
 }));
 
-test('a file chip still downloads: the click goes to the system browser; an artifact downloads in the window', () => withPage(({ dom, output }) => {
-  const priorDocument = globalThis.document;
-  globalThis.document = dom.window.document;
-  const opened = [];
-  dom.window.electronAPI = { openExternal: href => opened.push(href) };
-  try {
-    ensureFileLinkHandler();
-    // Runs after the handler: records what it left, then stops jsdom's own navigation.
-    let prevented = null;
-    dom.window.document.addEventListener('click', (e) => { prevented = e.defaultPrevented; e.preventDefault(); });
-    const click = (el) => el.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
-    output.innerHTML = renderMarkdown('Read [notes.txt](https://web.tipatask.com/api/projects/2/files/7) first, then '
-      + '[survey · r3](/api/projects/2/files/artifacts/11/revisions/3/content).');
-    const [file, artifact] = output.querySelectorAll('a.file-attachment-link');
-    click(file.querySelector('.file-attachment-name'));
-    assert.equal(prevented, true, 'the app does not navigate itself');
-    assert.deepEqual(opened, ['http://localhost:4455/api/files/2/7'], 'the same-origin proxy downloads it');
-    click(artifact.querySelector('.file-attachment-icon'));
-    assert.equal(prevented, false, 'left to the window: the artifact needs its project session');
-    assert.equal(opened.length, 1);
-  } finally {
-    if (priorDocument === undefined) delete globalThis.document;
-    else globalThis.document = priorDocument;
+test('a file chip saves authenticated bytes with the stored filename', async (t) => {
+  const { window } = new JSDOM('<main></main>', { url: 'http://localhost/?projectPath=fixture' });
+  t.after(() => window.close());
+  for (const name of ['window', 'document', 'location']) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { configurable: true, value: name === 'window' ? window : window[name] });
+    t.after(() => {
+      if (previous) Object.defineProperty(globalThis, name, previous);
+      else delete globalThis[name];
+    });
   }
-}));
+  const reads = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    reads.push([url, options.headers]);
+    return new Response('%PDF', { headers: { 'Content-Disposition': 'attachment; filename="report.pdf"' } });
+  });
+  let downloaded;
+  const saved = new Promise(resolve => { downloaded = resolve; });
+  t.mock.method(window.HTMLAnchorElement.prototype, 'click', function () {
+    downloaded({ href: this.href, filename: this.download });
+  });
+  ensureFileLinkHandler();
+  const output = document.querySelector('main');
+  output.innerHTML = fileChipHtml({ href: '/api/files/1/17', name: 'Report' })
+    + fileChipHtml({ href: '/api/projects/2/files/artifacts/11/revisions/3/content', name: 'Survey', artifact: true });
+  const [file, artifact] = output.querySelectorAll('a');
+  const click = el => el.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  assert.equal(click(file.querySelector('.file-attachment-name')), false);
+  const { href, filename } = await saved;
+  assert.equal(filename, 'report.pdf');
+  assert.match(href, /^blob:/);
+  assert.equal(await resolveObjectURL(href).text(), '%PDF');
+  assert.deepEqual(reads, [['/api/files/1/17', { 'x-tipatask-project': 'fixture' }]]);
+  // Artifact links already carry download. Observe their default action without navigating jsdom.
+  document.addEventListener('click', event => { assert.equal(event.defaultPrevented, false); event.preventDefault(); }, { once: true });
+  click(artifact);
+  assert.equal(reads.length, 1);
+});
 
 test('styles.css: the image block, the chip and their surfaces', () => {
   const rules = attachmentRules();

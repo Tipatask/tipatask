@@ -5,6 +5,10 @@ const test = require('node:test');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+// (TPT9585) writeProjectConfig() keeps this file's Pi/AssemblyAI keys in the project key store
+// under TIPATASK_USER_DATA: own user-data root, the runner's shared one is rewritten concurrently.
+process.env.TIPATASK_USER_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'tt-registry-data-'));
+test.after(() => fs.rmSync(process.env.TIPATASK_USER_DATA, { recursive: true, force: true }));
 
 const config = require('../config');
 const registry = require('./registry');
@@ -859,6 +863,271 @@ test('applyModelSelection accepts a live-only claude model id end-to-end (the re
     }
   } finally {
     modelRegistry._resetForTest();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ── Effort carried with a selection (registry.js parseSelection()/resolveProviderEffort(),
+//    dispatch.js applyModelSelection(), and the three spawn builders that read it) ──
+
+const { EFFORT_LEVELS } = require('../task-agent/base-agent');
+const { toCodexEffort } = require('../codex-env');
+
+const PI_ROW_MODEL = 'openrouter/anthropic/claude-sonnet-4.5';
+const flagValue = (args, name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
+
+test('parseSelection carries the efforts the Task Edit agent picker offers: four levels for Claude, Codex and Pi, the CLI default for Claude and Codex, none for Gemini', () => {
+  assert.deepEqual(EFFORT_LEVELS, ['low', 'medium', 'high', 'max']);
+  for (const providerId of ['claude', 'codex']) {
+    assert.deepEqual(registry.selectionEfforts(providerId, 'm'), [...EFFORT_LEVELS, 'inherit']);
+    for (const effort of [...EFFORT_LEVELS, 'inherit']) {
+      assert.deepEqual(registry.parseSelection(`${providerId}:m`, effort), { providerId, model: 'm', effort });
+    }
+  }
+  assert.deepEqual(registry.selectionEfforts('pi', 'm'), [...EFFORT_LEVELS]);
+  for (const effort of EFFORT_LEVELS) {
+    // A model id with its own ':' still splits on the first one only.
+    assert.deepEqual(registry.parseSelection('pi:ollama:llama3', effort), { providerId: 'pi', model: 'ollama:llama3', effort });
+  }
+  assert.deepEqual(registry.parseSelection('pi:m', 'inherit'), { providerId: 'pi', model: 'm' }, 'Pi has no CLI-default row');
+  assert.deepEqual(registry.selectionEfforts('gemini', 'm'), []);
+  for (const effort of [...EFFORT_LEVELS, 'inherit']) {
+    assert.deepEqual(registry.parseSelection('gemini:m', effort), { providerId: 'gemini', model: 'm' });
+  }
+  assert.deepEqual(registry.selectionEfforts('claude', ''), []);
+  assert.deepEqual(registry.parseSelection('claude:m', ' High '), { providerId: 'claude', model: 'm', effort: 'high' });
+});
+
+test('parseSelection drops an effort the picker does not offer, and without one resolves exactly as before', () => {
+  for (const effort of ['xhigh', 'minimal', 'off', 'turbo', '', '   ', 3, null, undefined, {}, ['high']]) {
+    assert.deepEqual(registry.parseSelection('claude:m', effort), { providerId: 'claude', model: 'm' }, `effort ${String(effort)}`);
+  }
+  assert.deepEqual(registry.parseSelection('codex:gpt-5'), { providerId: 'codex', model: 'gpt-5' });
+  assert.equal(registry.parseSelection('claude', 'high'), null);
+  assert.equal(registry.parseSelection('', 'high'), null);
+  assert.equal(registry.normalizeSelectionEffort('codex', 'gpt-5', 'MAX'), 'max');
+  assert.equal(registry.normalizeSelectionEffort('codex', 'gpt-5', 'xhigh'), null, "Codex's own name for max is not a picker level");
+});
+
+test('currentSelection reports the effort the session picked, and nothing extra without one', () => {
+  const model = config.CLAUDE_MODELS[0];
+  assert.deepEqual(registry.currentSelection({ providerType: 'claude', selectedModel: model, selectedEffort: 'max' }, config), { providerId: 'claude', model, effort: 'max' });
+  assert.deepEqual(registry.currentSelection({ providerType: 'claude', selectedModel: model, selectedEffort: null }, config), { providerId: 'claude', model });
+  assert.deepEqual(registry.currentSelection({ type: 'specChat', providerType: 'claude', selectedModel: model, selectedEffort: 'max' }, config), { providerId: 'claude', model });
+});
+
+test('objective turn limits scale the configured timers by native effort', () => {
+  const cfg = { OBJECTIVE_TURN_MAX_MS: 600000, OBJECTIVE_STREAM_IDLE_MS: 60000, OBJECTIVE_CODEX_STREAM_IDLE_MS: 180000 };
+  for (const [effort, scale] of Object.entries({ low: 1, medium: 1, high: 2, xhigh: 3, max: 4 })) {
+    const limits = registry.objectiveTurnLimits(makeSession(), 'claude', { ...cfg, OBJECTIVE_EFFORT: effort });
+    assert.deepEqual(limits, { effort, deadlineMs: 600000 * scale, idleMs: 60000 * scale, stallMs: 120000 * scale });
+  }
+  const task = makeSession({ type: 'taskChat', selectedModel: 'm', selectedEffort: 'max' });
+  assert.equal(registry.objectiveTurnLimits(task, 'claude', cfg).deadlineMs, 600000);
+  const codex = makeSession({ providerType: 'codex', selectedModel: 'm', selectedEffort: 'max' });
+  const native = registry.objectiveTurnLimits(codex, 'codex', cfg);
+  assert.equal(native.effort, 'xhigh');
+  assert.equal(native.idleMs, 3 * cfg.OBJECTIVE_CODEX_STREAM_IDLE_MS);
+});
+
+test('resolveProviderEffort: with nothing picked a turn runs at what it ran at before — OBJECTIVE_EFFORT for Claude and Codex, no effort for Pi and Gemini', () => {
+  const cfg = Object.assign(Object.create(config), { OBJECTIVE_EFFORT: 'max' });
+  const claude = makeSession({ selectedModel: config.CLAUDE_MODELS[0] });
+  assert.equal(registry.resolveProviderEffort(claude, 'claude', cfg), 'max');
+  assert.equal(registry.hasSelectedEffort(claude, 'claude'), false);
+  assert.equal(registry.resolveProviderEffort(makeSession({ providerType: 'codex', selectedModel: 'gpt' }), 'codex', cfg, toCodexEffort), 'xhigh');
+  assert.equal(registry.resolveProviderEffort(makeSession({ providerType: 'pi', selectedModel: 'x' }), 'pi', cfg), null);
+  assert.equal(registry.resolveProviderEffort(makeSession({ providerType: 'gemini', selectedModel: 'x' }), 'gemini', cfg), null);
+});
+
+test('resolveProviderEffort: a picked level reaches its own provider\'s CLI the way a task terminal passes a task effort', () => {
+  const cfg = Object.assign(Object.create(config), { OBJECTIVE_EFFORT: 'medium' });
+  assert.equal(registry.resolveProviderEffort(makeSession({ selectedModel: 'm', selectedEffort: 'max' }), 'claude', cfg), 'max');
+  assert.equal(registry.resolveProviderEffort(makeSession({ providerType: 'codex', selectedModel: 'm', selectedEffort: 'max' }), 'codex', cfg, toCodexEffort), 'xhigh');
+  assert.equal(registry.resolveProviderEffort(makeSession({ providerType: 'pi', selectedModel: 'm', selectedEffort: 'low' }), 'pi', cfg), 'low');
+  assert.equal(registry.hasSelectedEffort(makeSession({ selectedModel: 'm', selectedEffort: 'max' }), 'claude'), true);
+  // A pick belongs to the provider the session runs and never to a spec chat.
+  assert.equal(registry.resolveProviderEffort(makeSession({ providerType: 'codex', selectedModel: 'm', selectedEffort: 'max' }), 'claude', cfg), 'medium');
+  assert.equal(registry.resolveProviderEffort(makeSession({ type: 'specChat', selectedModel: 'm', selectedEffort: 'max' }), 'claude', cfg), 'medium');
+  // A value that never went through applyModelSelection() is checked again, never passed on.
+  assert.equal(registry.resolveProviderEffort(makeSession({ selectedModel: 'm', selectedEffort: 'turbo' }), 'claude', cfg), 'medium');
+  assert.equal(registry.resolveProviderEffort(makeSession({ providerType: 'pi', selectedModel: 'm', selectedEffort: 'inherit' }), 'pi', cfg), null);
+});
+
+test("'inherit' runs the level the CLI reports as its default, unmapped, or no effort flag at all when it reports none", async () => {
+  const { buildObjectiveArgs } = require('../claude-session');
+  const dir = makeModelRegistryDir();
+  const projectDir = makeProjectDir();
+  modelRegistry._resetForTest();
+  try {
+    const cfg = makeModelRegistryCfg(dir);
+    const agent = (id, effort) => ({
+      id, getModelProbeKey: () => 'test-key',
+      probeModels: async () => ({ models: [{ id: 'live-model', label: 'Live', isLatest: true }], defaults: { model: 'live-model', effort } }),
+    });
+    await modelRegistry.resolveModels(agent('claude', 'xhigh'), cfg);
+    await modelRegistry.resolveModels(agent('codex', 'xhigh'), cfg);
+    const claude = makeSession({ projectPath: projectDir, selectedModel: 'm', selectedEffort: 'inherit' });
+    const codex = makeSession({ providerType: 'codex', selectedModel: 'm', selectedEffort: 'inherit' });
+    assert.equal(registry.resolveProviderEffort(claude, 'claude', cfg), 'xhigh');
+    assert.equal(registry.resolveProviderEffort(codex, 'codex', cfg, toCodexEffort), 'xhigh');
+    assert.equal(flagValue(buildObjectiveArgs(claude), '--effort'), 'xhigh');
+    assert.equal(registry.objectiveTurnLimits(claude, 'claude', { ...cfg, OBJECTIVE_TURN_MAX_MS: 1000 }).deadlineMs, 3000);
+
+    await modelRegistry.resolveModels(agent('claude', null), cfg, { force: true });
+    assert.equal(registry.resolveProviderEffort(claude, 'claude', cfg), null);
+    assert.equal(registry.objectiveTurnLimits(claude, 'claude', { ...cfg, OBJECTIVE_TURN_MAX_MS: 1000 }).deadlineMs, 1000);
+    assert.equal(buildObjectiveArgs(claude).includes('--effort'), false, 'the CLI runs its own default');
+  } finally {
+    modelRegistry._resetForTest();
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(projectDir, { recursive: true, force: true });
+  }
+});
+
+test('applyModelSelection stores the effort sent with the selection; a selection without one runs at the provider default', async () => {
+  const model = config.CLAUDE_MODELS.find(m => m !== config.CLAUDE_MODEL) || config.CLAUDE_MODELS[0];
+  const session = makeSession({ claudeSessionId: 'claude-sid', selectedEffort: null });
+  assert.deepEqual(await applyModelSelection(session, 'claude:' + model, { taskId: 't1', effort: 'high' }),
+    { changed: true, providerChanged: false, effortChanged: true });
+  assert.equal(session.selectedEffort, 'high');
+  assert.deepEqual(await applyModelSelection(session, 'claude:' + model, { taskId: 't1', effort: 'high' }), { changed: false });
+  assert.deepEqual(await applyModelSelection(session, 'claude:' + model, { taskId: 't1' }),
+    { changed: true, providerChanged: false, effortChanged: true });
+  assert.equal(session.selectedEffort, null);
+  assert.equal(session.claudeSessionId, 'claude-sid');
+});
+
+test('applyModelSelection drops an unknown effort instead of refusing the turn', async () => {
+  const model = config.CLAUDE_MODELS[0];
+  for (const effort of ['turbo', 'xhigh', 'minimal', 42]) {
+    const session = makeSession({ selectedModel: model, selectedEffort: 'low' });
+    const result = await applyModelSelection(session, 'claude:' + model, { taskId: 't1', effort });
+    assert.deepEqual(result, { changed: true, providerChanged: false, effortChanged: true }, String(effort));
+    assert.equal(session.selectedEffort, null, 'the provider default applies');
+  }
+  // A task or project chat, which refuses an unknown model, still only drops an unknown effort.
+  const chat = makeSession({ type: 'taskChat', toolProfile: 'taskChat', selectedModel: model, selectedEffort: 'high' });
+  assert.equal((await applyModelSelection(chat, 'claude:' + model, { taskId: 'taskChat:TPT1', effort: 'turbo' })).error, undefined);
+  assert.equal(chat.selectedEffort, null);
+});
+
+test('an effort-only change keeps every provider session id and the conversation, with OBJECTIVE_MODEL_SWITCH_RESUME on or off', async () => {
+  const saved = config.OBJECTIVE_MODEL_SWITCH_RESUME;
+  const model = config.CLAUDE_MODELS[0];
+  try {
+    for (const resume of [true, false]) {
+      config.OBJECTIVE_MODEL_SWITCH_RESUME = resume;
+      const session = makeSession({
+        selectedModel: model, selectedEffort: 'low', claudeSessionId: 'claude-sid', codexSessionId: 'codex-sid',
+        messages: [{ role: 'user', content: 'hi' }, { role: 'assistant', content: 'hello' }],
+      });
+      const result = await applyModelSelection(session, 'claude:' + model, { taskId: 't1', effort: 'max' });
+      assert.deepEqual(result, { changed: true, providerChanged: false, effortChanged: true });
+      assert.equal(session.selectedEffort, 'max');
+      assert.equal(session.claudeSessionId, 'claude-sid', '--resume keeps the conversation at the new --effort');
+      assert.equal(session.codexSessionId, 'codex-sid');
+      assert.equal(session._providerSwitchPending, false, 'no handoff transcript');
+      assert.equal(session.messages.length, 2);
+    }
+  } finally {
+    config.OBJECTIVE_MODEL_SWITCH_RESUME = saved;
+  }
+});
+
+test('an effort-only change resumes the same Codex thread and the same Pi session', async () => {
+  const codexModel = config.CODEX_MODELS[0];
+  const codex = makeSession({ providerType: 'codex', selectedModel: codexModel, selectedEffort: 'low', codexSessionId: 'thread-1' });
+  assert.deepEqual(await applyModelSelection(codex, 'codex:' + codexModel, { taskId: 't1', effort: 'high' }),
+    { changed: true, providerChanged: false, effortChanged: true });
+  assert.equal(codex.codexSessionId, 'thread-1');
+  assert.equal(codex._providerSwitchPending, false);
+
+  const dir = makeProjectDir({ PI_MODELS: [{ model: PI_ROW_MODEL, apiKey: 'sk-or-row0' }] });
+  try {
+    const pi = makeSession({ projectPath: dir, providerType: 'pi', selectedModel: PI_ROW_MODEL, selectedEffort: 'low', piSessionId: 'pi-sid' });
+    assert.deepEqual(await applyModelSelection(pi, 'pi:' + PI_ROW_MODEL, { taskId: 't1', effort: 'max' }),
+      { changed: true, providerChanged: false, effortChanged: true });
+    assert.equal(pi.selectedEffort, 'max');
+    assert.equal(pi.piSessionId, 'pi-sid');
+    assert.equal(pi._providerSwitchPending, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a provider change takes the effort sent with it, never the previous provider\'s', async () => {
+  const session = makeSession({ selectedModel: config.CLAUDE_MODELS[0], selectedEffort: 'max', claudeSessionId: 'claude-sid' });
+  assert.deepEqual(await applyModelSelection(session, 'codex:' + config.CODEX_MODELS[0], { taskId: 't1', effort: 'low' }),
+    { changed: true, providerChanged: true, effortChanged: true });
+  assert.equal(session.selectedEffort, 'low');
+  assert.equal(session._providerSwitchPending, true);
+  assert.equal(session.claudeSessionId, null);
+  await applyModelSelection(session, 'claude:' + config.CLAUDE_MODELS[0], { taskId: 't1' });
+  assert.equal(session.selectedEffort, null);
+});
+
+test('a refused or ignored selection leaves the picked effort as it was', async () => {
+  const model = config.CLAUDE_MODELS[0];
+  const session = makeSession({ selectedModel: model, selectedEffort: 'high' });
+  assert.deepEqual(await applyModelSelection(session, 'claude:not-a-real-model', { taskId: 't1', effort: 'low' }), { changed: false });
+  assert.deepEqual(await applyModelSelection(session, undefined, { taskId: 't1', effort: 'low' }), { changed: false }, 'an effort alone is no selection');
+  session._spawning = true;
+  assert.deepEqual(await applyModelSelection(session, 'claude:' + model, { taskId: 't1', effort: 'low' }), { error: 'turn-in-progress' });
+  assert.equal(session.selectedEffort, 'high');
+  const spec = makeSession({ type: 'specChat' });
+  assert.deepEqual(await applyModelSelection(spec, 'claude:' + model, { taskId: 't1', effort: 'max' }), { changed: false });
+  assert.equal(spec.selectedEffort, undefined);
+});
+
+test('a fresh Fable objective uses the advertised objective default', async (t) => {
+  const { buildObjectiveArgs } = require('../claude-session');
+  const previous = config.OBJECTIVE_EFFORT;
+  config.OBJECTIVE_EFFORT = 'medium';
+  t.after(() => { config.OBJECTIVE_EFFORT = previous; });
+  const session = makeSession({ effort: 'max' });
+  await applyModelSelection(session, 'claude:claude-fable-5', { taskId: 'obj-fable', effort: null });
+  const args = buildObjectiveArgs(session);
+  const claude = registry.listObjectiveProviders(config).find(provider => provider.id === 'claude');
+  assert.equal(flagValue(args, '--model'), 'claude-fable-5');
+  assert.equal(claude.defaultEffort, 'medium');
+  assert.equal(flagValue(args, '--effort'), claude.defaultEffort);
+});
+
+test('the picked effort is what each provider\'s next turn spawns with: Claude --effort, Codex model_reasoning_effort, Pi --thinking', async () => {
+  const { buildObjectiveArgs, resolveClaudeEffort } = require('../claude-session');
+  const { buildCodexArgs } = require('./codex-session');
+  const { buildPiArgs } = require('./pi-session');
+  const dir = makeProjectDir({ PI_MODELS: [{ model: PI_ROW_MODEL, apiKey: 'sk-or-row0' }] });
+  try {
+    const claude = makeSession({ projectPath: dir, claudeSessionId: 'claude-sid' });
+    assert.equal(flagValue(buildObjectiveArgs(claude), '--effort'), config.OBJECTIVE_EFFORT, 'no pick: OBJECTIVE_EFFORT, as before');
+    await applyModelSelection(claude, 'claude:' + config.CLAUDE_MODELS[0], { taskId: 't1', effort: 'max' });
+    assert.equal(resolveClaudeEffort(claude), 'max');
+    const claudeArgs = buildObjectiveArgs(claude);
+    assert.equal(flagValue(claudeArgs, '--effort'), 'max');
+    assert.equal(flagValue(claudeArgs, '--resume'), 'claude-sid');
+    const chat = makeSession({ type: 'taskChat', toolProfile: 'taskChat', taskKey: 'TPT1', projectPath: dir });
+    await applyModelSelection(chat, 'claude:' + config.CLAUDE_MODELS[0], { taskId: 'taskChat:TPT1', effort: 'low' });
+    assert.equal(flagValue(buildObjectiveArgs(chat), '--effort'), 'low', 'task and project chats take the same pick');
+
+    const codex = makeSession({ projectPath: dir });
+    const codexArgs = () => buildCodexArgs(codex, { cwd: dir, model: codex.selectedModel, imagePaths: [] });
+    await applyModelSelection(codex, 'codex:' + config.CODEX_MODELS[0], { taskId: 't1' });
+    assert.equal(flagValue(codexArgs(), '-c'), `model_reasoning_effort="${toCodexEffort(config.OBJECTIVE_EFFORT)}"`, 'no pick: OBJECTIVE_EFFORT, as before');
+    await applyModelSelection(codex, 'codex:' + config.CODEX_MODELS[0], { taskId: 't1', effort: 'max' });
+    assert.equal(flagValue(codexArgs(), '-c'), 'model_reasoning_effort="xhigh"', "Codex's own name for max, as in a task terminal");
+    codex.codexSessionId = 'thread-1';
+    await applyModelSelection(codex, 'codex:' + config.CODEX_MODELS[0], { taskId: 't1', effort: 'low' });
+    assert.deepEqual(codexArgs().slice(0, 5), ['exec', 'resume', 'thread-1', '-c', 'model_reasoning_effort="low"']);
+
+    const pi = makeSession({ projectPath: dir });
+    await applyModelSelection(pi, 'pi:' + PI_ROW_MODEL, { taskId: 't1' });
+    assert.equal(buildPiArgs(pi).includes('--thinking'), false, 'no pick: Pi runs its own default, as before');
+    await applyModelSelection(pi, 'pi:' + PI_ROW_MODEL, { taskId: 't1', effort: 'high' });
+    const piArgs = buildPiArgs(pi);
+    assert.deepEqual(piArgs.slice(piArgs.indexOf('--model'), piArgs.indexOf('--model') + 4), ['--model', PI_ROW_MODEL, '--thinking', 'high']);
+  } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -23,7 +23,7 @@ import { activateDialogFocus } from './dialog-focus.js';
 // exactly this reason.
 import { t } from './i18n.js';
 
-import { WORK_PRESETS, presetIcon } from './work-presets.js';
+import { workPresetCardsHtml } from './work-presets.js';
 export { presetIcon } from './work-presets.js';
 
 // (TPT9316) The preset value main.js / project-seeder.js branch on for "compose the knowledge
@@ -715,14 +715,9 @@ function _renderStep4(body, footer) {
 
 // ── Step 5: Work presets ──────────────────────────────────────────────────────
 function _renderWorkPresets(body, footer) {
-  const cards = WORK_PRESETS.map(id => `
-    <label class="wizard-work-card">
-      <span class="wizard-work-icon">${presetIcon(id)}</span>
-      <input type="checkbox" value="${id}" ${_workPresets.includes(id) ? 'checked' : ''}
-        aria-labelledby="wiz-name-${id}" aria-describedby="wiz-desc-${id}">
-      <strong class="wizard-work-name" id="wiz-name-${id}">${_esc(t('wizard.work.' + id))}</strong>
-      <span class="wizard-work-desc" id="wiz-desc-${id}">${_esc(t('wizard.workDesc.' + id))}</span>
-    </label>`).join('');
+  // (TPT9540) The cards are the shared work-domain picker (work-presets.js), which
+  // Settings ▸ Presets shows too.
+  const cards = workPresetCardsHtml({ selected: _workPresets });
   const selectAll = `<label class="wizard-work-all"><input type="checkbox" id="wiz-work-all"> ${_esc(t('board.selectAll'))}</label>`;
   body.innerHTML = `
     ${stepHead(t('wizard.chooseWork'), { aside: selectAll })}

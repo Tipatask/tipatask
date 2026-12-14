@@ -17,6 +17,7 @@ const GLOBAL_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'tt-c1504-project-'));
 const USER_DATA_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'tt-c1504-userdata-'));
 process.env.TIPATASK_PROJECT_ROOT = GLOBAL_ROOT;
 process.env.TIPATASK_USER_DATA = USER_DATA_ROOT;
+process.env.CODEX_HOME = USER_DATA_ROOT;
 process.env.TASK_BACKEND = 'api';
 
 const assert = require('node:assert/strict');
@@ -92,6 +93,34 @@ test('GET /api/agent-models returns models for every registered agent', async (t
   assert.deepEqual(body.agents.codex.defaults, { model: 'gpt-5.6-sol', effort: 'low' });
   assert.deepEqual(body.agents.pi.defaults, { model: null, effort: null });
   assert.ok('pi' in body.agents, 'pi has no probe of its own — must still appear (empty fallback)');
+});
+
+test('GET /api/agent-models refreshes a persisted Codex list when its catalog changes within the day', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 0, 1, 12) });
+  resetModelRegistry();
+  const mirror = path.join(USER_DATA_ROOT, 'models_cache.json');
+  const oldId = 'gpt-6.2-astra';
+  const newId = 'gpt-6.3-astra';
+  const writeCatalog = ids => fs.writeFileSync(mirror, JSON.stringify({ models: ids.map(slug => ({ slug, visibility: 'list' })) }));
+  const { codexCatalogEntry } = require('./task-agent/model-registry');
+  const probe = t.mock.method(getTaskAgent('codex'), 'probeModels', async () =>
+    codexCatalogEntry(JSON.parse(fs.readFileSync(mirror, 'utf8')), {}));
+  const read = async () => {
+    const res = fakeRes();
+    await handler(fakeReq('GET', '/api/agent-models?agent=codex'), res);
+    assert.equal(res.statusCode, 200);
+    return json(res).agents.codex.models.map(m => m.id);
+  };
+  writeCatalog([oldId]);
+  assert.deepEqual(await read(), [oldId]);
+  _resetForTest();
+  assert.deepEqual(await read(), [oldId]);
+  assert.equal(probe.mock.callCount(), 1);
+  writeCatalog([newId, oldId]);
+  _resetForTest();
+  assert.deepEqual(await read(), [newId, oldId]);
+  assert.deepEqual(await read(), [newId, oldId]);
+  assert.equal(probe.mock.callCount(), 2);
 });
 
 test('GET /api/agent-models?agent=claude scopes the response to one agent', async (t) => {

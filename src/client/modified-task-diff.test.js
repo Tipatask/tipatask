@@ -149,6 +149,15 @@ test('highlightPlainText: no ranges returns plain escaped text', () => {
   assert.equal(highlightPlainText('<script>', [], 'x'), '&lt;script&gt;');
 });
 
+test('highlightPlainText: wraps each range in the element it is given (TPT9612)', () => {
+  assert.equal(highlightPlainText('PDF for every customer', [[8, 13]], 'diff-removed', 'del'),
+    'PDF for <del class="diff-removed">every</del> customer');
+  assert.equal(highlightPlainText('a <b> & c', [[0, 1], [2, 5]], 'diff-added', 'ins'),
+    '<ins class="diff-added">a</ins> <ins class="diff-added">&lt;b&gt;</ins> &amp; c');
+  // No element named: the ranges stay <span>s.
+  assert.equal(highlightPlainText('x y', [[2, 3]], 'c'), 'x <span class="c">y</span>');
+});
+
 test('normalizeRaw: unescapes tilde-escaping from objective-chat proposals', () => {
   assert.equal(normalizeRaw('path \\~/x and \\~200ms'), 'path ~/x and ~200ms');
   assert.equal(normalizeRaw(undefined), '');

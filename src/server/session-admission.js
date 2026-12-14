@@ -170,7 +170,8 @@ function createSessionAdmission({ getSessions, getTelemetry, isRunning, resolveP
           // lacks headroom. Apply the same immediate budget to both estimates.
           const checksHeadroom = decision.mode === 'pressure'
             || (decision.mode === 'ramp' && running === 0 && decision.hostPressure === 'normal' && coordinated);
-          return !checksHeadroom || decision.headroomBytes >= decision.requiredBytes - estimate.bytes + e.estimateBytes;
+          return !checksHeadroom || decision.requiredBytes === 0
+            || decision.headroomBytes >= decision.requiredBytes - estimate.bytes + e.estimateBytes;
         });
         if (eligible) decision = { ...decision, allowed: false, reason: 'fifo' };
       }

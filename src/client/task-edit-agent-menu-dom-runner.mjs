@@ -52,6 +52,8 @@ try {
   const bundled = await build({
     stdin: {
       contents: `export * as board from './src/client/task-board.js';
+        export * as cards from './src/client/task-card.js';
+        export { rememberAgentPick } from './src/client/agent-pick-memory.js';
         export { default as state } from './src/client/state.js';
         export { api } from './src/client/api-client.js';
         export { setProjectPermissionMode } from './src/client/group-label.js';
@@ -65,7 +67,7 @@ try {
     loader: { '.css': 'empty' },
   });
   writeFileSync(bundlePath, bundled.outputFiles[0].contents);
-  const { board, state, api, setProjectPermissionMode, setLocale, t } = await import(pathToFileURL(bundlePath).href);
+  const { board, cards, state, api, rememberAgentPick, setProjectPermissionMode, setLocale, t } = await import(pathToFileURL(bundlePath).href);
   const tick = () => new Promise(resolve => setTimeout(resolve, 0));
   async function settle() { for (let i = 0; i < 5; i++) await tick(); }
 
@@ -280,7 +282,8 @@ try {
   pickEffort('pi', 'max', piRows[1]);
   await save();
   assert.deepEqual(writes.at(-1), { id: 'PI', patch: { pi_model: piRows[1], effort: 'max' } });
-  assert.deepEqual(rememberedPicks().pi, { model: piRows[1], effort: 'max' });
+  // (TPT9581) Pi's level is remembered for its model.
+  assert.deepEqual(rememberedPicks().pi, { model: piRows[1], efforts: { [piRows[1]]: 'max' } });
   board.closeTaskEditModal(true);
   await open('PI');
   assert.equal(modelTag().title, piRows[1], 'reopening shows the pinned row');
@@ -290,6 +293,28 @@ try {
   rowOf('claude').click();
   openMenu();
   rowOf('pi').click();
+  assert.equal(modelTag().title, piRows[1]);
+  assert.equal(effortTag().textContent, 'Max');
+  board.closeTaskEditModal(true);
+  // (TPT9581) Another Pi model keeps a level of its own: picked under it, the pair saves, and
+  // each Pi model row checks its own level after.
+  await open('PI');
+  pickEffort('pi', 'low', piRows[0]);
+  await save();
+  assert.deepEqual(writes.at(-1), { id: 'PI', patch: { pi_model: piRows[0], effort: 'low' } });
+  assert.deepEqual(rememberedPicks().pi, { model: piRows[0], efforts: { [piRows[1]]: 'max', [piRows[0]]: 'low' } });
+  const levelUnder = (model) => {
+    if (menu()) trigger().click();
+    openMenu();
+    clickChevron(rowOf('pi'));
+    clickChevron(modelOf('pi', model));
+    assert.equal(openModel('pi'), model);
+    return checkedLevel('pi');
+  };
+  assert.equal(levelUnder(piRows[0]), 'low', 'the saved model checks its own level');
+  assert.equal(levelUnder(piRows[1]), 'max', 'the other Pi model checks the level remembered for it');
+  // A Pi model row picked alone brings the level remembered for that model.
+  modelOf('pi', piRows[1]).click();
   assert.equal(modelTag().title, piRows[1]);
   assert.equal(effortTag().textContent, 'Max');
   board.closeTaskEditModal(true);
@@ -319,7 +344,7 @@ try {
   status.dispatchEvent(new Event('change', { bubbles: true }));
   assert.equal(picker().classList.contains('agent-picker--disabled'), false);
   pickModel('codex', 'gpt-5.6-sol');
-  assert.equal(modelTag().textContent, 'gpt-5.6-sol (default)', 'the name its flyout row shows');
+  assert.equal(modelTag().textContent, 'gpt-5.6-sol', 'the name its flyout row shows');
   board.closeTaskEditModal(true);
   await open('VIEW');
   assert.equal(picker().classList.contains('agent-picker--disabled'), true, 'a task you cannot edit keeps the picker disabled');
@@ -634,7 +659,7 @@ try {
   pickModel('codex', 'gpt-5.6-luna');
   assert.equal(effortTag().textContent, 'Max');
   pickModel('codex', 'gpt-5.6-sol');
-  assert.equal(modelTag().textContent, 'gpt-5.6-sol (default)');
+  assert.equal(modelTag().textContent, 'gpt-5.6-sol');
   assert.equal(effortTag().textContent, 'Max');
   assert.deepEqual(rememberedPicks().codex, { model: 'gpt-5.6-sol', effort: 'max' });
   pickModel('codex', 'gpt-5.6-terra');
@@ -781,6 +806,33 @@ try {
   document.querySelector('.frontier-effort-modal .btn-confirm').click();
   assert.equal(document.activeElement, permissionTrigger);
   assert.equal(effortTag().textContent, 'Max');
+  board.closeTaskEditModal(true);
+
+  // A start from outside an open editor refreshes only the saved Agent fields.
+  tasks.set('START', task('START', { claudeModel: 'claude-sonnet-4-6' }));
+  await open('START');
+  const editor = modal();
+  const titleInput = editor.querySelector('.modal-title-input');
+  titleInput.value = 'Unsaved title';
+  titleInput.dispatchEvent(new Event('input'));
+  rememberAgentPick('codex', { model: '', effort: 'high' });
+  const launches = [];
+  cards.registerCardCallbacks({ onOpenTerminal: (...args) => launches.push(args) });
+  const writeCount = writes.length;
+  const start = cards.startTaskById('START', {}, tasks.get('START'));
+  document.querySelector('.agent-selector-btn[data-agent="codex"]').click();
+  await start;
+  assert.deepEqual(writes.slice(writeCount), [{ id: 'START', patch: { agent_assignee: 'codex', codex_model: null, effort: 'high' } }]);
+  assert.equal(launches.length, 1);
+  assert.equal(modal(), editor);
+  assert.equal(label(), 'Codex');
+  assert.equal(effortTag().textContent, 'High');
+  assert.equal(titleInput.value, 'Unsaved title');
+  assert.equal(saveDisabled(), false);
+  await save();
+  assert.deepEqual(writes.at(-1), { id: 'START', patch: { title: 'Unsaved title' } });
+  assert.equal(tasks.get('START').claudeModel, 'claude-sonnet-4-6');
+  assert.equal(saveDisabled(), true);
   board.closeTaskEditModal(true);
 } catch (err) {
   console.error(err);

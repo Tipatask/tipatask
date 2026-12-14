@@ -1,4 +1,4 @@
-// Settings ▸ General ▸ Notifications "Always-on-top notifications" end to end: the real Settings
+// Settings ▸ Notifications "Show on top of other apps" end to end: the real Settings
 // rows and switch wiring (task-board.js, vm-run against the real template), the real
 // notifications.js, main.js's real notify:status / notify:get-on-top / notify:set-on-top handlers,
 // applyNotificationsOnTop() and notificationsMenu(), and the real desktop-notification controller
@@ -174,7 +174,7 @@ test('the switch takes the banner away and brings it back at once; the banner bo
     assert.equal(banner().visible, true);
     assert.equal(bannerBox(), true, 'a banner on screen shows its "Show" box checked');
     await settings.populate();
-    assert.deepEqual(settings.view(), { row: true, checked: true, disabled: false, badge: 'desktop banners' });
+    assert.deepEqual(settings.view(), { row: true, checked: true, disabled: false, badge: 'on top of other apps' });
 
     // Off from Settings: by the time main answers, the banner is gone, its box and the menu are off.
     answered.length = 0;
@@ -207,7 +207,7 @@ test('the switch takes the banner away and brings it back at once; the banner bo
     await settle();
     assert.equal(banner().visible, true);
     assert.equal(bannerBox(), true);
-    assert.deepEqual(settings.view(), { row: true, checked: true, disabled: false, badge: 'desktop banners' });
+    assert.deepEqual(settings.view(), { row: true, checked: true, disabled: false, badge: 'on top of other apps' });
 
     // Unchecking "Show" on the banner: the banner goes and the open switch follows.
     const writes = () => answered.filter((call) => call.channel === 'notify:set-on-top').length;
@@ -223,7 +223,7 @@ test('the switch takes the banner away and brings it back at once; the banner bo
     main.notificationsMenu().submenu[0].click({ checked: true });
     assert.equal(bannerBox(), true);
     await settle();
-    assert.deepEqual(settings.view(), { row: true, checked: true, disabled: false, badge: 'desktop banners' });
+    assert.deepEqual(settings.view(), { row: true, checked: true, disabled: false, badge: 'on top of other apps' });
     assert.equal(writes(), before, 'following the banner and the menu writes nothing back');
     assert.equal(getNotificationsOnTop(), true);
   } finally {

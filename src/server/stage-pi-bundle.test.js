@@ -106,7 +106,7 @@ function fixture(t) {
   }));
   const lock = { lockfileVersion: 3, packages: {
     '': { dependencies: { '@earendil-works/pi-coding-agent': '1.0.0' } },
-    [PI]: { version: '1.0.0' },
+    [PI]: { version: '1.0.0', bin: { pi: 'dist/bundle/cli.js' } },
     [DEP]: { version: '2.0.0' },
     [ARM]: { version: '3.0.0', optional: true, os: ['darwin'], cpu: ['arm64'] },
     [X64]: { version: '3.0.0', optional: true, os: ['darwin'], cpu: ['x64'] },
@@ -131,8 +131,8 @@ function fixture(t) {
         fs.mkdirSync(pkgDir, { recursive: true });
         fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({ version: pkg.version }));
       }
-      fs.mkdirSync(path.join(vendor, PI, 'dist'), { recursive: true });
-      fs.writeFileSync(path.join(vendor, PI, 'dist', 'cli.js'), '');
+      fs.mkdirSync(path.join(vendor, PI, 'dist', 'bundle'), { recursive: true });
+      fs.writeFileSync(path.join(vendor, PI, 'dist', 'bundle', 'cli.js'), '');
       return { status: 0 };
     }
     calls.push({ command, args, options });
@@ -209,7 +209,7 @@ test('missing dependency, wrong version, or missing CLI rebuilds incomplete tree
   assert.equal(f.run(), true);
   fs.writeFileSync(path.join(f.vendor, DEP, 'package.json'), JSON.stringify({ version: 'old' }));
   assert.equal(f.run(), true);
-  fs.rmSync(path.join(f.vendor, PI, 'dist', 'cli.js'));
+  fs.rmSync(path.join(f.vendor, PI, 'dist', 'bundle', 'cli.js'));
   assert.equal(f.run(), true);
   assert.equal(f.calls.length, 4);
 });
@@ -275,18 +275,28 @@ test('a stray foreign binary on a current tree does not force a reinstall', (t) 
   assert.equal(f.calls.length, 1);
 });
 
-test('a staged patched ws over the shrinkwrapped copy does not force a reinstall', (t) => {
+test('the Pi CLI that must exist is the bin.pi the lockfile records', (t) => {
   const f = fixture(t);
-  const piWs = `${PI}/node_modules/ws`;
-  f.lock.packages[piWs] = { version: '8.21.0' };
-  f.writeLock();
   f.run();
-  fs.writeFileSync(path.join(f.vendor, piWs, 'package.json'), JSON.stringify({ version: '8.21.3' }));
-  assert.match(validateTree(f.vendor, f.lock, 'darwin', 'arm64'), /8\.21\.3/);
-  assert.equal(validateTree(f.vendor, f.lock, 'darwin', 'arm64', { [piWs]: '8.21.3' }), null);
-  fs.mkdirSync(path.join(f.root, 'node_modules', 'ws'), { recursive: true });
-  fs.writeFileSync(path.join(f.root, 'node_modules', 'ws', 'package.json'), JSON.stringify({ version: '8.21.3' }));
-  assert.equal(f.run(), false);
+  assert.equal(validateTree(f.vendor, f.lock, 'darwin', 'arm64'), null);
+  fs.rmSync(path.join(f.vendor, PI, 'dist', 'bundle', 'cli.js'));
+  assert.equal(validateTree(f.vendor, f.lock, 'darwin', 'arm64'), 'Pi CLI entry point dist/bundle/cli.js is missing');
+  const { bin, ...unnamed } = f.lock.packages[PI];
+  assert.ok(bin.pi);
+  const lock = { ...f.lock, packages: { ...f.lock.packages, [PI]: unnamed } };
+  assert.equal(validateTree(f.vendor, lock, 'darwin', 'arm64'), 'the lockfile names no Pi CLI (bin.pi)');
+});
+
+// (TPT9574) Staging no longer copies a patched ws into the Pi bundle, so Pi's own tree must carry
+// a fixed one: 8.23.0 is the first release without unbounded automatic pong replies
+// (GHSA-37g9-w4hg-h9qr).
+test('every ws in the vendor/pi lockfile is 8.23.0 or newer', () => {
+  const lock = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'vendor', 'pi', 'package-lock.json'), 'utf8'));
+  for (const [relative, { version }] of Object.entries(lock.packages)) {
+    if (!/(^|\/)node_modules\/ws$/.test(relative)) continue;
+    const [major, minor] = version.split('.').map(Number);
+    assert.ok(major > 8 || (major === 8 && minor >= 23), `${relative} is ws@${version}`);
+  }
 });
 
 function windowsDistribution(t, arch) {

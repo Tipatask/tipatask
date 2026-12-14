@@ -4,9 +4,10 @@ import { escapeHtml as esc } from './setup-modal-header.js';
 import { mountBrandColorPicker } from './brand-color-picker.js';
 import { identityBrandColors, normalizeBrandColors, sameBrandColors } from '../brand-colors.mjs';
 
+// A locked field's name in the policy dialog and summaries: the same term as its Settings row.
 const fieldLabels = {
   language: 'settings.language', color_scheme: 'settings.theme', task_group_label: 'settings.workflow.groupLabel',
-  agent_permission_mode: 'settings.workflow.agentPermissions', kb_sync_as_you_go: 'settings.memory.syncAsYouGo',
+  agent_permission_mode: 'field.permissionMode', kb_sync_as_you_go: 'settings.memory.syncAsYouGo',
   use_objective_grouping: 'settings.workflow.objectiveGrouping', sprints_enabled: 'settings.workflow.sprintsEnabled',
   vcs_type: 'settings.vcs.tab', vcs_worktree_enabled: 'settings.vcs.worktreeLabel', vcs_commit_enabled: 'settings.vcs.commitLabel',
   vcs_pr_enabled: 'settings.vcs.prLabel', vcs_merge_enabled: 'settings.vcs.mergeLabel',
@@ -61,10 +62,11 @@ export function policyMarkup(policy) {
 function identityParts(name, profile, draft) {
   const identity = profile?.identity || {};
   const initials = (Object.hasOwn(draft, 'display_initials') ? draft.display_initials : identity.display_initials ?? identity.initials) || initialsFor(name);
-  // (TPT9422) The first of the 0–3 brand colors fills the tile; the form edits brand_colors.
+  // (TPT9422) The form edits the 0–3 brand colors. (TPT9536) The first fills the tile only behind
+  // the initials: an uploaded logo shows on the neutral tile, never on a brand ground.
   const colors = Object.hasOwn(draft, 'brand_colors') ? normalizeBrandColors(draft.brand_colors) : identityBrandColors(identity) || [];
-  const background = colors[0] || null;
   const logo = Object.hasOwn(draft, 'logo') ? draft.logo : profile?.logo;
+  const background = logo ? null : colors[0] || null;
   // Pick the higher-contrast foreground for arbitrary brand colors.
   const rgb = background && background.slice(1).match(/../g).map(pair => {
     const v = parseInt(pair, 16) / 255;
@@ -74,9 +76,11 @@ function identityParts(name, profile, draft) {
   return { initials, background, colors, foreground: light ? '#000' : '#fff', logo };
 }
 
-// One mark: the logo when there is one, otherwise the initials. A brand color fills the tile
-// behind either; without one the tile is neutral, never the app accent. `details` adds what the
-// mark cannot show — the initials behind a logo and the color codes — for the setup summaries.
+// One mark: the logo when there is one, otherwise the initials. The first brand color fills the
+// tile behind the initials only (TPT9536); a logo, like initials with no color chosen, sits on the
+// neutral tile — never the app accent. Every place that shows the project mark (sidebar badge,
+// Settings preview, setup summaries) paints it here. `details` adds what the mark cannot show —
+// the initials behind a logo and the color codes — for the setup summaries.
 export function identityMarkup(name, profile, draft = {}, details = false) {
   const { initials, background, colors, foreground, logo } = identityParts(name, profile, draft);
   const style = background ? ` style="background:${background};color:${foreground}"` : '';
@@ -93,7 +97,12 @@ let profileSeq = 0;
 // Settings rows (label column | control column, § Settings sections and rows in styles.css);
 // the default lays the three fields side by side for the setup wizards. `policy: false` leaves
 // the rule list out (Settings shows it in its own section).
-export function renderProfile(host, { name, profile, draft = {}, editable, layout = 'fields', policy = true, onValidity = () => {} }) {
+// (TPT9536) `themeRow` is a Settings row the caller owns — the project theme, template.html's
+// #settings-theme-row. With the editable rows it moves directly between Brand colors and Project
+// logo, the three wrapped in one .project-identity-group; being the same element, it keeps the
+// caller's wiring and policy lock. Without editable rows it stays (or, if it was among the old
+// rows, is set back) right after the host, under the preview.
+export function renderProfile(host, { name, profile, draft = {}, editable, layout = 'fields', policy = true, themeRow = null, onValidity = () => {} }) {
   const identity = profile.identity || {};
   const rows = layout === 'rows';
   const id = `project-profile-${++profileSeq}`;
@@ -112,6 +121,8 @@ export function renderProfile(host, { name, profile, draft = {}, editable, layou
       `<input id="${id}-initials" data-initials class="${rows ? 'project-identity-input' : 'setup-modal-input'}" type="text" `
         + `autocomplete="off" spellcheck="false" placeholder="${esc(initialsFor(name))}" aria-describedby="${id}-initials-hint ${id}-initials-error">`,
       t('profile.initialsHint'), true),
+    // (TPT9536) Settings groups Brand colors, the theme row (placed below) and Project logo.
+    rows ? '<div class="project-identity-group">' : '',
     // (TPT9422) 0–3 brand colors, the window's accent colors: brand-color-picker.js.
     field('color', `<span id="${id}-color-label">${esc(t('profile.color'))}</span>`,
       '<div data-brand-colors></div>', t('profile.colorsHintNone')),
@@ -122,10 +133,13 @@ export function renderProfile(host, { name, profile, draft = {}, editable, layou
         + `<span class="project-upload-name" data-file-name hidden></span>`
         + `<button data-remove type="button" class="${btn}">${esc(t('profile.removeLogo'))}</button>`,
       t('profile.logoHint'), true),
+    rows ? '</div>' : '',
   ].join('') : '';
+  if (themeRow && host.contains(themeRow)) host.after(themeRow); // never lost with the old rows
   host.innerHTML = `<div class="project-identity-preview" data-preview></div>`
     + (fields ? `<div class="project-identity-fields${rows ? ' project-identity-fields--rows' : ''}">${fields}</div>` : '')
     + (policy ? policyMarkup(profile.policy) : '');
+  if (themeRow && rows) host.querySelector('[data-field="color"]')?.after(themeRow);
   const preview = host.querySelector('[data-preview]');
   const paint = () => { preview.innerHTML = identityMarkup(name, profile, draft); };
   paint();

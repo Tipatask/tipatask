@@ -292,6 +292,45 @@ test('Settings over a standalone task chat is interactive and the first Escape c
   });
 });
 
+// (TPT9606) The chat window starts at the left menu's edge and keeps the menu out of its inert
+// background, so the menu stays usable beside it. closeWindow() — what a left-menu navigation runs
+// first (template.html leaveTaskSurfacesForNav()) — collapses only a window, never a workspace chat.
+test('the standalone chat window keeps the left menu usable, and closeWindow() collapses only the window', async () => {
+  await withClient(async ({ taskChat, flush }) => {
+    document.body.insertAdjacentHTML('beforeend', '<div id="app"><button id="board-btn">board</button></div>'
+      + '<div id="left-nav-panel" role="navigation"><button class="left-nav-btn" data-section="tasks">Tasks</button></div>');
+    const nav = document.getElementById('left-nav-panel');
+    const board = document.getElementById('app');
+    await taskChat.open('TPT1');
+    await flush();
+    const chatWindow = document.querySelector('.task-chat-modal');
+    assert.ok(chatWindow, 'the chat opened as its own window');
+    assert.notEqual(nav.inert, true, 'the left menu stays usable beside the window');
+    assert.equal(board.inert, true, 'the board is background');
+    const tasks = nav.querySelector('button');
+    tasks.focus();
+    await flush();
+    // ok(===), not equal(): a failing equal() would util.inspect two happy-dom nodes for minutes.
+    assert.ok(document.activeElement === tasks, 'focus may move into the left menu');
+    assert.ok(chatWindow.isConnected, 'and the window stays open');
+
+    assert.equal(taskChat.closeWindow(), true, 'closeWindow() collapses the window');
+    await flush();
+    assert.equal(document.querySelector('.task-chat-modal'), null);
+    assert.equal(document.body.classList.contains('task-chat-open'), false);
+    assert.notEqual(board.inert, true, 'the board is live again');
+    assert.equal(taskChat.closeWindow(), false, 'with no window there is nothing to collapse');
+
+    const pane = document.createElement('div');
+    document.body.append(pane);
+    const embedded = taskChat.mount(pane, 'TPT1');
+    assert.ok(embedded && pane.querySelector('.task-chat-embed'), 'a chat inside a workspace pane');
+    assert.equal(taskChat.closeWindow(), false, 'a workspace chat is not a window');
+    assert.ok(pane.querySelector('.task-chat-embed'), 'and stays where it is');
+    embedded.dispose();
+  });
+});
+
 test('Settings tab switch keeps focus on the activated tab and shows the pane from its top', async () => {
   await withClient(async ({ board, flush }) => {
     document.body.innerHTML = `<div id="settings-modal" role="dialog" aria-modal="true">

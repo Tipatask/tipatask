@@ -12,10 +12,7 @@ const { spawnSync } = require('node:child_process');
 
 const SERVER_ROOT = path.join(__dirname, '..');
 const STAMP_NAME = '.tipatask-pi-stage.json';
-// Pi's shrinkwrap pins its nested ws; stagePatchedWs() replaces it with the audited root copy.
-const PI_WS_REL = 'node_modules/@earendil-works/pi-coding-agent/node_modules/ws';
-const ROOT_WS_DIR = path.join(SERVER_ROOT, 'node_modules', 'ws');
-const PI_WS_DIR = path.join(SERVER_ROOT, 'vendor', 'pi', PI_WS_REL);
+const PI_REL = 'node_modules/@earendil-works/pi-coding-agent';
 
 // (TPT49) Pi's real, filled MIT notice — see comment above. Kept in sync by hand with
 // the hand-written Pi Coding Agent section of THIRD-PARTY-NOTICES.md (both are static
@@ -39,7 +36,7 @@ function readExpectedState(vendorDir, platform, arch) {
   const lock = JSON.parse(lockBytes);
   const wanted = manifest.dependencies && manifest.dependencies['@earendil-works/pi-coding-agent'];
   const root = lock.packages && lock.packages[''];
-  const pi = lock.packages && lock.packages['node_modules/@earendil-works/pi-coding-agent'];
+  const pi = lock.packages && lock.packages[PI_REL];
   if (!wanted || !root || !pi || root.dependencies?.['@earendil-works/pi-coding-agent'] !== wanted || pi.version !== wanted) {
     throw new Error('vendor/pi/package.json and package-lock.json must pin the same Pi version');
   }
@@ -58,9 +55,7 @@ function supportsPlatform(pkg, platform, arch) {
   return matches(pkg.os, platform) && matches(pkg.cpu, arch);
 }
 
-// `accepted` maps a lockfile path to an extra version that counts as current: the patched
-// ws copy stagePatchedWs() puts over Pi's shrinkwrapped one must not force a reinstall.
-function validateTree(vendorDir, lock, platform, arch, accepted = {}) {
+function validateTree(vendorDir, lock, platform, arch) {
   for (const [relative, expected] of Object.entries(lock.packages)) {
     if (!relative || expected.dev) continue; // npm ci --omit=dev does not stage dev-only entries
     const manifestPath = path.join(vendorDir, relative, 'package.json');
@@ -73,17 +68,20 @@ function validateTree(vendorDir, lock, platform, arch, accepted = {}) {
       continue;
     }
     if (!installed) return `${relative} is missing`;
-    if (installed.version !== expected.version && installed.version !== accepted[relative]) {
+    if (installed.version !== expected.version) {
       return `${relative} has ${installed.version}, lockfile requires ${expected.version}`;
     }
   }
-  const cli = path.join(vendorDir, 'node_modules', '@earendil-works', 'pi-coding-agent', 'dist', 'cli.js');
-  if (!fs.existsSync(cli)) return 'Pi CLI entry point is missing';
+  // The CLI the app starts is the package's own bin.pi (spawn-utils.js PI_CLI_PATH).
+  const bin = lock.packages[PI_REL]?.bin?.pi;
+  if (!bin) return 'the lockfile names no Pi CLI (bin.pi)';
+  if (!fs.existsSync(path.join(vendorDir, PI_REL, bin))) return `Pi CLI entry point ${bin} is missing`;
   return null;
 }
 
-// npm installs every optional binary listed in Pi's shrinkwrap (e.g. all ten
-// @mariozechner/clipboard-<os>-<arch> packages), not just the host's. Delete the installed
+// npm can install optional platform binaries of every target listed in the lockfile (Pi 0.x's
+// shrinkwrap pinned all ten @mariozechner/clipboard-<os>-<arch> packages), not just the host's.
+// Pi 1.x's tree has none, but the rule stays for any that come back. Delete the installed
 // optional lock entries that fail supportsPlatform() so validateTree() only ever sees a
 // host-shaped tree and the foreign binaries never reach the packaged app. Non-optional
 // foreign entries are left alone: validateTree() still treats those as a real error.
@@ -109,13 +107,9 @@ function ensurePiInstalled({ serverRoot = SERVER_ROOT, platform = process.platfo
   let stamp;
   try { stamp = JSON.parse(fs.readFileSync(stampPath, 'utf8')); }
   catch { stamp = null; }
-  const accepted = {};
-  try {
-    accepted[PI_WS_REL] = JSON.parse(fs.readFileSync(path.join(serverRoot, 'node_modules', 'ws', 'package.json'), 'utf8')).version;
-  } catch { /* no root ws: only the lockfile version counts */ }
   // Prune first so a stray foreign binary on an otherwise current tree is not read as stale.
   pruneForeignOptional(vendorDir, lock, platform, arch, log);
-  const invalid = validateTree(vendorDir, lock, platform, arch, accepted);
+  const invalid = validateTree(vendorDir, lock, platform, arch);
   if (stamp?.fingerprint === fingerprint && !invalid) {
     log.log(`[stage-pi-bundle] vendor/pi matches lockfile on ${platform}/${arch} — skipping install`);
     return false;
@@ -144,27 +138,6 @@ function ensurePiInstalled({ serverRoot = SERVER_ROOT, platform = process.platfo
   fs.writeFileSync(stampPath, JSON.stringify({ fingerprint }) + '\n');
   log.log(`[stage-pi-bundle] @earendil-works/pi-coding-agent@${wanted} staged`);
   return true;
-}
-
-// Pi's published npm-shrinkwrap pins its nested ws copy independently of our lockfile.
-// npm overrides cannot replace a dependency inside that shrinkwrap, so stage the audited
-// direct runtime copy into the external Pi bundle after Pi's own install has finished.
-function stagePatchedWs(sourceDir = ROOT_WS_DIR, targetDir = PI_WS_DIR) {
-  const sourceVersion = JSON.parse(fs.readFileSync(path.join(sourceDir, 'package.json'), 'utf8')).version;
-  const parts = sourceVersion.split('.').map(Number);
-  if (parts.length !== 3 || parts.some(n => !Number.isInteger(n))
-      || parts[0] !== 8 || parts[1] < 21 || (parts[1] === 21 && parts[2] < 3)) {
-    throw new Error(`Cannot stage unpatched ws@${sourceVersion}; require ws >=8.21.3 <9`);
-  }
-  const stagedVersion = (() => {
-    try { return JSON.parse(fs.readFileSync(path.join(targetDir, 'package.json'), 'utf8')).version; }
-    catch { return null; }
-  })();
-  if (stagedVersion === sourceVersion) return;
-  fs.cpSync(sourceDir, targetDir, { recursive: true, force: true });
-  const copiedVersion = JSON.parse(fs.readFileSync(path.join(targetDir, 'package.json'), 'utf8')).version;
-  if (copiedVersion !== sourceVersion) throw new Error(`Staged ws version mismatch: ${copiedVersion}`);
-  console.log(`[stage-pi-bundle] staged ws@${sourceVersion} into Pi bundle`);
 }
 
 // Windows builds run under the repository's pinned standalone Node. Ship that exact
@@ -271,11 +244,7 @@ function stageNotices({ serverRoot = SERVER_ROOT, spawn = spawnSync, log = conso
 }
 
 function stagePiBundle(options = {}) {
-  const serverRoot = options.serverRoot || SERVER_ROOT;
   ensurePiInstalled(options);
-  // Only a Pi tree that actually ships its own nested ws needs the patched copy.
-  const piWsDir = path.join(serverRoot, 'vendor', 'pi', PI_WS_REL);
-  if (fs.existsSync(piWsDir)) stagePatchedWs(path.join(serverRoot, 'node_modules', 'ws'), piWsDir);
   stageWindowsNode(options);
   stageNotices(options);
 }
@@ -287,8 +256,6 @@ async function beforePack(context, options = {}) {
   const serverRoot = context.packager.projectDir;
   const target = { ...options, serverRoot, platform: context.electronPlatformName, arch };
   ensurePiInstalled(target);
-  const piWsDir = path.join(serverRoot, 'vendor', 'pi', PI_WS_REL);
-  if (fs.existsSync(piWsDir)) stagePatchedWs(path.join(serverRoot, 'node_modules', 'ws'), piWsDir);
   if (target.platform === 'win32') await stageTargetWindowsNode(target);
   else fs.rmSync(path.join(serverRoot, 'vendor', 'pi', 'node_modules', 'tipatask-node'), { recursive: true, force: true });
   stageNotices(target);
@@ -304,5 +271,5 @@ if (require.main === module) {
   }
 }
 
-module.exports = { readExpectedState, validateTree, pruneForeignOptional, ensurePiInstalled, stagePatchedWs,
+module.exports = { readExpectedState, validateTree, pruneForeignOptional, ensurePiInstalled,
   stageWindowsNode, stageTargetWindowsNode, stageNotices, stagePiBundle, beforePack };

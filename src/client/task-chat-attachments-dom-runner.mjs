@@ -218,7 +218,7 @@ try {
   assert.equal(strip.hidden, true, 'the sent text takes its tiles along');
   assert.equal(stripTiles().length, 0);
   console.log('TPT9410_TASK_CHAT_STRIP_PASS');
-  assert.deepEqual(chat.sent.at(-1), { type: 'task-chat-message', content, model: 'claude:sonnet' });
+  assert.deepEqual(chat.sent.at(-1), { type: 'task-chat-message', content, model: 'claude:sonnet', effort: null });
   const nodes = bubble => [...bubble.querySelector('.task-chat-user-text').childNodes].map((n) => {
     if (n.nodeType === 3) return n.textContent;
     const link = n.querySelector(':scope > a.md-image-link');

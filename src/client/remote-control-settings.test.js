@@ -67,9 +67,12 @@ function change(value) {
 
 test('General contains an accessible device-scoped switch, disabled until its read succeeds', async () => {
   assert.ok(toggle().closest('[data-tab="general"]'));
+  // (TPT9559) The device scope is the section's title (General ▸ This device), so the row
+  // carries no badge repeating it; the hint still says to keep Task App open on this device.
+  assert.ok(toggle().closest('#settings-device-section'), 'the switch sits in This device');
   assert.equal(toggle().getAttribute('role'), 'switch');
   assert.ok(document.querySelector('label[for="settings-remote-control-toggle"]'));
-  assert.equal(toggle().getAttribute('aria-describedby'), 'settings-remote-control-scope settings-remote-control-hint');
+  assert.equal(toggle().getAttribute('aria-describedby'), 'settings-remote-control-hint');
   assert.equal(toggle().disabled, true);
   await populateRemoteControlSettings();
   assert.equal(toggle().disabled, false);
@@ -174,9 +177,11 @@ test('unconfigured projects cannot opt in, and every supported locale supplies t
   assert.equal(toggle().disabled, true);
   assert.equal(notice().textContent, LOCALES.en['settings.remoteControl.unavailable']);
   for (const locale of ['en', 'uk', 'zh', 'es']) {
-    for (const suffix of ['title', 'label', 'scope', 'hint', 'unavailable', 'loadFailed', 'saveFailed', 'enabled', 'disabled', 'confirmAgain', 'desktopRequired']) {
+    for (const suffix of ['label', 'hint', 'unavailable', 'loadFailed', 'saveFailed', 'enabled', 'disabled', 'confirmAgain', 'desktopRequired']) {
       assert.ok(LOCALES[locale][`settings.remoteControl.${suffix}`]);
     }
+    // (TPT9559) The section title names the device scope: General ▸ This device.
+    assert.ok(LOCALES[locale]['settings.sectionDevice']);
   }
 });
 

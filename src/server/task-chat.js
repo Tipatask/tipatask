@@ -8,6 +8,7 @@
 const BaseTaskAgent = require('./task-agent/base-agent');
 const { TASK_CHAT, PI_TASK_API_TOOL } = require('./providers/tool-profiles');
 const { ASK_USER_CONTRACT } = require('./task-chat-widgets');
+const { markdownLinkParts } = require('../markdown-links.mjs');
 
 const TASK_CHAT_ID_PREFIX = 'taskChat:';
 const PROJECT_CHAT_ID_PREFIX = 'projectChat:';
@@ -46,19 +47,35 @@ const MIN_TITLE_SENTENCE = 12;
 
 // A project chat's name in the left menu: a short summary of the first message the user sent —
 // its first line, cut to the first sentence when that says enough, without markdown, at most
-// `max` characters ending on a word boundary. Deterministic; no model call.
+// `max` characters ending on a word boundary. Deterministic; no model call. Images
+// "![label](url)" are left out, so a line holding only a pasted screenshot is no title line, and
+// a link "[label](url)" (an attached file) reads as its label; a message with nothing but images
+// is named by the first image label that says something, as objective sessions are
+// (sessionNameFromPrompt(), TPT9618). Links are read by the shared linear scan
+// (../markdown-links.mjs): the first message may be a long pasted document.
 function buildProjectChatTitle(text, max = PROJECT_CHAT_TITLE_MAX) {
   const raw = String(text || '');
   const collapse = s => s.replace(/\s+/g, ' ').trim();
-  const cleaned = raw
-    .replace(/```[\s\S]*?(```|$)/g, '\n')
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+  let withoutImages = '';
+  let imageLabel = '';
+  let hasImage = false;
+  for (const part of markdownLinkParts(raw.replace(/```[\s\S]*?(```|$)/g, '\n'))) {
+    if (part.image) {
+      // An image stands apart from the words on either side of it.
+      withoutImages += ' ';
+      hasImage = true;
+      if (!imageLabel && /\S/.test(part.text)) imageLabel = collapse(part.text);
+      continue;
+    }
+    withoutImages += part.text;
+  }
+  const cleaned = withoutImages
     .replace(/`([^`]*)`/g, '$1')
     .replace(/(\*\*|__)(.+?)\1/g, '$2');
   const lines = cleaned.split('\n')
     .map(line => collapse(line.replace(/^\s*(#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)+/, '')))
     .filter(Boolean);
-  let title = lines[0] || collapse(raw);
+  let title = lines[0] || imageLabel || (hasImage ? '' : collapse(raw));
   const sentence = /^(.+?[.!?])(\s|$)/.exec(title);
   if (sentence && sentence[1].length >= MIN_TITLE_SENTENCE) title = sentence[1].replace(/[.]$/, '');
   if (title.length <= max) return title;

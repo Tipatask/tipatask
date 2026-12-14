@@ -833,10 +833,13 @@ function gatewayDetail(res) {
 // C1182 — Workflow tab CRUD errors: api/src/routes/statuses.js returns structured 400/409
 // bodies (`{ error: "..." }`, sometimes `{ error, missing }`) that are worth showing verbatim
 // in the Settings UI instead of apiRequest()'s generic `API <status>: <json>` wrapper.
+// (TPT9564) The body's `code` is kept too: the name and color rule answers with one
+// (status_name_characters, status_color_invalid, …) that the Workflow settings translate.
 function unwrapStatusesApiError(err) {
   if (err && err.statusCode && err.body && typeof err.body === 'object' && typeof err.body.error === 'string') {
     const e = new Error(err.body.error);
     e.statusCode = err.statusCode;
+    if (typeof err.body.code === 'string') e.code = err.body.code;
     return e;
   }
   return err;

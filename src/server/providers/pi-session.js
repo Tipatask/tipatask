@@ -12,7 +12,7 @@ const { normalizeProposals } = require('../claude-session');
 const { localizeAttachments } = require('../task-agent/attachments');
 const throttle = require('../objective-throttle');
 const { buildTurnPrompt } = require('./transcript');
-const { resolveProviderModel, configForProject } = require('./registry');
+const { resolveProviderModel, objectiveTurnLimits, configForProject } = require('./registry');
 const { readProjectConfig, piEntryForModel, piDefaultEntry, piKeyEnvVars } = require('../project-config');
 const { piSpawnProvider, preparePiCustomEndpoint, piRowSupportsTools, piRowHost, toolCompatMessage } = require('../pi-custom-endpoint');
 const { toolProfileFor, piToolAllowlist, PI_OBJECTIVE_PROFILE, PI_OBJECTIVE_MCP_TOOLS } = require('./tool-profiles');
@@ -35,6 +35,14 @@ function projectEnvExtras(session) {
 // builder and the spawn log so they can never disagree.
 function piModelFor(session) {
   return resolveProviderModel(session, 'pi', configForProject(session && session.projectPath));
+}
+
+// The `--thinking` level of a Pi objective/chat turn: the effort picked with the model, passed
+// as a Pi task terminal passes a task's effort (task-agent/pi-agent.js). null — no `--thinking`,
+// Pi's own default, as before efforts existed — when none was picked (registry.js
+// resolveProviderEffort()).
+function piEffortFor(session) {
+  return objectiveTurnLimits(session, 'pi', config).effort;
 }
 
 // (TPT163) The PI_MODELS row this turn runs on — the one naming the resolved model, else
@@ -71,7 +79,7 @@ function piEntryFor(session) {
 // Pi parses '' as zero active tools, exactly like --no-tools — and loads neither extension, so the
 // request reaches the provider with no tool definitions at all. (TPT634) A row declared
 // `tools: false` (piRowSupportsTools()) gets the same argv without being asked.
-function buildPiArgs(session, { extensionPath, mcpBridgePath, noTools = false } = {}) {
+function buildPiArgs(session, { extensionPath, mcpBridgePath, noTools = false, effort = piEffortFor(session) } = {}) {
   const profile = toolProfileFor(session, 'pi');
   const entry = piEntryFor(session);
   const toolless = noTools || !piRowSupportsTools(entry);
@@ -80,6 +88,7 @@ function buildPiArgs(session, { extensionPath, mcpBridgePath, noTools = false } 
     '--provider', piSpawnProvider(entry),
     // (C1030) session.selectedModel (chat-model-selector) wins over config.PI_MODEL.
     '--model', piModelFor(session),
+    ...(effort ? ['--thinking', effort] : []),
     '--tools', toolless ? '' : piToolAllowlist(profile || PI_OBJECTIVE_PROFILE, { bridge: !!mcpBridgePath }).join(','),
   ];
   args.push('--no-extensions');
@@ -151,18 +160,18 @@ function extractCards(session, emit) {
 
 // ── Turn deadline + idle watchdog ─────────────────────────────────────────────
 
-function armTurnDeadline(session, taskId, proc, emit) {
+function armTurnDeadline(session, taskId, proc, emit, limits) {
   clearTurnDeadline(session);
   session._turnDeadlineTimer = setTimeout(() => {
-    emitPiError(session, taskId, proc, emit, 'turn-deadline', session._retryAttempt || 0);
-  }, config.OBJECTIVE_TURN_MAX_MS);
+    emitPiError(session, taskId, proc, emit, 'turn-deadline', session._retryAttempt || 0, undefined, { effort: limits.effort, limitMs: limits.deadlineMs });
+  }, limits.deadlineMs);
 }
 
-function armIdleWatchdog(session, taskId, proc, emit) {
+function armIdleWatchdog(session, taskId, proc, emit, limits) {
   clearIdleWatchdog(session);
   session._idleWatchdogTimer = setTimeout(() => {
-    emitPiError(session, taskId, proc, emit, 'stream-idle-timeout', session._retryAttempt || 0);
-  }, config.OBJECTIVE_STREAM_IDLE_MS);
+    emitPiError(session, taskId, proc, emit, 'stream-idle-timeout', session._retryAttempt || 0, undefined, { effort: limits.effort, limitMs: limits.idleMs });
+  }, limits.idleMs);
 }
 
 function clearTurnDeadline(session) {
@@ -248,7 +257,7 @@ function killPiProc(proc) {
 // throttle slot as an abort so it never counts toward the circuit breaker (claude-session.js does
 // the same for its cli-error:* reasons), and `detail` is the sentence alone — the stderr tail is
 // already in the Debug Console (pi-stderr frames) and must not truncate it.
-function emitPiError(session, taskId, proc, emit, reason, attempts, extraDetail) {
+function emitPiError(session, taskId, proc, emit, reason, attempts, extraDetail, timeout) {
   if (session._aborted) return; // one objective-error per turn
   const modelProblem = reason === MODEL_NO_TOOLS;
   if (modelProblem) throttle.recordAbort(taskId);
@@ -271,7 +280,7 @@ function emitPiError(session, taskId, proc, emit, reason, attempts, extraDetail)
   const detail = !tail ? undefined : (modelProblem ? tail : tail.slice(-STDERR_DETAIL_MAX));
   console.error(`[pi] objective-error task=${taskId} model=${model} reason=${reason}${tail ? ` stderr=${JSON.stringify(detail)}` : ''}`);
   // C1031 — see claude-session.js emitObjectiveError. model/detail name what failed and why.
-  emit({ type: 'objective-error', reason, attempts, provider: 'pi', model, detail });
+  emit({ type: 'objective-error', reason, attempts, provider: 'pi', model, detail, ...timeout });
   // A task/project chat's failed turn is over: chat-ready ends it, as on Claude and Codex.
   if (session.type === 'taskChat') emit({ type: 'chat-ready', turnIndex: session.messages.length - 1 });
 }
@@ -456,7 +465,8 @@ function spawnPiTurn(session, taskId, emitFn, deps = {}) {
     catch (err) { console.warn(`[pi] MCP bridge unavailable task=${taskId}: ${err.message}`); }
   }
   env.TIPATASK_PI_MCP_CONFIG = bridge ? bridge.configPath : '';
-  const args = buildPiArgs(session, { extensionPath, mcpBridgePath: bridge ? bridge.extensionPath : null, noTools });
+  const limits = objectiveTurnLimits(session, 'pi', config);
+  const args = buildPiArgs(session, { effort: limits.effort, extensionPath, mcpBridgePath: bridge ? bridge.extensionPath : null, noTools });
   const isFirstTurn = !session.piSessionId;
 
   // Build the prompt text to write to stdin.
@@ -517,7 +527,7 @@ function spawnPiTurn(session, taskId, emitFn, deps = {}) {
   }
 
   emit({ type: 'objective-progress', stage: 'spawned', elapsedMs: elapsed() });
-  console.log(`[pi] Spawn task=${taskId} model=${piModelFor(session)} first=${isFirstTurn} mode=${promptMode} mcp-bridge=${bridge ? bridge.extensionPath : 'off'}${noTools ? ' tools=none' : ''}`);
+  console.log(`[pi] Spawn task=${taskId} model=${piModelFor(session)} thinking=${limits.effort || '(default)'} first=${isFirstTurn} mode=${promptMode} mcp-bridge=${bridge ? bridge.extensionPath : 'off'}${noTools ? ' tools=none' : ''}`);
 
   // Write prompt to stdin (after optional image localization).
   // stdin is the safe delivery path for large prompts under --mode json.
@@ -542,8 +552,8 @@ function spawnPiTurn(session, taskId, emitFn, deps = {}) {
 
   // Arm both timers at spawn — a process that never writes a byte to stdout must still
   // hit the idle window, not only the (much longer) turn deadline.
-  armTurnDeadline(session, taskId, proc, emit);
-  armIdleWatchdog(session, taskId, proc, emit);
+  armTurnDeadline(session, taskId, proc, emit, limits);
+  armIdleWatchdog(session, taskId, proc, emit, limits);
   let thinkingAnnounced = false;
 
   // ── stdout JSONL loop ──
@@ -552,7 +562,7 @@ function spawnPiTurn(session, taskId, emitFn, deps = {}) {
   let lineBuffer = '';
   proc.stdout.on('data', (chunk) => {
     if (session.proc !== proc || session._aborted) return;
-    armIdleWatchdog(session, taskId, proc, emit);
+    armIdleWatchdog(session, taskId, proc, emit, limits);
 
     const str = chunk.toString();
     session.turnRawSse += str;
@@ -583,7 +593,7 @@ function spawnPiTurn(session, taskId, emitFn, deps = {}) {
         }
         emit({ type: 'objective-progress', stage: 'cli-init', elapsedMs: elapsed() });
         // Re-arm right after the header: from here on the wait is on the provider.
-        armIdleWatchdog(session, taskId, proc, emit);
+        armIdleWatchdog(session, taskId, proc, emit, limits);
 
       } else if (
         event.type === 'message_update' &&

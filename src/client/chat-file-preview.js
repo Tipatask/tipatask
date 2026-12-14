@@ -1,5 +1,6 @@
 // Opening a transcript file in the drawer owned by that chat. Each panel owns its pending
 // request, requested source line and rendered media until its tab closes.
+import { dispositionFilename } from './file-attach.js';
 import { fileRefFromHref } from './attachment-markup.js';
 import { projectHeader } from './utils.js';
 import { renderPreview } from './preview-renderers.js';
@@ -12,7 +13,7 @@ export function openChatFileLink(event, link, viewer) {
   const ref = fileRefFromHref(link.getAttribute('href'));
   if (!ref) return false;
   event.preventDefault();
-  event.stopPropagation(); // the document-level attachment handler would open a second window
+  event.stopPropagation(); // the document-level attachment handler would also download the file
   openFileViewer(viewer, { ...ref, title: ref.path || link.title || link.textContent.trim() || ref.href });
   return true;
 }
@@ -27,14 +28,17 @@ async function loadFilePreview(ref, signal) {
   if (!ref.href) return response.json();
   const mime = (response.headers.get('X-Tipatask-Preview-Type') || response.headers.get('Content-Type') || '')
     .split(';')[0].trim().toLowerCase();
+  // The stored name picks the Markdown view and the source grammar (preview-renderers.js).
+  const name = dispositionFilename(response.headers.get('Content-Disposition')) || ref.title;
   if (mime === 'application/pdf' || mime.startsWith('image/')) {
-    return { kind: mime === 'application/pdf' ? 'pdf' : 'image', mime, blob: await response.blob() };
+    return { kind: mime === 'application/pdf' ? 'pdf' : 'image', mime, name, blob: await response.blob() };
   }
   if (mime.startsWith('text/') || /^(application\/(json|xml|yaml|rtf)|application\/[\w.+-]+\+(json|xml))$/.test(mime)) {
-    const markdown = mime === 'text/markdown' || (mime === 'text/plain' && /\.m(?:arkdown|d)$/i.test(ref.title));
-    return { kind: markdown ? 'markdown' : 'text', mime, content: await response.text() };
+    const markdown = mime === 'text/markdown' || mime === 'text/x-markdown'
+      || (mime === 'text/plain' && /\.m(?:arkdown|d)$/i.test(name));
+    return { kind: markdown ? 'markdown' : 'text', mime, name, content: await response.text() };
   }
-  return { kind: mime, mime, blob: await response.blob() };
+  return { kind: mime, mime, name, blob: await response.blob() };
 }
 
 export function scrollToFileLine(panel) {
@@ -47,7 +51,7 @@ export function scrollToFileLine(panel) {
   tab.line = null;
 }
 
-async function openFileViewer(viewer, ref) {
+export async function openFileViewer(viewer, ref) {
   const id = ref.href || ref.path;
   const { panel, signal } = viewer.open({ id, title: ref.title });
   let tab = fileTabs.get(panel);
@@ -66,6 +70,10 @@ async function openFileViewer(viewer, ref) {
       return;
     }
   }
+  // (TPT9607) The first file opened grows the chat to the board area: it is drawn once that move
+  // has settled, so a large file (parsed, highlighted, laid out at once) never stalls the move.
+  await viewer.settled?.();
+  if (signal.aborted) return;
   tab.source = Boolean(tab.line);
   panel.replaceChildren(renderPreview({ ...tab.preview, path: ref.title, line: tab.line, signal }));
   scrollToFileLine(panel);

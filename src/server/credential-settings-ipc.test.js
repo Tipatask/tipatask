@@ -11,7 +11,7 @@ const path = require('node:path');
 process.env.TIPATASK_USER_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'tt-safe-ipc-data-'));
 test.after(() => fs.rmSync(process.env.TIPATASK_USER_DATA, { recursive: true, force: true }));
 const Module = require('node:module');
-const { writeProjectConfig, readProjectConfig } = require('./project-config');
+const { writeProjectConfig, readProjectConfig, readPiEntries, readVoiceSettings } = require('./project-config');
 const machineIdPath = path.join(process.env.TIPATASK_USER_DATA, 'machine-id');
 fs.writeFileSync(machineIdPath, 'isolated-ipc-device');
 const consent = require('./remote-control-consent').createRemoteControlConsent({ machineIdPath });
@@ -68,11 +68,22 @@ test('project settings IPC reads and save replies exclude credentials across win
   const saved = await handlers.get('api:project.saveAgents')(event(1), { selection });
   assert.equal(saved.ok, true);
   assert.equal(JSON.stringify(saved).includes('sentinel-pi-0'), false);
-  assert.equal(readProjectConfig(roots[0]).PI_MODELS[0].apiKey, 'sentinel-pi-0');
-  assert.equal(readProjectConfig(roots[1]).PI_MODELS[0].apiKey, 'sentinel-pi-1');
+  assert.equal(readPiEntries(readProjectConfig(roots[0]))[0].apiKey, 'sentinel-pi-0');
+  assert.equal(readPiEntries(readProjectConfig(roots[1]))[0].apiKey, 'sentinel-pi-1');
+  await handlers.get('api:project.mergeConfig')(event(1), { partial: { assemblyaiKey: { action: 'replace', value: 'sentinel-voice-new' } } });
+  assert.equal(readVoiceSettings(roots[0]).assemblyaiApiKey, 'sentinel-voice-new');
+  // (TPT9585) Settings saves keep every key in the project key store: never in config.json, nor in
+  // the window's copy of it.
+  const configText = (root) => fs.readFileSync(path.join(root, '.tipatask', 'config.json'), 'utf8');
+  for (const [i, root] of roots.entries()) {
+    for (const secret of [`sentinel-pi-${i}`, `sentinel-voice-${i}`, 'sentinel-voice-new', 'apiKey', 'ASSEMBLYAI_API_KEY']) {
+      assert.equal(configText(root).includes(secret), false, `${secret} reached ${i}'s config.json`);
+    }
+  }
+  assert.equal(/sentinel-(pi|voice)/.test(JSON.stringify(states.get(1).config)), false, 'the window state keeps the written config');
   await handlers.get('api:project.mergeConfig')(event(1), { partial: { assemblyaiKey: { action: 'clear' } } });
-  assert.equal(readProjectConfig(roots[0]).ASSEMBLYAI_API_KEY, '');
-  assert.equal(readProjectConfig(roots[1]).ASSEMBLYAI_API_KEY, 'sentinel-voice-1');
+  assert.equal(readVoiceSettings(roots[0]).assemblyaiApiKey, null);
+  assert.equal(readVoiceSettings(roots[1]).assemblyaiApiKey, 'sentinel-voice-1');
   let context = first.remoteControl.context;
   for (const enabled of [true, false]) {
     const result = await handlers.get('api:project.setRemoteControl')(event(1), { enabled, context, expectedProjectPath: roots[0] });

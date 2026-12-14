@@ -18,7 +18,7 @@ function isMine(assignee, currentUserId) {
 }
 
 // Rows for the left nav: HUMAN tasks of the current user in the in-progress role, by key. A task
-// with a live or lost session is already a row of the agent section above.
+// with a live, queued or lost session is already a row of the agent section above.
 // `s` is the state shape; `openId` is the task whose workspace is on screen.
 export function humanInProgressRows(s, openId = null) {
   const inProgress = inProgressName();
@@ -27,6 +27,7 @@ export function humanInProgressRows(s, openId = null) {
     .filter(([id, category]) => category === HUMAN
       && s.taskStatusById.get(id) === inProgress
       && !s.activeSessions.has(id)
+      && !s.queuedSessions?.has(id) // (TPT9597) a queued start has its own session row
       && !s.lostSessions.has(id)
       && isMine(s.taskAssigneeById.get(id), s.currentUserId))
     .map(([id]) => id)

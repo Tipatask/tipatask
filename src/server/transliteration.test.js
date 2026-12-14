@@ -155,3 +155,25 @@ test('this file is byte-identical (from the require line to EOF) to its hand-syn
     'of this diff. If you touched neither file, your api/ checkout is probably stale — it is a ' +
     'sibling repo and does not move with this one.');
 });
+
+test('hyphens and blanks at both ends are trimmed and kept between words', () => {
+  const cases = [
+    ['--Привіт, світ!--', 'pryvit svit'],
+    [' - a - ', 'a'],
+    ['---', ''],
+    ['-\t-x-\n-', 'x'],
+    ['a -- b', 'a - b'],
+  ];
+  for (const [input, output] of cases) assert.equal(transliterate(input), output, JSON.stringify(input));
+});
+
+test('a text built to stall the end trim is read in linear time', () => {
+  // The pattern this trim replaced looked for the end of the text again from every hyphen
+  // and space of a run that a letter ends: about two and a half minutes on this one. The trim
+  // takes a few milliseconds. The budget sits far from both.
+  const hostile = `a${'- '.repeat(250000)}a`;
+  const started = process.hrtime.bigint();
+  assert.equal(transliterate(hostile), hostile);
+  const elapsed = Number(process.hrtime.bigint() - started) / 1e6;
+  assert.ok(elapsed < 3000, `transliterating the text took ${elapsed.toFixed(0)} ms`);
+});

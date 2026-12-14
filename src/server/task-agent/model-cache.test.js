@@ -174,6 +174,87 @@ test('TTL expiry triggers a re-probe; fallback entries expire far sooner than re
   t.mock.timers.reset();
 });
 
+const CLAUDE_DEFAULTS = { model: 'claude-opus-5-5', effort: 'medium' };
+const CLAUDE_VERSIONS = [{ id: 'claude-opus-5-5', label: 'Opus 5.5', isLatest: true }, { id: 'claude-opus-5', label: 'Opus 5', isLatest: false }];
+
+test('an alias-only Claude list is kept but cached briefly, logged once per CLI build', async (t) => {
+  _resetForTest();
+  const dir = tmpUserDataRoot();
+  t.after(() => { _resetForTest(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const config = makeConfig(dir);
+  const warnings = [];
+  t.mock.method(console, 'warn', (...args) => warnings.push(args.join(' ')));
+  t.mock.timers.enable({ apis: ['Date'] });
+  let probe = () => ({ models: modelRegistry.buildClaudeModelList(''), defaults: CLAUDE_DEFAULTS, version: '2.1.339' });
+  const agent = new FakeAgent('claude', () => probe(), () => 'claude-key');
+
+  const entry = await resolveModels(agent, config);
+  assert.strictEqual(entry.source, 'fallback', 'not a live catalog');
+  assert.deepStrictEqual(entry.models, modelRegistry.CLAUDE_ALIASES, 'the aliases stay so tasks can start');
+  assert.deepStrictEqual(entry.defaults, CLAUDE_DEFAULTS);
+  assert.strictEqual(warnings.length, 1);
+  assert.match(warnings[0], /^\[model-registry\] claude: .*no concrete model versions for CLI 2\.1\.339/);
+
+  t.mock.timers.tick(FALLBACK_TTL_MS - 1000);
+  await resolveModels(agent, config);
+  assert.strictEqual(agent.probeCalls, 1, 'still within the short TTL');
+  t.mock.timers.tick(2000);
+  await resolveModels(agent, config);
+  assert.strictEqual(agent.probeCalls, 2, 'probed again after the short TTL, not after 24 h');
+  assert.strictEqual(warnings.length, 1, 'the same CLI build is reported once');
+
+  probe = () => ({ models: [...modelRegistry.CLAUDE_ALIASES, ...CLAUDE_VERSIONS], defaults: CLAUDE_DEFAULTS, version: '2.1.339' });
+  t.mock.timers.tick(FALLBACK_TTL_MS + 1000);
+  const healed = await resolveModels(agent, config);
+  assert.strictEqual(healed.source, 'probe');
+  assert.ok(healed.models.some(m => m.id === 'claude-opus-5-5'));
+  t.mock.timers.reset();
+});
+
+test('a Claude bundle with no model records yields a short-lived alias entry and the log line', async (t) => {
+  _resetForTest();
+  const dir = tmpUserDataRoot();
+  t.after(() => { _resetForTest(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const config = makeConfig(dir);
+  const bundle = path.join(dir, 'claude-2.1.339');
+  fs.writeFileSync(bundle, Buffer.concat([Buffer.alloc(32), Buffer.from('claude-opus-5-5claude-sonnet-5-5display_nameOpus 5.5', 'latin1')]));
+  const ClaudeAgent = require('./claude-agent');
+  const agent = new ClaudeAgent();
+  t.mock.method(ClaudeAgent, '_readCliModels', async () => null);
+  t.mock.method(agent, 'probeModels', () => ClaudeAgent._discoverModels(bundle));
+  t.mock.method(agent, 'getModelProbeKey', () => `${bundle}:64`);
+  const warnings = [];
+  t.mock.method(console, 'warn', (...args) => warnings.push(args.join(' ')));
+
+  const entry = await resolveModels(agent, config);
+  assert.deepStrictEqual(entry.models, modelRegistry.CLAUDE_ALIASES);
+  assert.strictEqual(entry.source, 'fallback');
+  assert.deepStrictEqual(warnings.map(w => w.includes(`CLI ${bundle}:64`)), [true], 'an unknown version names the probed build');
+  const disk = JSON.parse(fs.readFileSync(path.join(dir, 'model-registry.json'), 'utf8'));
+  assert.strictEqual(disk.claude.source, 'fallback');
+});
+
+test('an alias-only Claude entry an older build stored as a probe is probed again at once', async (t) => {
+  _resetForTest();
+  const dir = tmpUserDataRoot();
+  t.after(() => { _resetForTest(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const config = makeConfig(dir);
+  const file = path.join(dir, 'model-registry.json');
+  fs.writeFileSync(file, JSON.stringify({ claude: {
+    models: modelRegistry.CLAUDE_ALIASES, defaults: CLAUDE_DEFAULTS, source: 'probe', probedAt: Date.now(), key: 'claude-key',
+  } }));
+  const models = [...modelRegistry.CLAUDE_ALIASES, ...CLAUDE_VERSIONS];
+  const agent = new FakeAgent('claude', () => ({ models, defaults: CLAUDE_DEFAULTS }), () => 'claude-key');
+
+  assert.deepStrictEqual(modelRegistry.peekModels('claude', config), modelRegistry.CLAUDE_ALIASES, 'cache-only reads still serve it');
+  const entry = await resolveModels(agent, config);
+  assert.strictEqual(agent.probeCalls, 1, 'same CLI build and well inside 24 h, yet probed again');
+  assert.strictEqual(entry.source, 'probe');
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).claude.models, models);
+  await resolveModels(agent, config);
+  assert.strictEqual(agent.probeCalls, 1, 'the healed entry is fresh');
+});
+
 test('a fresh legacy catalog is re-probed once and persists the discovered defaults', async t => {
   _resetForTest();
   const dir = tmpUserDataRoot();

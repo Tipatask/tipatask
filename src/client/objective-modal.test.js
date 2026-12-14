@@ -720,7 +720,7 @@ test('styles.css: the Objective view has two frames, the dialog\'s edge and the 
   }
 });
 
-test('styles.css: the Objective view\'s buttons and select are bordered as elsewhere in the app; tabs and notices have no outline', () => {
+test('styles.css: Objective buttons and the shared picker use the app borders, and tabs and notices have no outline', () => {
   // (TPT9515) The heading row's (?), console and History buttons are bordered buttons with the
   // edge, ground and radius of the composer's File and Import buttons — the tokens Task Edit's
   // header buttons use too: a 1px --c-border edge on --c-bg-card. Hover is the accent tint.
@@ -741,15 +741,15 @@ test('styles.css: the Objective view\'s buttons and select are bordered as elsew
   // (TPT9515) The composer's controls have their own bordered look, the one they have in the task
   // chat, New Task and Task Edit: no rule scoped to the composer repaints their edge or clears
   // their ground (TPT9452 had set both transparent there). Send stays the filled primary button.
-  const composerControl = /\.chat-input-area\b.*(?:\.chat-model-selector select|\.embed-menu-trigger|\.import-menu-trigger|\.btn-clear-draft|\.audio-rec-btn|\.btn-chat-(?:send|stop|retry))/;
+  const composerControl = /\.chat-input-area\b.*(?:\.objective-model-trigger|\.embed-menu-trigger|\.import-menu-trigger|\.btn-clear-draft|\.audio-rec-btn|\.btn-chat-(?:send|stop|retry))/;
   const scoped = cssRules.filter(([selectors]) => selectors.some(sel => composerControl.test(sel)));
   assert.ok(scoped.length >= 3, 'the composer keeps its open-menu, focus-ring and layout rules');
   for (const [selectors, body] of scoped) {
     assert.equal(/(?:^|[\s;])border(?:-(?:top|right|bottom|left))?(?:-(?:color|style|width))?\s*:/.test(body), false, `${selectors.join(', ')}: repaints no edge`);
     assert.equal(/transparent|none|(?:^|[\s;])background\s*:/.test(body), false, `${selectors.join(', ')}: clears no ground`);
   }
-  assert.equal(declaration(baseRule('.chat-model-selector select'), 'border'), '1px solid var(--c-border-input)');
-  assert.equal(declaration(baseRule('.chat-model-selector select'), 'background'), 'var(--c-bg-card)');
+  assert.equal(declaration(baseRule('.agent-picker-trigger'), 'border'), '1px solid var(--c-border-input)');
+  assert.equal(declaration(baseRule('.agent-picker-trigger'), 'background'), 'var(--c-bg-card)');
   assert.equal(declaration(baseRule('.btn-clear-draft'), 'border'), '1px solid var(--c-danger-border)');
   assert.equal(declaration(baseRule('.audio-rec-btn.voice-btn-emphasis'), 'border'), '1px solid var(--c-primary)');
   const send = baseRule('.btn-chat-send');
@@ -781,7 +781,7 @@ test('styles.css: the Objective view\'s buttons and select are bordered as elsew
     assert.equal(/(?:^|[\s;])(?:border|outline)[\w-]*\s*:/.test(hoverBody), false, `${selector}: no edge`);
   }
   const open = ruleWith('.chat-input-area .embed-menu-trigger[aria-expanded="true"]', 'background-color');
-  assert.deepEqual(open.selectors, ['.chat-input-area .embed-menu-trigger[aria-expanded="true"]', '.chat-input-area .import-menu-wrap:has(> .import-submenu) > .import-menu-trigger']);
+  assert.deepEqual(open.selectors, ['.chat-input-area .objective-model-trigger[aria-expanded="true"]', '.chat-input-area .embed-menu-trigger[aria-expanded="true"]', '.chat-input-area .import-menu-wrap:has(> .import-submenu) > .import-menu-trigger']);
   assert.match(open.body, /background-color: var\(--c-primary-light\);\s*color: var\(--c-primary-text\);/);
 
   // Focus rings: --c-primary-border, the 3:1 non-text accent. The tab bar scrolls sideways and
@@ -794,10 +794,10 @@ test('styles.css: the Objective view\'s buttons and select are bordered as elsew
   assert.deepEqual(headRing.selectors, ['.btn-archive:focus-visible', '.chat-console-toggle:focus-visible']);
   assert.match(baseRule('.objective-help-btn:focus-visible'), /box-shadow: 0 0 0 2px var\(--c-primary-border\);/);
   assert.match(baseRule('.objective-modal-close:focus-visible'), /box-shadow: 0 0 0 2px var\(--c-primary-border\);/);
-  const ring = ruleWith('.chat-input-area .chat-model-selector select:focus-visible', 'outline');
+  const ring = ruleWith('.chat-input-area .objective-model-trigger:focus-visible', 'outline');
   assert.match(ring.body, /outline: 2px solid var\(--c-primary-border\);\s*outline-offset: 2px;/);
   assert.deepEqual(ring.selectors, [
-    '.chat-input-area .chat-model-selector select:focus-visible', '.chat-input-area .embed-menu-trigger:focus-visible',
+    '.chat-input-area .objective-model-trigger:focus-visible', '.chat-input-area .embed-menu-trigger:focus-visible',
     '.chat-input-area .import-menu-trigger:focus-visible', '.chat-input-area .btn-clear-draft:focus-visible',
     '.chat-input-area .btn-chat-send:focus-visible', '.chat-input-area .btn-chat-stop:focus-visible',
     '.chat-input-area .btn-chat-retry:focus-visible', '.chat-input-area .audio-rec-btn:focus-visible', '.chat-save-bar button:focus-visible',
@@ -993,4 +993,83 @@ test('(TPT9454) Save Tasks that finishes after the user closed the modal moves n
   assert.deepEqual(p.state.tabsState, []);
   assert.deepEqual(p.log.toasts, ['chat.objectiveSaved']);
   assert.equal(rendersOf(p).every(r => r.tab === 'backlog' && !r.top), true, JSON.stringify(rendersOf(p)));
+});
+
+// ── 5. (TPT9607) The transcript keeps the reader's place across the file viewer ─────────────────
+// Opening a file docks the drawer in the body (the chat becomes a slim column, so every message
+// wraps much taller) and the panel moves to the board area; closing the last tab undoes both. The
+// transcript keeps the reader's place: the link just clicked stays where it was in the view, the
+// message cut by the top edge keeps its share above the edge, and a transcript at its end stays
+// there — placed at once, past the transcript's smooth scrolling. happy-dom lays nothing out, so
+// the transcript's geometry is emulated: message heights and the view by the body's drawer class.
+test('(TPT9607) New Objective keeps the reader\'s place in the transcript when a file opens and closes', (t) => {
+  reset();
+  // The drawer's frame hooks, as the browser has them (this file installs no others).
+  for (const name of ['requestAnimationFrame', 'cancelAnimationFrame']) {
+    const had = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { value: window[name].bind(window), configurable: true, writable: true });
+    t.after(() => { if (had) Object.defineProperty(globalThis, name, had); else delete globalThis[name]; });
+  }
+  const HEIGHTS = [120, 70, 260, 70, 340, 90, 300, 80];
+  const items = HEIGHTS.map((_, i) => `<div class="chat-message"><p>Message ${i + 1}, see <a href="docs/f${i}.md">f${i}</a></p></div>`);
+  const body = fill(`<div class="chat-container"><div id="chat-messages" class="chat-messages">${items.join('')}</div>`
+    + '<textarea id="chat-input"></textarea></div>');
+  const scroller = body.querySelector('#chat-messages');
+  const messages = [...scroller.children];
+  const slim = () => body.classList.contains('objective-modal-body--with-drawer');
+  const view = () => (slim() ? { top: 90, height: 600 } : { top: 110, height: 500 });
+  const heightOf = i => HEIGHTS[i] * (slim() ? 2.5 : 1);
+  const above = i => HEIGHTS.slice(0, i).reduce((sum, _, j) => sum + heightOf(j), 0);
+  const maxScroll = () => Math.max(0, above(HEIGHTS.length) - view().height);
+  let pos = 0;
+  const at = () => Math.min(pos, maxScroll()); // a shorter transcript clamps the position at once
+  const behaviors = [];
+  Object.defineProperties(scroller, {
+    scrollTop: { configurable: true, get: at, set: value => { pos = Math.min(Math.max(0, Math.round(value)), maxScroll()); } },
+    scrollHeight: { configurable: true, get: () => above(HEIGHTS.length) },
+    clientHeight: { configurable: true, get: () => view().height },
+  });
+  scroller.scrollTo = ({ top, behavior }) => { behaviors.push(behavior); scroller.scrollTop = top; };
+  const rect = (top, height) => ({ top, bottom: top + height, height, left: 0, right: 300, width: 300, x: 0, y: top });
+  const proto = window.HTMLElement.prototype;
+  const realRect = proto.getBoundingClientRect;
+  proto.getBoundingClientRect = function getBoundingClientRect() {
+    if (this === scroller) return rect(view().top, view().height);
+    const i = messages.indexOf(this.closest('.chat-message'));
+    if (i < 0 || !scroller.contains(this)) return rect(0, 0);
+    const top = view().top - at() + above(i);
+    return this.tagName === 'A' ? rect(top + Math.round(heightOf(i) * 0.4), 20) : rect(top, heightOf(i));
+  };
+  t.after(() => { proto.getBoundingClientRect = realRect; modal.objectiveFileDrawer(null); });
+  const offsetOf = el => el.getBoundingClientRect().top - view().top;
+  const file = () => Object.assign(document.createElement('article'), { textContent: 'file' });
+  const drawer = modal.objectiveFileDrawer('one');
+
+  // 1. The link just clicked (focused, in view) stays where it was in the view.
+  const link = messages[4].querySelector('a');
+  scroller.scrollTop = above(4) - 150;
+  link.focus();
+  const before = offsetOf(link);
+  assert.ok(before > 0 && before < view().height, `the link is in view (${before})`);
+  drawer.open({ id: 'f', title: 'f', body: file() });
+  assert.equal(slim(), true, 'the slim column');
+  assert.ok(Math.abs(offsetOf(link) - before) <= 1, `the clicked link stays put: ${before} → ${offsetOf(link)}`);
+  assert.deepEqual(behaviors, ['instant'], 'placed at once, not smoothly');
+
+  // 2. Closing: the message cut by the top edge keeps the same share of it above the edge.
+  scroller.scrollTop = above(4) + Math.round(heightOf(4) * 0.6);
+  const share = () => -offsetOf(messages[4]) / heightOf(4);
+  const shareBefore = share();
+  assert.ok(shareBefore > 0.55 && shareBefore < 0.65, `the edge cuts message 5 (${shareBefore})`);
+  drawer.closeAll();
+  assert.equal(slim(), false, 'back to the wide transcript');
+  assert.ok(Math.abs(share() - shareBefore) < 0.01, `same share above the edge: ${shareBefore} → ${share()}`);
+
+  // 3. At its end it stays at its end, both ways.
+  scroller.scrollTop = maxScroll();
+  drawer.open({ id: 'g', title: 'g', body: file() });
+  assert.equal(scroller.scrollTop, maxScroll(), 'still at its end in the slim column');
+  assert.ok(maxScroll() > 0);
+  drawer.closeAll();
+  assert.equal(scroller.scrollTop, maxScroll(), 'and in the wide one');
 });

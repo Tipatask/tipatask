@@ -2,15 +2,24 @@
 // task / project chat panel), so several documents can stay open beside the conversation. It
 // takes ready content and knows nothing about chats or fetching (tt-task-chat.md § Stacking).
 //
-//   const drawer = createPreviewDrawer(host, { onClose, onLayoutChange, hostClass });
+//   const drawer = createPreviewDrawer(host, { onClose, onLayoutChange, hostClass, surface });
 //   drawer.open({ id, title, body })  → { id, panel } — a new tab, or the open tab with this id
 //   drawer.close(id) / drawer.closeAll() — closing the last tab closes the drawer, then onClose()
 //
 // No backdrop and no focus trap: the host stays fully usable beside the drawer. While open the
 // drawer is the host's last child, `hostClass` (if given) is on the host so the host's own CSS
-// can make room for it, and the drawer's width is published on the host as --preview-drawer-width.
+// can make room for it. The chat surfaces fill the board area, including the top nav
+// (styles.css § Preview drawer). The drawer publishes its width on the host as --preview-drawer-width.
 // `onLayoutChange()` runs just before the drawer docks into the host or leaves it (the host's
 // layout switches); a function it returns runs right after, with the new layout in place.
+// (TPT9607) `surface` (an element, or a function returning one) is what that switch resizes —
+// the chat window's panel, the workspace's panel, the Create modal's panel. It moves from the box
+// it had to its new one instead of jumping there: pinned at the old box (mid-move: where it is
+// now), it takes the new box under PREVIEW_DRAWER_MOVING_CLASS, whose transition styles.css sets
+// (none with reduced motion: the switch is instant). While it moves, the function
+// onLayoutChange() returned runs again on every frame with `{ frame: true }`, and once more when
+// the surface settles in its new box. `drawer.settled()` resolves once no move runs, so a host
+// can hold heavy work (drawing a large file) until then instead of stalling the move.
 // Until the user picks a width the drawer fills the host: all of it but MIN_TRANSCRIPT_WIDTH.
 // The handle on its left edge resizes it; the width is clamped so the rest of the host keeps
 // MIN_TRANSCRIPT_WIDTH (again after every host or window resize) and the width the user picks
@@ -30,6 +39,21 @@ export const MIN_DRAWER_WIDTH = 280;
 export const MIN_TRANSCRIPT_WIDTH = 360;
 const KEY_STEP = 16;
 const KEY_STEP_LARGE = 64;
+
+// (TPT9607) The class a surface carries while it moves between layouts (styles.css transitions
+// it), and what a move pins inline on the surface. Each earlier inline value is put back after.
+export const PREVIEW_DRAWER_MOVING_CLASS = 'preview-drawer-moving';
+const MOVE_RADII = ['border-top-left-radius', 'border-top-right-radius', 'border-bottom-right-radius', 'border-bottom-left-radius'];
+const MOVE_PINNED = [
+  'position', 'left', 'top', 'right', 'bottom', 'width', 'height',
+  'margin-top', 'margin-right', 'margin-bottom', 'margin-left',
+  'min-width', 'min-height', 'max-width', 'max-height', ...MOVE_RADII, 'box-shadow',
+];
+// The transitions a move waits for: the box, its corners and its shadow.
+const MOVE_TRANSITIONED = new Set(['left', 'top', 'width', 'height', ...MOVE_RADII, 'box-shadow']);
+// A move settles when its transitions finish; this long after their end it settles anyway (a
+// hidden window draws no frames, a surface taken out of layout cancels them).
+const MOVE_SETTLE_SLACK_MS = 300;
 
 const ICON_CLOSE_TAB = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M7 7l10 10M17 7 7 17"/></svg>';
 // A panel with its right side folding away: closes the whole drawer, unlike the host's own ✕.
@@ -80,7 +104,37 @@ function nameControl(el, text) {
   el.setAttribute('aria-label', text);
 }
 
-export function createPreviewDrawer(host, { onClose, onSelect, onLayoutChange, hostClass = '' } = {}) {
+// (TPT9607) A surface's border box where `position: absolute` would place it — in the padding box
+// of its containing block — with its corners and shadow; mid-move, where it is now. null when it
+// is not laid out (hidden, detached) or has no positioned ancestor to be placed in.
+function surfaceBox(el) {
+  const block = el && el.isConnected ? el.offsetParent : null;
+  if (!block || getComputedStyle(block).position === 'static') return null;
+  const r = el.getBoundingClientRect();
+  if (!(r.width > 0 && r.height > 0)) return null;
+  const b = block.getBoundingClientRect();
+  const style = getComputedStyle(el);
+  return {
+    left: r.left - b.left - (block.clientLeft || 0) + (block.scrollLeft || 0),
+    top: r.top - b.top - (block.clientTop || 0) + (block.scrollTop || 0),
+    width: r.width,
+    height: r.height,
+    radii: MOVE_RADII.map((prop) => style.getPropertyValue(prop)),
+    shadow: style.getPropertyValue('box-shadow'),
+  };
+}
+
+function sameBox(a, b) {
+  return ['left', 'top', 'width', 'height'].every((k) => Math.abs(a[k] - b[k]) < 0.5);
+}
+
+function placeBox(el, box) {
+  for (const k of ['left', 'top', 'width', 'height']) el.style.setProperty(k, `${box[k]}px`);
+  MOVE_RADII.forEach((prop, i) => el.style.setProperty(prop, box.radii[i] || '0px'));
+  el.style.setProperty('box-shadow', box.shadow || 'none');
+}
+
+export function createPreviewDrawer(host, { onClose, onSelect, onLayoutChange, hostClass = '', surface = null } = {}) {
   if (!host || typeof host.appendChild !== 'function') throw new Error('createPreviewDrawer needs a host element');
   const seq = ++drawerSeq;
   const hostClasses = String(hostClass || '').split(/\s+/).filter(Boolean);
@@ -99,6 +153,8 @@ export function createPreviewDrawer(host, { onClose, onSelect, onLayoutChange, h
   let frame = 0;
   let observer = null;
   let drag = null;            // { pointerId, startX, startWidth, startPreferred } while resizing
+  let move = null;            // the surface's move between layouts while it runs (moveSurface())
+  let stillWaiters = [];      // settled() callers waiting for the move to end
   let tabSeq = 0;
   let destroyed = false;
 
@@ -161,19 +217,123 @@ export function createPreviewDrawer(host, { onClose, onSelect, onLayoutChange, h
     }
   }
 
-  function afterLayoutChange(after) {
+  function afterLayoutChange(after, phase = { frame: false }) {
     if (!after) return;
-    try { after(); } catch (err) { console.error('[preview-drawer] onLayoutChange failed:', err); }
+    try { after(phase); } catch (err) { console.error('[preview-drawer] onLayoutChange failed:', err); }
+  }
+
+  // Switches the host's layout (`change`), the surface moving from its old box to its new one,
+  // then sizes the drawer for the host as it is now and runs the host's `after`.
+  function switchLayout(change, after) {
+    moveSurface(change, after);
+    applyWidth();
+    afterLayoutChange(after);
+  }
+
+  // ── Surface move (TPT9607) ──
+
+  function surfaceElement() {
+    let el = null;
+    try { el = typeof surface === 'function' ? surface() : surface; } catch { el = null; }
+    return el && el.style && typeof el.getBoundingClientRect === 'function' ? el : null;
+  }
+
+  // The surface keeps the box it had when `change` switches the layout under it, then moves to
+  // its new box: inline position and box at the old one, flushed, then the new box under
+  // PREVIEW_DRAWER_MOVING_CLASS, whose transitions (styles.css) carry it there. A move still
+  // running is the old box — the surface continues from where it is. No transition (reduced
+  // motion, no new box, not laid out) puts the new layout in place at once.
+  function moveSurface(change, after) {
+    const el = surfaceElement();
+    const from = el ? surfaceBox(el) : null;
+    stopMove();
+    change();
+    const to = from ? surfaceBox(el) : null;
+    if (!to || sameBox(from, to)) return;
+    const saved = MOVE_PINNED.map((prop) => [prop, el.style.getPropertyValue(prop), el.style.getPropertyPriority(prop)]);
+    const pin = {
+      position: 'absolute', right: 'auto', bottom: 'auto', 'min-width': '0px', 'min-height': '0px',
+      'max-width': 'none', 'max-height': 'none',
+      'margin-top': '0px', 'margin-right': '0px', 'margin-bottom': '0px', 'margin-left': '0px',
+    };
+    for (const [prop, value] of Object.entries(pin)) el.style.setProperty(prop, value);
+    placeBox(el, from);
+    void getComputedStyle(el).position; // a style flush with no transition: the old box is its start
+    el.classList.add(PREVIEW_DRAWER_MOVING_CLASS);
+    placeBox(el, to);
+    const running = typeof el.getAnimations === 'function'
+      ? el.getAnimations().filter((a) => MOVE_TRANSITIONED.has(a.transitionProperty))
+      : [];
+    const m = { el, saved, after, frame: 0, timer: 0, onResize: null };
+    move = m;
+    if (!running.length) { stopMove(); return; }
+    const tick = () => {
+      if (move !== m) return;
+      m.frame = requestAnimationFrame(tick);
+      applyWidth();
+      afterLayoutChange(after, { frame: true });
+    };
+    m.frame = requestAnimationFrame(tick);
+    // Settles when the transitions finish, or end any other way (canceled: the surface left the
+    // layout). A newer switch has already stopped this move, so then this does nothing.
+    const settle = () => settleMove(m);
+    Promise.all(running.map((a) => a.finished)).then(settle, settle);
+    // A backstop in case they never report it, waiting out transitions still running (slowed
+    // down, or a hidden page that draws no frames).
+    const end = Math.max(0, ...running.map((a) => Number(a.effect?.getComputedTiming?.().endTime) || 0));
+    const backstop = () => {
+      if (running.some((a) => a.playState === 'running')) m.timer = setTimeout(backstop, end + MOVE_SETTLE_SLACK_MS);
+      else settle();
+    };
+    m.timer = setTimeout(backstop, end + MOVE_SETTLE_SLACK_MS);
+    // A new box for the window would be a jump at the end: the new layout takes over now.
+    m.onResize = settle;
+    window.addEventListener('resize', m.onResize);
+  }
+
+  function settleMove(m) {
+    if (move !== m) return;
+    stopMove();
+    applyWidth();
+    afterLayoutChange(m.after);
+  }
+
+  // Ends a move at once: no transition left and the surface's own inline styles back, so the
+  // layout of the moment places it. (A switch measured the box it had first.)
+  function stopMove() {
+    const m = move;
+    if (!m) return;
+    move = null;
+    queueMicrotask(releaseStillWaiters); // unless a new move starts in its place (an interrupt)
+    cancelAnimationFrame(m.frame);
+    clearTimeout(m.timer);
+    if (m.onResize) window.removeEventListener('resize', m.onResize);
+    m.el.classList.remove(PREVIEW_DRAWER_MOVING_CLASS);
+    for (const [prop, value, priority] of m.saved) {
+      if (value) m.el.style.setProperty(prop, value, priority);
+      else m.el.style.removeProperty(prop);
+    }
+  }
+
+  function releaseStillWaiters() {
+    if (move) return;
+    const waiting = stillWaiters;
+    stillWaiters = [];
+    for (const resolve of waiting) resolve();
+  }
+
+  // Resolves once the surface is not moving: at once, or when its move settles or is stopped.
+  function settled() {
+    return move ? new Promise((resolve) => { stillWaiters.push(resolve); }) : Promise.resolve();
   }
 
   function attach() {
     if (!root) build();
     if (labelledLocale !== getLocale()) relabel();
-    const after = beforeLayoutChange();
-    host.appendChild(root);
-    if (hostClasses.length) host.classList.add(...hostClasses);
-    applyWidth();
-    afterLayoutChange(after);
+    switchLayout(() => {
+      host.appendChild(root);
+      if (hostClasses.length) host.classList.add(...hostClasses);
+    }, beforeLayoutChange());
     window.addEventListener('keydown', onWindowKeydown, true);
     window.addEventListener('resize', scheduleClamp);
     document.addEventListener('tiptask:reload', onReload);
@@ -350,17 +510,23 @@ export function createPreviewDrawer(host, { onClose, onSelect, onLayoutChange, h
     window.removeEventListener('resize', scheduleClamp);
     document.removeEventListener('tiptask:reload', onReload);
     if (observer) { observer.disconnect(); observer = null; }
-    const after = relayout && host.isConnected ? beforeLayoutChange() : null;
-    for (const item of items.values()) { item.lifetime.abort(); item.tab.remove(); item.panel.remove(); }
-    items.clear();
-    activeId = null;
-    if (root) {
-      root.removeAttribute('aria-labelledby');
-      root.remove();
+    const detach = () => {
+      for (const item of items.values()) { item.lifetime.abort(); item.tab.remove(); item.panel.remove(); }
+      items.clear();
+      activeId = null;
+      if (root) {
+        root.removeAttribute('aria-labelledby');
+        root.remove();
+      }
+      if (hostClasses.length) host.classList.remove(...hostClasses);
+      host.style.removeProperty(PREVIEW_DRAWER_WIDTH_VAR);
+    };
+    if (relayout && host.isConnected) {
+      switchLayout(detach, beforeLayoutChange());
+    } else {
+      stopMove();
+      detach();
     }
-    if (hostClasses.length) host.classList.remove(...hostClasses);
-    host.style.removeProperty(PREVIEW_DRAWER_WIDTH_VAR);
-    afterLayoutChange(after);
     const back = opener;
     opener = null;
     if (hadFocus && back && back.isConnected && !back.closest('[hidden], [inert]')) back.focus({ preventScroll: true });
@@ -370,6 +536,7 @@ export function createPreviewDrawer(host, { onClose, onSelect, onLayoutChange, h
   function destroy() {
     if (destroyed) return;
     if (isOpen()) teardown({ hadFocus: focusInside(), notify: true, relayout: false });
+    stopMove(); // a surface still moving back to its card takes its own styles back
     destroyed = true;
     root = null;
   }
@@ -517,6 +684,7 @@ export function createPreviewDrawer(host, { onClose, onSelect, onLayoutChange, h
     ids: () => [...items.keys()],
     activeId: () => activeId,
     isOpen,
+    settled,
     get element() { return root; },
   };
 }

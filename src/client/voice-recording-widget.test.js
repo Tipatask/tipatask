@@ -373,3 +373,44 @@ test('the card lifts above a bottom-docked composer and settles back when it goe
     await until(() => idle(mic.button), 'the recording to end');
   });
 });
+
+// (TPT9535) The action banners stack at the bottom-left (utils.js showActionBanner(),
+// #tt-action-banner-stack): two rows as a real browser lays them out, 298px wide from 24px, the
+// bottom one 48px above the window's bottom edge. The card is given a real height (62px), and the
+// page root the client width a real browser gives it beside the app's 10px scrollbar: the card is
+// centred on that width (left: 50% of the layout viewport), not on the window's.
+test('the card keeps clear of the stacked action banners: narrower beside them, above them on a narrow window', async () => {
+  await withWidget(async ({ card, doc, window, terminal }) => {
+    Object.defineProperty(window.HTMLElement.prototype, 'offsetHeight', {
+      configurable: true, get() { return this.id === 'voice-rec-toast' ? 62 : 0; },
+    });
+    const SCROLLBAR = 10;
+    Object.defineProperty(doc.documentElement, 'clientWidth', { configurable: true, get: () => window.innerWidth - SCROLLBAR });
+    Object.defineProperty(doc.documentElement, 'clientHeight', { configurable: true, get: () => window.innerHeight });
+    const rows = [['setup-required-banner', 762], ['reauth-banner', 811]];
+    for (const [id, top] of rows) {
+      const banner = doc.createElement('div');
+      banner.id = id;
+      banner.className = 'tt-action-banner';
+      banner.getBoundingClientRect = () => ({ left: 24, right: 322, top, bottom: top + 41, width: 298, height: 41 });
+      doc.body.appendChild(banner);
+    }
+    const mic = terminal();
+    await mic.handle.start();
+    // 1280px (1270px beside the scrollbar): the bottom banner reaches into the resting card's band
+    // from the left, so the card stays down and narrows around its centre line, 635px, to keep
+    // 12px from it.
+    assert.equal(card().style.getPropertyValue('--voice-rec-bottom'), '16px');
+    assert.equal(card().style.getPropertyValue('--voice-rec-width'), `${2 * ((1280 - SCROLLBAR) / 2 - WIDGET_GAP - 322)}px`);
+    // 700px: no room beside either banner, so the card rises above the top one, 90% of the 690px
+    // beside the scrollbar wide.
+    window.happyDOM.setViewport({ width: 700, height: 900 });
+    window.dispatchEvent(new window.Event('resize'));
+    await until(() => card().style.getPropertyValue('--voice-rec-bottom') === `${900 - 762 + WIDGET_GAP}px`, 'the card to rise above the banners');
+    assert.equal(card().style.getPropertyValue('--voice-rec-width'), `${Math.floor(0.9 * (700 - SCROLLBAR))}px`);
+    for (const [id] of rows) doc.getElementById(id).remove();
+    await until(() => card().style.getPropertyValue('--voice-rec-bottom') === '16px', 'the card to settle once the banners went');
+    mic.handle.stop();
+    await until(() => idle(mic.button), 'the recording to end');
+  });
+});

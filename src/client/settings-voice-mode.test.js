@@ -137,13 +137,13 @@ test('the saved mode is live once the project loads; a missing or unknown one co
   }
 });
 
-test('the Mode row renders in the Voice tab Input section as a labelled two-option radio group', async () => {
+test('the Mode row renders in the Voice tab Recording section as a labelled two-option radio group', async () => {
   await withRenderer(project({}), async ({ doc, modal, radio, hint, open }) => {
     await open();
     const row = doc.getElementById('settings-voice-mode-row');
     const voicePane = modal.querySelector('.modal-tab-panel[data-tab="voice"]');
     assert.equal(voicePane.hidden, false);
-    assert.ok(row.closest('section').querySelector('#settings-voice-input-title'), 'the row sits in the Input section');
+    assert.ok(row.closest('section').querySelector('#settings-voice-input-title'), 'the row sits in the Recording section');
     assert.ok(row.matches('.settings-row') && row.children[0].matches('.settings-row-label') && row.children[1].matches('.settings-row-control'));
     const group = row.querySelector('[role="radiogroup"]');
     assert.ok(group.classList.contains('settings-segmented'), 'drawn as the shared segmented control');

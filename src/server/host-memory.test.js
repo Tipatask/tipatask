@@ -28,6 +28,34 @@ for (const size of [4096, 16384]) test(`VM conversion uses ${size}-byte pages wi
   assert.equal(m.status, 'ok');
   assert.match(m.reclaimableLabel, /not exact available/);
 });
+test('48 GiB Mac counts cached file pages as available while long-standing swap and compression leave pressure normal', async () => {
+  const GiB = 1024 ** 3, page = 16384;
+  const pages = gib => Math.round(gib * GiB / page);
+  const stats = `Mach Virtual Memory Statistics: (page size of ${page} bytes)
+Pages free: 512.
+File-backed pages: ${pages(6.32)}.
+Pages wired down: ${pages(7.39)}.
+Pages occupied by compressor: ${pages(13.58)}.
+Pages stored in compressor: ${pages(23)}.
+Swapins: ${pages(4)}.
+Swapouts: ${pages(12)}.`;
+  // Model a machine with 5.84 GiB of allocated swap. The VM activity counters
+  // are independent of that allocation and do not move between samples.
+  async function run(file, keys) {
+    if (file === '/usr/bin/vm_stat') return stats;
+    assert.equal(file, '/usr/sbin/sysctl');
+    const values = { 'hw.memsize': 48 * GiB, 'kern.memorystatus_vm_pressure_level': 1,
+      'vm.swapusage': 'total = 8192.00M  used = 5980.16M  free = 2211.84M' };
+    return keys.map(key => `${key}: ${values[key]}`).join('\n');
+  }
+  const first = await readHostMemory(run, 'darwin');
+  const next = await readHostMemory(run, 'darwin');
+  assert.deepEqual([first.status, first.physicalBytes, first.pressure], ['ok', 48 * GiB, 'normal']);
+  assert.equal(first.compressorBytes, pages(13.58) * page);
+  assert.equal(first.reclaimableEstimateBytes, (512 + pages(6.32)) * page);
+  assert.equal(first.swapOutBytes, 12 * GiB);
+  assert.equal(swapDelta({ ...first, sampledAt: 0 }, { ...next, sampledAt: 5000 }).outBytes, 0);
+});
 for (const [value, expected] of [[1, 'normal'], [2, 'warning'], [4, 'critical'], [0, 'unknown'], [3, 'unknown'],
   [6, 'unknown'], [8, 'unknown'], [-1, 'unknown'], ['NaN', 'unknown'], ['', 'unknown']]) {
   test(`dispatch pressure ${value} -> ${expected}`, () => assert.equal(parseMacMemory(sys(value), vm()).pressure, expected));

@@ -9,8 +9,7 @@ const { imageMimeExtension } = require('../attachment-mime');
 const { resolveAttachmentDir } = require('../attachment-paths');
 const { isTaskKeyLike } = require('../task-key-format');
 const { getApiOrigin, resolveInternalAttachmentUrl, localReference } = require('./attachment-url');
-
-const IMAGE_REF_RE = /!\[([^\]]*)\]\(([^)\s]+)\)/g;
+const { findMarkdownRefs, replaceMarkdownRefs } = require('./markdown-refs');
 
 const DATA_IMAGE_URI_RE = /^data:(image\/[a-z0-9+.-]+);base64,([A-Za-z0-9+/]+={0,2})$/i;
 const MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -24,15 +23,9 @@ const MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024;
 // the TASK_KEY_RE contract's 6 — replaced with the shared isTaskKeyLike().)
 const MAX_LISTED_IMAGES = 10;
 
+// Markdown images ![alt](url) in the task text (markdown-refs.js reads them in one pass).
 function extractImageRefs(text) {
-  if (!text) return [];
-  const refs = [];
-  IMAGE_REF_RE.lastIndex = 0;
-  let m;
-  while ((m = IMAGE_REF_RE.exec(text)) !== null) {
-    refs.push({ full: m[0], alt: m[1], url: m[2], start: m.index, end: m.index + m[0].length });
-  }
-  return refs;
+  return findMarkdownRefs(text, { image: true });
 }
 
 function localImageExtension(mimeType) {
@@ -137,11 +130,10 @@ async function fetchTaskImageUrls(taskId, { baseUrl, token, projectId }) {
 
 function rewriteRefs(text, urlToPath) {
   if (!text || !urlToPath.size) return text;
-  IMAGE_REF_RE.lastIndex = 0;
-  return text.replace(IMAGE_REF_RE, (match, alt, url, offset, whole) => {
-    const localPath = urlToPath.get(url);
-    if (!localPath) return match;
-    return localReference(alt, localPath, whole, offset, offset + match.length);
+  return replaceMarkdownRefs(text, extractImageRefs(text), (ref) => {
+    const localPath = urlToPath.get(ref.url);
+    if (!localPath) return ref.full;
+    return localReference(ref.alt, localPath, text, ref.start, ref.end);
   });
 }
 

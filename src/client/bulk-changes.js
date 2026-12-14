@@ -1,6 +1,7 @@
 // (TPT9159) Staged edits of the board's bulk action bar. Picking a value in Move to, Status,
-// Agent (with its Model and Effort), Assignee, Permission mode or Cowboy scope only records it here; Apply turns the record
-// into one PATCH body per selected task. Pure, so node:test can drive it directly.
+// Agent (with its Model and Effort), Assignee, Permission mode, Cowboy scope or Dependencies
+// only records it here. Apply turns the record into one PATCH body per selected task. Pure,
+// so node:test can drive it directly.
 //
 // Shape (every key optional, absent = no change):
 //   priority          raw sprint-combo value: a sprint number string, 'null' (Backlog), '__new__'
@@ -21,6 +22,7 @@
 //   permissionMode    'plan' | 'auto' | 'bypass' | null (Project Default clears the override)
 //   cowboyScope       'disabled' | 'related' | 'project'; (TPT9322) only beside permissionMode
 //                     'bypass', so Apply always saves it together with Bypass
+//   dependencies      non-empty list of unique task keys to replace the saved dependencies
 //
 // (TPT9417) The record applies only to the selected tasks this user may change: a task whose
 // canEdit (the API's can_edit, task-edit-rule.js) is false gets no PATCH, and Apply reports it as
@@ -33,7 +35,7 @@ import { piPickMissing } from './pi-task-models.js';
 import { AGENT_PICK_EFFORT_AGENTS, agentPickChecks } from './agent-pick-memory.js';
 import { isFrontierMaxPick } from './frontier-effort-notice.js';
 
-export const BULK_CHANGE_FIELDS = Object.freeze(['priority', 'status', 'agent', 'assignee', 'permissionMode', 'cowboyScope']);
+export const BULK_CHANGE_FIELDS = Object.freeze(['priority', 'status', 'agent', 'assignee', 'permissionMode', 'cowboyScope', 'dependencies']);
 
 // (TPT9212) The task field each agent's model is saved in. Human runs no model.
 export const BULK_MODEL_FIELDS = Object.freeze({ claude: 'claude_model', codex: 'codex_model', pi: 'pi_model' });
@@ -106,6 +108,11 @@ export function stageBulkField(changes, key, value, extra = {}) {
   }
   if (key === 'permissionMode' && next.permissionMode !== 'bypass') delete next.cowboyScope;
   return next;
+}
+
+export function stageBulkDependencies(changes, keys) {
+  const dependencies = Array.isArray(keys) && keys.length ? [...new Set(keys)] : undefined;
+  return stageBulkField(changes, 'dependencies', dependencies);
 }
 
 // Design mode belongs to Claude only: staging Claude keeps a value already staged for it
@@ -193,7 +200,8 @@ export function bulkAgentChecks(changes, agent, { models = [], configuredDefault
     current,
     model: resolve(current ? changes.model : undefined),
     effort: current && hasEffort ? changes.effort : undefined,
-    remembered: { model: remembered?.model === '' ? resolve(null) : remembered?.model, effort: remembered?.effort },
+    // (TPT9581) Pi's `efforts` (a level per model) rides along, so each Pi model row checks its own.
+    remembered: { model: remembered?.model === '' ? resolve(null) : remembered?.model, effort: remembered?.effort, efforts: remembered?.efforts },
     defaults,
     effortAgent: hasEffort,
   });
@@ -277,9 +285,9 @@ export function splitBulkEditable(tasks) {
 }
 
 // (TPT9417) Apply's writes: one `{ id, body }` per editable selected task with something to save
-// (bulkPatchBody()), never one for a view-only task, which comes back in `skipped` for the bar to
-// report. `reassignable` is the Set of ids whose agent may change (not in progress or canceled);
-// without one, every task may.
+// (bulkPatchBody() plus the task-specific dependency list), never one for a view-only task,
+// which comes back in `skipped` for the bar to report. `reassignable` is the Set of ids whose
+// agent may change (not in progress or canceled); without one, every task may.
 export function bulkApplyWrites(changes, tasks, { priority, reassignable = null, model = changes?.model } = {}) {
   const { editable, viewOnly } = splitBulkEditable(tasks);
   if (changes?.agent === 'pi') {
@@ -289,6 +297,7 @@ export function bulkApplyWrites(changes, tasks, { priority, reassignable = null,
   const writes = [];
   for (const id of editable) {
     const body = bulkPatchBody(changes, { priority, reassign: !reassignable || reassignable.has(id), model });
+    if (changes?.dependencies !== undefined) body.dependencies = changes.dependencies.filter(key => key !== id);
     if (Object.keys(body).length) writes.push({ id, body });
   }
   return { writes, skipped: viewOnly };

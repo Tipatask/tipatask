@@ -147,11 +147,11 @@ const state = {
   chatPersistEpoch: 0,
 
   // Chat-model-selector (C1029) — objectiveProviders comes from the WS `config` frame
-  // (server-authoritative availability + model lists). objectiveModel is the sticky
-  // cross-session default ("provider:model", e.g. "claude:claude-opus-5"); a per-tab
-  // override lives on chatState.objectiveModel and wins when set (see chat-ui.js).
+  // and HTTP catalog. objectiveModel holds the server's project default ("provider:model").
+  // New Objective applies its project preset and tab overrides in chat-ui.js.
   objectiveProviders: [],
   objectiveModel: null,
+  objectiveProjectPath: null,
 
   // Terminal overlay
   activeTerminal: null, // { overlay, term, ws, onResize, processRunning, phase, taskAgentLabel }

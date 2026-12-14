@@ -60,7 +60,15 @@
     <h2 class="settings-title" id="settings-title"></h2>
     <div class="modal-tabs">
       <button class="modal-tab-btn active" type="button" data-tab="general" id="settings-general-tab-btn"></button>
+      <!-- (TPT9539) Agents and Presets — the sections that sat under General's Agents title. Both
+           tabs belong to the project bound to this window: with none bound they hide
+           (_setProjectSettingsTabs(), task-board.js). -->
+      <button class="modal-tab-btn" type="button" data-tab="agents" id="settings-agents-tab-btn"></button>
+      <button class="modal-tab-btn" type="button" data-tab="presets" id="settings-presets-tab-btn"></button>
       <button class="modal-tab-btn" type="button" data-tab="voice" id="settings-voice-tab-btn"></button>
+      <!-- (TPT9591) Notifications tab — desktop notification delivery and Show on Top. Both are
+           app-level, so unlike Agents and Presets the tab stays with no project bound. -->
+      <button class="modal-tab-btn" type="button" data-tab="notifications" id="settings-notifications-tab-btn"></button>
       <!-- (C1182/C1353) Workflow tab — custom task statuses. -->
       <button class="modal-tab-btn" type="button" data-tab="workflow" id="settings-workflow-tab-btn"></button>
       <!-- (C1490) Memory tab — Knowledge Base sync settings. -->
@@ -82,26 +90,33 @@
          (agents, permission mode, voice models, Version Control) use the same classes — see
          styles.css § Settings sections and rows. -->
     <div class="settings-body modal-tab-panel" data-tab="general">
-      <!-- (TPT9409) Project identity: one preview (logo, else initials on the brand color), then
-           Initials / Brand color / Project logo rows built by project-profile.js renderProfile()
-           ({ layout: 'rows' }), and Save in the control column of the last row. The policy has
-           its own section below: a summary row whose button opens project-policy-modal.js. -->
-      <section class="settings-section" id="settings-profile-section" hidden>
-        <h3 class="settings-section-title" id="settings-profile-title"></h3>
-        <div id="settings-profile-body">
-          <div id="settings-project-profile"></div>
-          <div class="settings-row" id="settings-identity-save-row" hidden>
-            <div class="settings-row-label"></div>
-            <div class="settings-row-control">
-              <button type="button" id="settings-identity-save" class="settings-row-btn settings-row-btn-primary" hidden></button>
-            </div>
+      <!-- (TPT9559) The pane reads: the tab's own rows (Language, then the policy summary), then
+           two titled groups — Identity and appearance, and This device. The first section's
+           title reads the tab's name and is visually hidden, as on Agents and Presets: a heading
+           for assistive tech that is never drawn, so nothing above the Language row restates
+           the tab and no one-row section draws a title of its own.
+           (C940/C941) Language: an effective project preference (the creator's default or a
+           member's own copy, unless a policy rule locks it), so its hint says what it applies
+           to, never "every member". The policy row is a summary whose button opens
+           project-policy-modal.js; desktop-project-profile.js paintPolicy() hides the row for a
+           member who can neither see a rule nor edit one. -->
+      <section class="settings-section" id="settings-general-section">
+        <h3 class="settings-section-title settings-section-title--visually-hidden" id="settings-general-title"></h3>
+        <div class="settings-row" id="settings-language-row">
+          <div class="settings-row-label">
+            <label for="settings-language-select" id="settings-language-label"></label>
+            <p class="settings-row-hint" id="settings-language-hint"></p>
           </div>
-          <p class="settings-notice" id="settings-profile-msg" role="status" hidden></p>
+          <div class="settings-row-control">
+            <select id="settings-language-select" aria-describedby="settings-language-hint">
+              <option value="en">English</option>
+              <option value="uk">Українська (Ukrainian)</option>
+              <option value="zh">简体中文 (Simplified Chinese)</option>
+              <option value="es">Español (Spanish)</option>
+            </select>
+          </div>
         </div>
-      </section>
-      <section class="settings-section" id="settings-policy-section" hidden>
-        <h3 class="settings-section-title" id="settings-policy-title"></h3>
-        <div class="settings-row" id="settings-policy-row">
+        <div class="settings-row" id="settings-policy-row" hidden>
           <div class="settings-row-label">
             <span id="settings-policy-label"></span>
             <p class="settings-row-hint" id="settings-policy-hint"></p>
@@ -112,145 +127,83 @@
           </div>
         </div>
       </section>
-      <section class="settings-section">
-        <h3 class="settings-section-title" id="settings-display-title"></h3>
-        <!-- (C940/C941) Language is a whole-project setting for every member (badge + hint). -->
-        <div class="settings-row" id="settings-language-row">
-          <div class="settings-row-label">
-            <label for="settings-language-select" id="settings-language-label"></label>
-            <small class="settings-row-note" id="settings-language-note"></small>
-            <p class="settings-row-hint" id="settings-language-hint"></p>
+      <!-- (TPT9409) Project identity: one preview (the logo, else the initials on the first brand
+           color), then Initials / Brand colors / Project logo rows built by project-profile.js
+           renderProfile() ({ layout: 'rows' }), and Save in the control column of the last row.
+           (TPT9536) The project theme lives here too: #settings-theme-row waits after the rows' host
+           until renderProfile() moves it between Brand colors and Project logo, one group with
+           them (desktop-project-profile.js paintSettings()). It is the same element in every
+           place — task-board.js wires its select once (setTheme() saves on change, no Save) and
+           syncPolicyControls() locks it by id. Without a profile (unbound window, failed read) it
+           stays here alone; the section hides only while the profile read is pending. -->
+      <section class="settings-section" id="settings-profile-section" hidden>
+        <h3 class="settings-section-title" id="settings-profile-title"></h3>
+        <div id="settings-profile-body">
+          <div id="settings-project-profile"></div>
+          <div class="settings-row" id="settings-theme-row">
+            <div class="settings-row-label">
+              <label for="settings-theme-select" id="settings-theme-label"></label>
+              <p class="settings-row-hint" id="settings-theme-hint"></p>
+            </div>
+            <div class="settings-row-control">
+              <select id="settings-theme-select" aria-describedby="settings-theme-hint">
+                <optgroup label="Light">
+                  <option value="paper">TipATask dawn</option>
+                  <option value="parchment">Light › Parchment</option>
+                  <option value="latte">Light › Sage Morning</option>
+                  <option value="meadow">Light › Meadow Mist</option>
+                  <option value="arctic">Light › Arctic Haze</option>
+                  <option value="terracotta">Light › Terracotta</option>
+                  <option value="sakura">Light › Sakura Bloom</option>
+                  <option value="citrus">Light › Citrus Grove</option>
+                  <option value="slate">Light › Slate Grey</option>
+                  <option value="lagoon">Light › Lagoon</option>
+                  <option value="iris">Light › Lavender Fields</option>
+                </optgroup>
+                <optgroup label="Dark">
+                  <option value="ink">TipATask dusk</option>
+                  <option value="mocha">Dark › Midnight Mocha</option>
+                  <option value="ocean">Dark › Ocean Depths</option>
+                  <option value="ember">Dark › Ember Dusk</option>
+                  <option value="forest">Dark › Forest Night</option>
+                  <option value="nord">Dark › Nordic Frost</option>
+                  <option value="rose">Dark › Rose Quartz</option>
+                  <option value="graphite">Dark › Graphite</option>
+                  <option value="espresso">Dark › Espresso</option>
+                  <option value="neon">Dark › Neon Circuit</option>
+                </optgroup>
+              </select>
+            </div>
           </div>
-          <div class="settings-row-control">
-            <select id="settings-language-select">
-              <option value="en">English</option>
-              <option value="uk">Українська (Ukrainian)</option>
-              <option value="zh">简体中文 (Simplified Chinese)</option>
-              <option value="es">Español (Spanish)</option>
-            </select>
+          <div class="settings-row" id="settings-identity-save-row" hidden>
+            <div class="settings-row-label"></div>
+            <div class="settings-row-control">
+              <button type="button" id="settings-identity-save" class="settings-row-btn settings-row-btn-primary" hidden></button>
+            </div>
           </div>
-        </div>
-        <div class="settings-row" id="settings-theme-row">
-          <div class="settings-row-label">
-            <label for="settings-theme-select" id="settings-theme-label"></label>
-          </div>
-          <div class="settings-row-control">
-            <select id="settings-theme-select">
-              <optgroup label="Light">
-                <option value="paper">TipATask dawn</option>
-                <option value="parchment">Light › Parchment</option>
-                <option value="latte">Light › Sage Morning</option>
-                <option value="meadow">Light › Meadow Mist</option>
-                <option value="arctic">Light › Arctic Haze</option>
-                <option value="terracotta">Light › Terracotta</option>
-                <option value="sakura">Light › Sakura Bloom</option>
-                <option value="citrus">Light › Citrus Grove</option>
-                <option value="slate">Light › Slate Grey</option>
-                <option value="lagoon">Light › Lagoon</option>
-                <option value="iris">Light › Lavender Fields</option>
-              </optgroup>
-              <optgroup label="Dark">
-                <option value="ink">TipATask dusk</option>
-                <option value="mocha">Dark › Midnight Mocha</option>
-                <option value="ocean">Dark › Ocean Depths</option>
-                <option value="ember">Dark › Ember Dusk</option>
-                <option value="forest">Dark › Forest Night</option>
-                <option value="nord">Dark › Nordic Frost</option>
-                <option value="rose">Dark › Rose Quartz</option>
-                <option value="graphite">Dark › Graphite</option>
-                <option value="espresso">Dark › Espresso</option>
-                <option value="neon">Dark › Neon Circuit</option>
-              </optgroup>
-            </select>
-          </div>
-        </div>
-      </section>
-      <!-- (C1124) One row per enabled agent, built into #settings-agents-summary by
-           _populateSettingsAgentsRow() from this window's own project config, then the row
-           whose Edit button opens agents-modal.js. The section hides while no project is
-           bound to the window. -->
-      <section class="settings-section" id="settings-agents-section">
-        <h3 class="settings-section-title" id="settings-agents-title"></h3>
-        <div id="settings-agents-summary"></div>
-        <div class="settings-row" id="settings-agents-row">
-          <div class="settings-row-label">
-            <span id="settings-agents-label"></span>
-            <p class="settings-row-hint" id="settings-agents-hint"></p>
-          </div>
-          <div class="settings-row-control">
-            <button type="button" class="settings-row-btn" id="settings-agents-edit"></button>
-          </div>
-        </div>
-        <div class="settings-row" id="settings-presets-row" hidden>
-          <div class="settings-row-label">
-            <span id="settings-presets-label"></span>
-            <p class="settings-row-hint" id="settings-presets-hint"></p>
-          </div>
-          <div class="settings-row-control">
-            <div id="settings-presets-options" role="group" aria-labelledby="settings-presets-label" aria-describedby="settings-presets-hint"></div>
-            <button type="button" class="settings-row-btn settings-row-btn-primary" id="settings-presets-save"></button>
-          </div>
-          <p class="settings-notice" id="settings-presets-message" role="status" hidden></p>
+          <p class="settings-notice" id="settings-profile-msg" role="status" hidden></p>
         </div>
       </section>
-      <section class="settings-section">
-        <h3 class="settings-section-title" id="settings-remote-control-title"></h3>
+      <!-- (TPT9559) This device: what is kept on this machine only, never in the project's
+           shared settings — the remote-control consent for this checkout and the performance
+           log. The section title says where they apply, so no row repeats it. (TPT9591) The
+           desktop notification rows are a tab of their own, Notifications. -->
+      <section class="settings-section" id="settings-device-section">
+        <h3 class="settings-section-title" id="settings-device-title"></h3>
         <div class="settings-row" id="settings-remote-control-row">
           <div class="settings-row-label">
             <label for="settings-remote-control-toggle" id="settings-remote-control-label"></label>
-            <small class="settings-row-note" id="settings-remote-control-scope"></small>
             <p class="settings-row-hint" id="settings-remote-control-hint"></p>
           </div>
           <div class="settings-row-control">
-            <input type="checkbox" role="switch" id="settings-remote-control-toggle" aria-describedby="settings-remote-control-scope settings-remote-control-hint" disabled>
+            <input type="checkbox" role="switch" id="settings-remote-control-toggle" aria-describedby="settings-remote-control-hint" disabled>
           </div>
           <div class="settings-notice" id="settings-remote-control-notice" role="status" hidden></div>
         </div>
-      </section>
-      <!-- (C1058) Delivery status badge + Test/Enable button, then the "Always-on-top
-           notifications" switch (#settings-notifications-ontop): the Show on Top flag View ▸
-           Notifications and the banner's "Show" box also write. Its row ships hidden for browser
-           mode (no always-on-top banner); in Electron _renderSettingsOnTopSwitch() always shows
-           it, before the delivery status is read. The two notices follow both rows and ship
-           hidden too; _populateSettingsNotificationsRows() shows #settings-notifications-hint
-           when delivery is blocked (with Repair for duplicate LaunchServices claimants, C1355),
-           and #settings-notifications-style-hint for the macOS Banner-vs-Alert advice (C1137). -->
-      <section class="settings-section">
-        <h3 class="settings-section-title" id="settings-notifications-title"></h3>
-        <div class="settings-row" id="settings-notifications-row">
-          <div class="settings-row-label">
-            <span id="settings-notifications-label"></span>
-            <small class="settings-row-note" id="settings-notifications-state"></small>
-            <p class="settings-row-hint" id="settings-notifications-row-hint"></p>
-          </div>
-          <div class="settings-row-control">
-            <button type="button" class="settings-row-btn" id="settings-notifications-test"></button>
-          </div>
-        </div>
-        <div class="settings-row" id="settings-notifications-ontop-row" hidden>
-          <div class="settings-row-label">
-            <label for="settings-notifications-ontop" id="settings-notifications-ontop-label"></label>
-            <p class="settings-row-hint" id="settings-notifications-ontop-hint"></p>
-          </div>
-          <div class="settings-row-control">
-            <input type="checkbox" role="switch" id="settings-notifications-ontop" aria-describedby="settings-notifications-ontop-hint">
-          </div>
-        </div>
-        <div class="settings-notice" id="settings-notifications-hint" hidden>
-          <span id="settings-notifications-hint-text"></span>
-          <button type="button" class="settings-row-btn" id="settings-notifications-repair" hidden></button>
-        </div>
-        <div class="settings-notice settings-notice--info" id="settings-notifications-style-hint" hidden>
-          <span id="settings-notifications-style-text"></span>
-          <button type="button" class="settings-row-btn" id="settings-notifications-style-btn"></button>
-        </div>
-      </section>
-      <!-- (C1259) Click-to-render perf logging (src/client/perf-log.js). Off by default;
-           toggling writes .tipatask/config.json's debugPerfLog (task-board.js
-           writeDebugPerfLog()) so every window sharing this project picks it up on its next
-           project-config read. The notice shows the log file while logging is on. -->
-      <section class="settings-section">
-        <h3 class="settings-section-title" id="settings-debug-title"></h3>
+        <!-- (C1259) Click-to-render perf logging (src/client/perf-log.js), a debugging aid. Off by
+             default; toggling writes .tipatask/config.json's debugPerfLog (task-board.js
+             writeDebugPerfLog()) so every window sharing this project picks it up on its next
+             project-config read. The notice shows the log file while logging is on. -->
         <div class="settings-row" id="settings-debug-row">
           <div class="settings-row-label">
             <label for="settings-debug-perf-toggle" id="settings-debug-label"></label>
@@ -267,6 +220,56 @@
         </div>
       </section>
     </div>
+    <!-- (C1124, TPT9539) Agents tab. One row per enabled agent, built into
+         #settings-agents-summary by _populateSettingsAgentsRow() from this window's own project
+         config, then the row whose Edit button opens agents-modal.js. The section and the tab
+         hide while no project is bound to the window.
+         (TPT9558) The pane's only section: its title would just repeat the tab, so it reads the
+         tab's own name and is kept for assistive tech only (.settings-section-title--visually-hidden,
+         a heading in the accessibility tree, never drawn). -->
+    <div class="settings-body modal-tab-panel" data-tab="agents" hidden>
+      <section class="settings-section" id="settings-agents-section">
+        <h3 class="settings-section-title settings-section-title--visually-hidden" id="settings-agents-title"></h3>
+        <div id="settings-agents-summary"></div>
+        <div class="settings-row" id="settings-agents-row">
+          <div class="settings-row-label">
+            <span id="settings-agents-label"></span>
+            <p class="settings-row-hint" id="settings-agents-hint"></p>
+          </div>
+          <div class="settings-row-control">
+            <button type="button" class="settings-row-btn" id="settings-agents-edit"></button>
+          </div>
+        </div>
+      </section>
+    </div>
+    <!-- (TPT9492, TPT9539) Presets tab — the project's work domains, painted by
+         desktop-project-profile.js paintPresets() from the project profile. The section shows
+         with its row once the profile read settles with a profile; #settings-presets-load-msg
+         is the failed-read notice (the identity section on General shows the same one).
+         (TPT9540) The options are the create wizard's work-domain cards
+         (work-presets.js workPresetCardsHtml()) on its .wizard-work-grid, so the row is stacked:
+         the hint above, the cards across the pane's full width, Save below them.
+         (TPT9558) Nothing drawn restates the tab: the section title reads the tab's own name and
+         is visually hidden (a heading for assistive tech), and the row label is `hidden`, still
+         the card group's accessible name through aria-labelledby. The pane reads tab, hint,
+         cards, Save. -->
+    <div class="settings-body modal-tab-panel" data-tab="presets" hidden>
+      <p class="settings-notice" id="settings-presets-load-msg" role="status" hidden></p>
+      <section class="settings-section" id="settings-presets-section" hidden>
+        <h3 class="settings-section-title settings-section-title--visually-hidden" id="settings-presets-title"></h3>
+        <div class="settings-row settings-row--stacked" id="settings-presets-row" hidden>
+          <div class="settings-row-label">
+            <span id="settings-presets-label" hidden></span>
+            <p class="settings-row-hint" id="settings-presets-hint"></p>
+          </div>
+          <div class="settings-row-control">
+            <div class="wizard-work-grid" id="settings-presets-options" role="group" aria-labelledby="settings-presets-label" aria-describedby="settings-presets-hint"></div>
+            <button type="button" class="settings-row-btn settings-row-btn-primary" id="settings-presets-save"></button>
+          </div>
+          <p class="settings-notice" id="settings-presets-message" role="status" hidden></p>
+        </div>
+      </section>
+    </div>
     <!-- (C1195) Voice tab. One radio group (`settings-voice-engine`) spans the static
          AssemblyAI row plus the local-model rows rendered into #settings-voice-local-list —
          the panel has no <form> ancestor, so radios still group and stay mutually exclusive
@@ -275,7 +278,10 @@
          listeners _wireVoiceKeyButtons()/_wireVoiceAssemblyaiRow() attach once. Its text is
          set via t() from _populateSettingsVoiceTab()/_localizeVoiceStaticLabels(). The
          AssemblyAI key is never round-tripped back into the input's value — see
-         readProjectVoiceSettings() (only a `hasAssemblyaiKey` boolean flows back). -->
+         readProjectVoiceSettings() (only a `hasAssemblyaiKey` boolean flows back).
+         (TPT9559) Two sections in the words the recording toasts and errors use: Recording (how
+         and where you record: mode, microphone, shortcut) and Transcription (what turns the
+         recording into text). -->
     <div class="settings-body modal-tab-panel" data-tab="voice" hidden>
       <section class="settings-section">
         <h3 class="settings-section-title" id="settings-voice-input-title"></h3>
@@ -346,24 +352,85 @@
         <div class="settings-notice settings-notice--info" id="settings-voice-local-not-wired-hint" hidden></div>
       </section>
     </div>
-    <!-- (C1182) Workflow tab. Board-shape toggles, the project's agent permission default and
-         the status table; every caption and the table itself are filled by
-         _populateSettingsWorkflowTab() and the row populators it calls. -->
+    <!-- (TPT9591) Notifications tab — how Task App's desktop notifications reach you. They are
+         app-level (one choice for every project window on this machine), so the tab stays when
+         no project is bound to the window. The pane is one section, under a title for assistive
+         tech only that reads the tab's name:
+         1. Desktop notifications (C1058): the delivery status badge and the Test / Enable button.
+            Its two notices belong to the row, directly under its columns, and ship hidden;
+            _populateSettingsNotificationsRows() shows #settings-notifications-hint when delivery
+            is blocked (with Repair for duplicate LaunchServices claimants, C1355), then
+            #settings-notifications-style-hint, the macOS Banner-vs-Alert advice (C1137).
+         2. "Show on top of other apps" (#settings-notifications-ontop): the Show on Top flag
+            View ▸ Notifications ▸ Show on Top of Other Apps and the banner's "Show" box also
+            write, so the row carries that item's name. It ships hidden for browser mode (no
+            always-on-top banner); in Electron _renderSettingsOnTopSwitch() always shows it,
+            before the delivery status is read. -->
+    <div class="settings-body modal-tab-panel" data-tab="notifications" hidden>
+      <section class="settings-section" id="settings-notifications-section">
+        <h3 class="settings-section-title settings-section-title--visually-hidden" id="settings-notifications-title"></h3>
+        <div class="settings-row" id="settings-notifications-row">
+          <div class="settings-row-label">
+            <span id="settings-notifications-label"></span>
+            <small class="settings-row-note" id="settings-notifications-state"></small>
+            <p class="settings-row-hint" id="settings-notifications-row-hint"></p>
+          </div>
+          <div class="settings-row-control">
+            <button type="button" class="settings-row-btn" id="settings-notifications-test"></button>
+          </div>
+          <div class="settings-notice" id="settings-notifications-hint" hidden>
+            <span id="settings-notifications-hint-text"></span>
+            <button type="button" class="settings-row-btn" id="settings-notifications-repair" hidden></button>
+          </div>
+          <div class="settings-notice settings-notice--info" id="settings-notifications-style-hint" hidden>
+            <span id="settings-notifications-style-text"></span>
+            <button type="button" class="settings-row-btn" id="settings-notifications-style-btn"></button>
+          </div>
+        </div>
+        <div class="settings-row" id="settings-notifications-ontop-row" hidden>
+          <div class="settings-row-label">
+            <label for="settings-notifications-ontop" id="settings-notifications-ontop-label"></label>
+            <p class="settings-row-hint" id="settings-notifications-ontop-hint"></p>
+          </div>
+          <div class="settings-row-control">
+            <input type="checkbox" role="switch" id="settings-notifications-ontop" aria-describedby="settings-notifications-ontop-hint">
+          </div>
+        </div>
+      </section>
+    </div>
+    <!-- (C1182) Workflow tab. (TPT9560) The pane reads: the tab's own rows (the agent permission
+         default, then parent tasks for objectives) under a title for assistive tech only that
+         reads the tab's name, then Board — Show {noun}, Group tasks into and the status table.
+         None of these rows carries a scope badge: the toggles are effective project preferences
+         (the creator's default or a member's own copy, unless a policy rule locks them), and the
+         statuses are project data, which the table's hint says. Fixed labels and hints come from
+         _SETTINGS_TEXT; the Show {noun} caption, the permission-mode row and the table itself are
+         filled by _populateSettingsWorkflowTab() and the row populators it calls. -->
     <div class="settings-body modal-tab-panel" data-tab="workflow" hidden>
-      <section class="settings-section">
-        <h3 class="settings-section-title" id="settings-workflow-board-title"></h3>
-        <!-- (C1558) Use Objective Tasks Grouping — project-wide use_objective_grouping toggle
-             (C1556 migration/PATCH); caption filled by _populateSettingsObjectiveGroupingRow().
+      <section class="settings-section" id="settings-workflow-section">
+        <h3 class="settings-section-title settings-section-title--visually-hidden" id="settings-workflow-title"></h3>
+        <!-- Project default agent permission mode; the row is rebuilt by
+             _populateSettingsPermissionModeRow(). -->
+        <div class="settings-row" id="settings-permission-mode-row">
+          <div class="settings-row-label"></div>
+          <div class="settings-row-control"></div>
+        </div>
+        <!-- (C1558) Parent task for objectives — use_objective_grouping toggle (C1556
+             migration/PATCH); the checkbox is set by _populateSettingsObjectiveGroupingRow().
              Web-app twin: C1557. -->
         <div class="settings-row" id="settings-objective-grouping-row">
           <div class="settings-row-label">
             <label for="settings-objective-grouping-toggle"><span id="settings-objective-grouping-caption"></span></label>
+            <p class="settings-row-hint" id="settings-objective-grouping-hint"></p>
           </div>
           <div class="settings-row-control">
-            <input type="checkbox" id="settings-objective-grouping-toggle">
+            <input type="checkbox" id="settings-objective-grouping-toggle" aria-describedby="settings-objective-grouping-hint">
           </div>
         </div>
-        <!-- (C1332) Show Sprints — project-wide sprints_enabled toggle (C1330 migration/PATCH).
+      </section>
+      <section class="settings-section">
+        <h3 class="settings-section-title" id="settings-workflow-board-title"></h3>
+        <!-- (C1332) Show Sprints — sprints_enabled toggle (C1330 migration/PATCH).
              Caption filled by _populateSettingsSprintsRow() with the current group noun ("Show
              Batches"/"Show Sprints"/...). Sits above Group Tasks Into because it owns that
              row's visibility (the whole row hides while sprints are off). Web-app twin: C1331. -->
@@ -375,8 +442,8 @@
             <input type="checkbox" id="settings-sprints-enabled-toggle">
           </div>
         </div>
-        <!-- (C1271) Group Tasks Into — project-wide noun for board group containers
-             (projects.task_group_label, C1232). Label + options filled by
+        <!-- (C1271) Group Tasks Into — the noun for board group containers
+             (projects.task_group_label, C1232). Options filled by
              _populateSettingsGroupLabelRow(). Web-app twin: tt-web-settings § Group Tasks
              Into (C1233), General tab there instead. -->
         <div class="settings-row" id="settings-task-group-label-row">
@@ -387,30 +454,20 @@
             <select id="settings-task-group-label"></select>
           </div>
         </div>
-      </section>
-      <section class="settings-section">
-        <h3 class="settings-section-title" id="settings-workflow-agents-title"></h3>
-        <!-- Project default agent permission mode; the row is rebuilt by
-             _populateSettingsPermissionModeRow(). -->
-        <div class="settings-row" id="settings-permission-mode-row">
-          <div class="settings-row-label"></div>
-          <div class="settings-row-control"></div>
-        </div>
-      </section>
-      <!-- (C1182) Status table (drag handle, chip + colour dot, task count, 4 role radios,
-           delete) + add-status form, JS-rendered by _populateSettingsWorkflowTab()/
-           _renderWorkflowRows() since row count is dynamic. The stage header (C1192) stays OUT
-           of #settings-workflow-list because the drag-reorder code indexes that list's
-           .settings-wf-row children; a header inside it would be treated as a draggable row.
-           (TPT9110) The list has no scroll of its own: the pane is the modal's only scroll
-           region and the header is sticky in it. -->
-      <section class="settings-section">
-        <h3 class="settings-section-title" id="settings-workflow-statuses-title"></h3>
+        <!-- (C1182) Status table (drag handle, chip + colour dot, task count, 4 role radios,
+             delete) + add-status form, JS-rendered by _populateSettingsWorkflowTab()/
+             _renderWorkflowRows() since row count is dynamic. The stage header (C1192) stays OUT
+             of #settings-workflow-list because the drag-reorder code indexes that list's
+             .settings-wf-row children; a header inside it would be treated as a draggable row.
+             (TPT9110) The list has no scroll of its own: the pane is the modal's only scroll
+             region and the header is sticky in it. (TPT9560) The row's label names the table,
+             which is a group of that name for assistive tech. -->
         <div class="settings-row settings-row--stacked" id="settings-workflow-statuses-row">
           <div class="settings-row-label">
+            <span id="settings-workflow-statuses-label"></span>
             <p class="settings-row-hint" id="settings-workflow-caption"></p>
           </div>
-          <div class="settings-row-control">
+          <div class="settings-row-control" role="group" aria-labelledby="settings-workflow-statuses-label" aria-describedby="settings-workflow-caption">
             <div class="settings-wf-head" id="settings-workflow-head" aria-hidden="true"></div>
             <div class="settings-wf-table" id="settings-workflow-list"></div>
             <form class="settings-wf-add-form" id="settings-workflow-add-form">
@@ -422,43 +479,49 @@
         </div>
       </section>
     </div>
-    <!-- (C1490) Memory tab — project-wide kb_sync_as_you_go toggle (C1488 migration/PATCH).
-         ON (default): KB sync forced on every task completion. OFF: sync only happens on app
-         startup + manual Project > Knowledge Base > Sync. Caption filled by
-         _populateSettingsMemoryTab(). Web-app twin: tt-web-settings.md § Memory tab (C1489).
-         See tt-knowledge-sync.md § Sync as you go (C1490). -->
+    <!-- (C1490) Memory tab — kb_sync_as_you_go toggle (C1488 migration/PATCH), an effective
+         project preference like the Workflow toggles. ON (default): KB sync forced on every task
+         completion. OFF: sync only happens on app startup + manual Project > Knowledge Base > Sync.
+         (TPT9560) One row, so its section title reads the tab's name and is never drawn; the
+         checkbox is set by _populateSettingsMemoryTab(). Web-app twin: tt-web-settings.md
+         § Memory tab (C1489). See tt-knowledge-sync.md § Sync as you go (C1490). -->
     <div class="settings-body modal-tab-panel" data-tab="memory" hidden>
       <section class="settings-section">
-        <h3 class="settings-section-title" id="settings-memory-kb-title"></h3>
+        <h3 class="settings-section-title settings-section-title--visually-hidden" id="settings-memory-kb-title"></h3>
         <div class="settings-row" id="settings-kb-sync-row">
           <div class="settings-row-label">
             <label for="settings-kb-sync-toggle"><span id="settings-kb-sync-caption"></span></label>
             <p class="settings-row-hint" id="settings-kb-sync-hint"></p>
           </div>
           <div class="settings-row-control">
-            <input type="checkbox" id="settings-kb-sync-toggle">
+            <input type="checkbox" id="settings-kb-sync-toggle" aria-describedby="settings-kb-sync-hint">
           </div>
         </div>
       </section>
     </div>
     <!-- (TPT62) Version Control tab — vcs_type (git/svn/off) as one segmented radio group,
          then the git-only flag rows (worktree/commit/PR/merge) in #settings-vcs-git-options,
-         hidden unless git is selected. Both are rendered from JS (VCS_TYPES/VCS_GIT_FLAGS in
-         vcs-form.js) by _populateSettingsVersionControlTab(). #settings-vcs-hint is the
-         load-failure notice. See tt-version-control-agents.md § Task App Settings UI. -->
+         hidden unless git is selected. The radios and the flag rows are rendered from JS
+         (VCS_TYPES/VCS_GIT_FLAGS in vcs-form.js) by _populateSettingsVersionControlTab(), the
+         flag rows after the Git section's title. #settings-vcs-hint is the load-failure notice.
+         (TPT9560) The System row's section title reads the tab's name and is never drawn; the
+         Git section keeps its title, so its rows drop "Git" from their labels.
+         See tt-version-control-agents.md § Task App Settings UI. -->
     <div class="settings-body modal-tab-panel" data-tab="vcs" hidden>
       <p class="settings-notice" id="settings-vcs-hint" hidden></p>
       <section class="settings-section">
-        <h3 class="settings-section-title" id="settings-vcs-title"></h3>
+        <h3 class="settings-section-title settings-section-title--visually-hidden" id="settings-vcs-title"></h3>
         <div class="settings-row" id="settings-vcs-type-row">
           <div class="settings-row-label">
             <span id="settings-vcs-type-label"></span>
             <p class="settings-row-hint" id="settings-vcs-caption"></p>
           </div>
-          <div class="settings-row-control settings-segmented" id="settings-vcs-type-options" role="radiogroup" aria-labelledby="settings-vcs-type-label"></div>
+          <div class="settings-row-control settings-segmented" id="settings-vcs-type-options" role="radiogroup" aria-labelledby="settings-vcs-type-label" aria-describedby="settings-vcs-caption"></div>
         </div>
       </section>
-      <section class="settings-section" id="settings-vcs-git-options" hidden></section>
+      <section class="settings-section" id="settings-vcs-git-options" hidden>
+        <h3 class="settings-section-title" id="settings-vcs-git-title"></h3>
+      </section>
     </div>
   </div>
 </div>
@@ -599,7 +662,7 @@ const {
 
 const {
   openObjectiveConsole, closeConsoleIfOpen, cleanupChat,
-  fetchActiveSessions, showClaudeConfirmModal, openTerminal, openAgentSelectorModal, startTaskSession,
+  fetchActiveSessions, showClaudeConfirmModal, openTerminal, startTaskSession,
 } = window.TipTask;
 
 const { showRecipesModal, saveRecipe, loadRecipes } = window.TipTask;
@@ -616,6 +679,7 @@ const {
   renderObjectiveContent, attachChatHandlers, ensureGlobalChatBindings, captureCardEdits,
   getUnsavedAcceptedCount, getUnsavedAcceptedCountForMsg, getConfirmedTaskIds,
   saveChatState, dismissObjectiveNotification, spawnObjectiveTab, buildObjectiveSeed,
+  showObjectiveSession, showNewObjectivePrompt, sessionNameFromPrompt,
 } = chatUI;
 
 const { attachCardHandlers, saveTaskChange, checkAllCardsHandled, updateSaveBar, commitPreviewStep, ensureExistingSnapshot, hydrateModifiedCard } = chatTaskPreview;
@@ -750,7 +814,11 @@ function isNewSectionTab(tab = state.activeTab) {
 // (TPT9319) The Create section on its New Objective form. The empty board's Create Objective CTA
 // and a new project's first-open prompt (first-project-prompt.js, through index.js) share it;
 // `focus` puts the caret in the objective input once it has rendered (the prompt's choice).
+// (TPT9601) The form is the new-objective prompt, as the Create flyout's New Objective entry
+// opens it (openCreateMode()): a session that is planning or waiting keeps its own tab. With no
+// room for a prompt nothing opens, and a toast says why.
 async function openNewObjectiveForm({ focus = false } = {}) {
+  if (!showNewObjectivePrompt()) return;
   state.activeTab = 'objective';
   sessionStorage.setItem(ACTIVE_NEW_TAB_KEY, 'objective');
   await loadAndRender({ scrollToTop: true });
@@ -896,6 +964,45 @@ function getObjectiveNavState() {
   return { isStreaming, isReady };
 }
 
+// (TPT9600) The Create flyout's session rows: every objective session whose prompt was submitted
+// and whose tasks are not saved yet. That is a session tab holding a chat — an unsubmitted tab has
+// none, and saving a session's tasks or closing its tab removes the tab (cleanupChat()), which
+// takes the row with it. Each session carries its own state: `running` while its turn streams
+// (the rule getObjectiveNavState() applies to all tabs together), `ready` once its plan is in —
+// (TPT9629) whenever its tab header in the Create modal (chat-ui.js tabMark()) shows the done tick
+// or the unseen-proposals dot, so the row shows that same tick. `current` is the session the
+// Create modal is showing.
+const OBJECTIVE_SESSION_TITLE_MAX = 80;
+
+// A session's title for its row: the label its tab was opened with (a split, an import), else the
+// prompt it began with as the user reads it — attached images left out, attached files by name
+// (sessionNameFromPrompt(), objective-parent-task.js) — on one line, at most
+// OBJECTIVE_SESSION_TITLE_MAX characters and "…". The row cuts it with an ellipsis where it ends.
+function objectiveSessionTitle(tab) {
+  if (tab.titlePinned && tab.title) return tab.title;
+  const first = (tab.chatState.messages || []).find(m => m.role === 'user' && m.content);
+  const text = first ? sessionNameFromPrompt(first.content, { max: OBJECTIVE_SESSION_TITLE_MAX, ellipsis: '…' }) : '';
+  return text || tab.title || '';
+}
+
+function getObjectiveSessions(isNewSection) {
+  const tabs = Array.isArray(state.tabsState) ? state.tabsState : [];
+  const shownTabId = isNewSection && state.activeTab === 'objective' ? state.activeTabId : null;
+  return tabs.filter(tab => tab.chatState).map(tab => {
+    const messages = tab.chatState.messages || [];
+    const running = tab.status === 'streaming' || messages.some(m => m.streaming);
+    const current = tab.tabId === shownTabId;
+    return {
+      id: tab.tabId,
+      title: objectiveSessionTitle(tab),
+      running,
+      ready: !running && (tab.status === 'done'
+        || (!current && !tab.chatState.tickSeen && messages.some(m => m.cards && m.cards.length > 0))),
+      current,
+    };
+  });
+}
+
 // What every left-menu navigation does first. Returns false when the navigation has to wait:
 // `retry` then takes it again.
 function leaveTaskSurfacesForNav(retry) {
@@ -906,6 +1013,9 @@ function leaveTaskSurfacesForNav(retry) {
     void requestCloseTaskEditModal().then((closed) => { if (closed) retry(); });
     return false;
   }
+  // (TPT9606) The chat window leaves the rail live as well: collapse it the way Escape does —
+  // the session runs on — or the board or the Create modal would open hidden behind it.
+  window.TipTask?.taskChat?.closeWindow?.();
   // (TPT360) The rail is no longer covered by an open task terminal, so a Project Board /
   // Create navigation must not happen underneath it. Minimize it the way the header's Minimize
   // button does — process stays alive server-side — and drop the scroll-restore context, since
@@ -923,26 +1033,43 @@ function leaveTaskSurfacesForNav(retry) {
 // (TPT9390) A pick in the left menu's Create flyout (create-flyout.js): the Create modal opens
 // in `mode` — 'objective' or 'new_task' — or switches to it when it is already up in the other
 // one. The flyout is the only mode switch; the modal's header just names the mode.
-function openCreateMode(mode) {
+// (TPT9600) `sessionId` comes with the pick of a session row: New Objective then opens on that
+// session's tab.
+// (TPT9601) The New Objective entry opens the new-objective prompt — the objective tab that was
+// not submitted yet — and never a session: sessions are reached through their rows and through
+// the modal's tabs.
+function openCreateMode(mode, sessionId) {
   const next = mode === 'new_task' ? 'new_task' : 'objective';
-  if (!leaveTaskSurfacesForNav(() => openCreateMode(next))) return;
+  if (!leaveTaskSurfacesForNav(() => openCreateMode(next, sessionId))) return;
   const _sw = perfStart('nav-section-switch', { section: 'new', mode: next, from: state.activeTab });
   const modalWasOpen = isNewSectionTab();
+  if (next === 'objective') {
+    // The tab the pick names becomes the active objective tab before anything below reads it.
+    // With the objective view already up that is a tab switch in place, and the pick ends in the
+    // already-showing branch; otherwise the render below opens the modal on it.
+    // · A session's row: that session. It is on screen now, which is what "seen" means, and its
+    //   "Objective complete" card went with the switch.
+    // · The entry — and a row whose session was saved or closed since the menu was painted, which
+    //   has no tab left: the new-objective prompt. No session is touched: one with proposals
+    //   waiting keeps its ready mark, and a running turn goes on streaming into its own tab.
+    if (sessionId && showObjectiveSession(sessionId)) {
+      if (state.chatState) state.chatState.tickSeen = true;
+    } else if (!showNewObjectivePrompt()) {
+      // Every tab holds a session and there is no room for one more: the pick opens nothing, and
+      // a toast says why.
+      perfEnd(_sw, { bailed: true });
+      return;
+    }
+  }
   const alreadyShown = state.activeTab === next;
   state.activeTab = next;
   sessionStorage.setItem(ACTIVE_NEW_TAB_KEY, next);
-  if (next === 'objective') {
-    // Opening the objective is what clears its ready tick; New Task leaves it for later.
-    if (state.chatState) state.chatState.tickSeen = true;
-    // (C1156) Not gated on a transition into the view — the already-showing case is exactly
-    // what C1154's transition guard skips (activeTab unchanged → no transition detected).
-    if (state.activeTabId) dismissObjectiveNotification(state.activeTabId);
-  }
   // (C1258) The picked mode is already showing: a full render would rebuild identical markup
   // AND innerHTML-wipe an in-progress composer (lost caret, closed File/Import popovers,
-  // collapsed textarea). syncLeftNavFromState() is required, not optional: the tickSeen write
-  // just above flips getObjectiveNavState().isReady, which drives the ready state of the Create
-  // item (its dot, its accessible name) and of its flyout's New Objective entry.
+  // collapsed textarea). syncLeftNavFromState() is required, not optional: a session row's
+  // tickSeen write above flips getObjectiveNavState().isReady, which drives the ready state of
+  // the Create item (its dot, its accessible name), and the tab now on screen decides which
+  // flyout item is the current one.
   // Keyboard focus goes back into the modal, and the board behind it is not scrolled.
   if (alreadyShown) {
     syncLeftNavFromState();
@@ -1095,12 +1222,14 @@ function syncLeftNavPanel(isTasksSection, isNewSection, isStreaming, isReady) {
     const stateLabel = !inBackground ? '' : isStreaming ? t('nav.createRunning') : isReady ? t('nav.createReady') : '';
     newBtn.setAttribute('aria-label', stateLabel || t('nav.create'));
   }
-  // (TPT9390) The flyout's strings follow the project language; its entry for the mode the modal
-  // is showing is marked, and New Objective says when a plan is running or waiting to be read.
+  // (TPT9390) The flyout's strings follow the project language, and its item for what the modal
+  // is showing is marked. (TPT9600) Under New Objective, one row per objective session that is
+  // not saved yet, each with its own state; the Create item's marks above still speak for all of
+  // them together. (TPT9601) The New Objective entry carries no session's state, and is the
+  // marked item only while the modal shows the new-objective prompt (no session is on screen).
   createFlyout.syncCreateFlyout({
     current: isNewSection ? state.activeTab : null,
-    running: isStreaming,
-    ready: isReady,
+    sessions: getObjectiveSessions(isNewSection),
   });
   // (C1144, dedup'd C1258) setLeftNavCollapsed() below unconditionally calls
   // syncActiveSessionsNav() as a side effect on every call — and this function calls it every
@@ -1884,7 +2013,6 @@ registerCardCallbacks({
   // drag-suppression guard it's escaping. Every other call site still passes nothing.
   onLoadAndRender: (opts) => loadAndRender(opts),
   onOpenTerminal: (taskId, title, desc, status, opts) => openTerminal(taskId, title, desc, status, opts),
-  onOpenAgentSelectorModal: (taskId, title, desc, status, opts) => openAgentSelectorModal(taskId, title, desc, status, opts),
   onShowClaudeConfirmModal: (taskId, title, desc, status, opts) => showClaudeConfirmModal(taskId, title, desc, status, opts),
   onShowConfirmModal: (taskId, prev, next) => showConfirmModal(taskId, prev, next, loadAndRender),
   // (C1259) showDeleteConfirmModal() already patches the card out of the DOM itself
@@ -2122,6 +2250,13 @@ function handleObjectiveTaskStateEvent(msg) {
   if (msg?.type === 'task:deleted') {
     applyTaskDeletedEvent(msg.id);
     return;
+  }
+  // Both sockets and the Electron replay IPC reach the same open editor, even when
+  // its task is outside the active board window.
+  if (msg?.type === 'task:updated' && msg.task?.id) {
+    void window.TipTask?.taskBoard?.refreshTaskEditSnapshot?.(msg.task);
+  } else if (msg?.type === 'tasks-updated') {
+    void window.TipTask?.taskBoard?.refreshTaskEditSnapshot?.();
   }
   // Structural events can add rows absent from every cached snapshot. Invalidate
   // caches on Create too, without remounting the user's composer.
@@ -3426,15 +3561,23 @@ async function _loadAndRenderImpl(options = {}, renderGeneration = _loadAndRende
           const saved = sessionStorage.getItem(ACTIVE_NEW_TAB_KEY);
           state.activeTab = (saved === 'new_task') ? 'new_task' : 'objective';
         }
-        if (state.chatState) state.chatState.tickSeen = true;
-        // (C1156) Same reasoning as the left-nav '.left-nav-btn' handler above.
-        if (state.activeTabId) dismissObjectiveNotification(state.activeTabId);
-      } else {
-        if (tab === 'objective' && state.chatState) {
-          state.chatState.tickSeen = true;
+        // (TPT9601) The objective tab that was active comes back on screen only when the mode is
+        // the objective: its session is seen then, and its "Objective complete" card is done with
+        // ((C1156) also when the view is already showing, which the render's transition guard
+        // does not notice). New Task shows no session, so none is marked.
+        if (state.activeTab === 'objective') {
+          if (state.chatState) state.chatState.tickSeen = true;
+          if (state.activeTabId) dismissObjectiveNotification(state.activeTabId);
         }
-        // (C1147) Same reasoning as the top-nav .nav-tabs handler above.
-        if (tab === 'objective' && state.activeTabId) dismissObjectiveNotification(state.activeTabId);
+      } else {
+        // (TPT9601) The menu's Objective item is a New Objective pick, as the Create flyout's
+        // entry is (openCreateMode()): the new-objective prompt, never a session. A session keeps
+        // its ready mark and its "Objective complete" card until its own tab shows it. With no
+        // room for a prompt the pick opens nothing, and a toast says why.
+        if (tab === 'objective' && !showNewObjectivePrompt()) {
+          toggleMobileMenu(false);
+          return;
+        }
         state.activeTab = tab;
       }
       state.mobileMenuOpen = false;
@@ -4252,7 +4395,7 @@ function openTodoDrawer(task) {
     ? `<div class="drawer-deps"><strong>Depends on:</strong> ${dependencyKeysMarkup(task.dependencies)}</div>`
     : '';
   const statusOpts = statusNames().map(s =>
-    `<option value="${s}"${s === task.status ? ' selected' : ''}>${statusLabel(s)}</option>`
+    `<option value="${escapeAttr(s)}"${s === task.status ? ' selected' : ''}>${escapeAttr(statusLabel(s))}</option>`
   ).join('');
   // (TPT9417) A task this user may not change (the API's can_edit false): the status select is
   // locked with the reason, like the board card's.
@@ -4380,6 +4523,7 @@ function connectBoardWs() {
     // mode to parity. Skipped on the very first open — init() already does an initial
     // loadAndRender() + fetchActiveSessions() of its own.
     if (!_boardWsHasConnectedOnce) { _boardWsHasConnectedOnce = true; return; }
+    void TipTask.taskBoard.refreshTaskEditSnapshot();
     syncNavStatusesFromServer();
     fetchActiveSessions().then(updateClaudeButtons);
     // (TPT58) Soft-stale, not a hard wipe — whatever was missed while the socket was down is

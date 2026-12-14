@@ -52,21 +52,40 @@ test('pickSelection: skips candidates task chat cannot run and falls back to the
   assert.equal(m.pickSelection(), '');
 });
 
-test('buildModelOptionsHtml: one optgroup per task-chat provider, current selected, unavailable disabled', () => {
-  const html = m.buildModelOptionsHtml(providers, 'claude:opus', (id, value) => `${id}/${value}`);
-  assert.match(html, /<optgroup label="Claude">/);
-  assert.match(html, /<option value="claude:opus" selected>claude\/opus<\/option>/);
-  assert.match(html, /<option value="claude:sonnet">claude\/sonnet<\/option>/);
-  assert.match(html, /<optgroup label="Codex" disabled title="CLI not installed">/);
-  assert.match(html, /<option value="codex:gpt-5" disabled title="CLI not installed">/);
-  assert.doesNotMatch(html, /gemini/i);
-  assert.equal(m.buildModelOptionsHtml([], ''), '');
+// (TPT9551) The Model picker (the shared agent picker, task-board.js objectiveAgentMenu()) is fed
+// the providers that list models and the agent and model its trigger names.
+test('pickerChoice: the task chat providers with models, and the selection\'s agent and model', () => {
+  const choice = m.pickerChoice(providers, 'claude:opus');
+  assert.deepEqual(choice.offered.map(p => p.id), ['claude', 'codex', 'pi'], 'gemini is no task chat provider');
+  assert.equal(choice.offered.find(p => p.id === 'codex').available, false, 'an unavailable provider stays, as a disabled row');
+  assert.deepEqual([choice.agent, choice.model], ['claude', 'opus']);
+  assert.deepEqual(m.pickerChoice(providers, 'pi:pi-large').agent, 'pi');
 });
 
-test('buildModelOptionsHtml: escapes provider-supplied text', () => {
-  const html = m.buildModelOptionsHtml([{ id: 'pi', label: 'P<i>"', available: true, models: [{ value: 'a"b' }] }], '');
-  assert.match(html, /label="P&lt;i&gt;&quot;"/);
-  assert.match(html, /value="pi:a&quot;b"/);
+test('pickerChoice: with no usable selection it shows the first available provider, else the first one', () => {
+  assert.deepEqual(['agent', 'model'].map(k => m.pickerChoice(providers, '')[k]), ['claude', 'sonnet'], 'its default model');
+  assert.deepEqual(['agent', 'model'].map(k => m.pickerChoice(providers, 'claude:haiku')[k]), ['claude', 'sonnet'], 'a model no longer listed');
+  const none = providers.map(p => ({ ...p, available: false }));
+  assert.deepEqual(['agent', 'model'].map(k => m.pickerChoice(none, '')[k]), ['claude', 'sonnet'], 'nothing usable: still a picker to read the reasons in');
+  assert.equal(m.pickerChoice([], ''), null, 'no provider lists a model: no picker');
+  assert.equal(m.pickerChoice([{ id: 'gemini', available: true, models: [{ value: 'pro' }] }], 'gemini:pro'), null);
+  assert.equal(m.pickerChoice(null, ''), null);
+});
+
+test('chatEffort: a level the agent takes, else none', () => {
+  const levels = ['low', 'medium', 'high', 'max'];
+  for (const agent of ['claude', 'codex', 'pi']) {
+    for (const level of levels) assert.equal(m.chatEffort(`${agent}:x`, level, levels), level, `${agent} ${level}`);
+    assert.equal(m.chatEffort(`${agent}:x`, null, levels), null);
+    assert.equal(m.chatEffort(`${agent}:x`, undefined, levels), null);
+    assert.equal(m.chatEffort(`${agent}:x`, 'turbo', levels), null, 'an unknown level is none');
+  }
+  assert.equal(m.chatEffort('claude:opus', 'inherit', levels), 'inherit', 'the CLI default level');
+  assert.equal(m.chatEffort('codex:gpt', 'inherit', levels), 'inherit');
+  assert.equal(m.chatEffort('pi:a/b', 'inherit', levels), null, 'Pi has no CLI default level to inherit');
+  assert.equal(m.chatEffort('gemini:pro', 'high', levels), null, 'no task chat provider');
+  assert.equal(m.chatEffort('', 'high', levels), null, 'no selection');
+  assert.equal(m.chatEffort('claude:opus', 'high'), null, 'no level list: none');
 });
 
 // A Pi row whose PI_MODELS entry sets `tools: false` can plan an objective but cannot run a task
@@ -92,11 +111,11 @@ test('task chat selection never lands on a tool-less Pi model', () => {
   assert.equal(m.isSelectable(list, 'pi:a/b'), true);
   assert.equal(m.pickSelection({ providers: list, serverSelection: 'pi:recraft-v3', stored: 'pi:recraft-v3', fallback: 'pi:recraft-v3' }), 'claude:sonnet');
   assert.equal(m.pickSelection({ providers: [toolLessPi] }), 'pi:a/b', 'the pi default is tool-less: its first usable model');
-  const html = m.buildModelOptionsHtml(list, 'pi:a/b');
-  assert.doesNotMatch(html, /recraft-v3/);
-  assert.match(html, /<option value="pi:a\/b" selected>/);
+  const choice = m.pickerChoice(list, 'pi:a/b');
+  assert.deepEqual(choice.offered.find(p => p.id === 'pi').models, [{ value: 'a/b' }], 'the picker never offers it');
+  assert.deepEqual([choice.agent, choice.model], ['pi', 'a/b']);
   const onlyToolLess = [{ ...toolLessPi, models: [{ value: 'recraft-v3' }] }];
-  assert.equal(m.buildModelOptionsHtml(onlyToolLess, ''), '', 'no optgroup for a provider with nothing left');
+  assert.equal(m.pickerChoice(onlyToolLess, ''), null, 'no row for a provider with nothing left');
   assert.equal(m.pickSelection({ providers: onlyToolLess }), '', 'nothing usable: the start gate reports it');
 });
 
@@ -819,4 +838,102 @@ test('fileRefFromHref recognizes project files, attachments and pinned revisions
     '#task-1', '?page=2', '/tasks', '../outside', 'x/%2E%2E/y', 'C:/data.txt', 'a%00', '%zz', 'file:///a']) {
     assert.equal(m.fileRefFromHref(ordinary), null, ordinary);
   }
+});
+
+test('user-turn readers: a message built to stall the attachment or pending-image search is read in linear time', () => {
+  // The patterns these readers replaced read the rest of the message again from every "[" or
+  // "![": about two minutes on each of these, on every render of the chat. The readers take a
+  // few milliseconds. The budget sits far from both.
+  const links = `/api/${'['.repeat(450000)}`;
+  const pending = `${'!['.repeat(350000)}](blob:x`;
+  const started = process.hrtime.bigint();
+  assert.deepEqual(m.userMessageParts(links), [{ kind: 'text', text: links }]);
+  assert.equal(m.stripPendingImageRefs(pending), pending);
+  assert.deepEqual(m.stripPendingImageRefsAt(pending, [3]), { text: pending, offsets: [3] });
+  const elapsed = Number(process.hrtime.bigint() - started) / 1e6;
+  assert.ok(elapsed < 3000, `reading the messages took ${elapsed.toFixed(0)} ms`);
+});
+
+// ── (TPT9583) The chat ×'s close dialog ──
+
+test('readCloseChoice / writeCloseChoice: a remembered answer round-trips; anything else reads as "ask"', () => {
+  const store = new Map();
+  const storage = {
+    getItem: key => (store.has(key) ? store.get(key) : null),
+    setItem: (key, value) => store.set(key, String(value)),
+    removeItem: key => store.delete(key),
+  };
+  assert.equal(m.TASK_CHAT_CLOSE_CHOICE_STORAGE_KEY, 'tipatask-task-chat-close-choice');
+  assert.deepEqual(m.TASK_CHAT_CLOSE_CHOICES, ['terminate', 'minimize']);
+  assert.equal(m.readCloseChoice(storage), '', 'nothing saved: ask');
+  for (const choice of ['terminate', 'minimize']) {
+    assert.equal(m.writeCloseChoice(storage, choice), true);
+    assert.equal(store.get(m.TASK_CHAT_CLOSE_CHOICE_STORAGE_KEY), choice);
+    assert.equal(m.readCloseChoice(storage), choice);
+  }
+  // An unknown stored value asks again.
+  for (const odd of ['explode', 'Terminate', ' minimize', '1', '']) {
+    store.set(m.TASK_CHAT_CLOSE_CHOICE_STORAGE_KEY, odd);
+    assert.equal(m.readCloseChoice(storage), '', JSON.stringify(odd));
+  }
+  // A value that is not an answer is refused and writes nothing; '' forgets.
+  store.set(m.TASK_CHAT_CLOSE_CHOICE_STORAGE_KEY, 'minimize');
+  assert.equal(m.writeCloseChoice(storage, 'explode'), false);
+  assert.equal(store.get(m.TASK_CHAT_CLOSE_CHOICE_STORAGE_KEY), 'minimize');
+  assert.equal(m.writeCloseChoice(storage, ''), true);
+  assert.equal(store.has(m.TASK_CHAT_CLOSE_CHOICE_STORAGE_KEY), false);
+  // No storage, or storage that throws: ask, and report the write as not taken.
+  const broken = { getItem() { throw new Error('denied'); }, setItem() { throw new Error('denied'); }, removeItem() { throw new Error('denied'); } };
+  assert.equal(m.readCloseChoice(broken), '');
+  assert.equal(m.readCloseChoice(null), '');
+  assert.equal(m.writeCloseChoice(broken, 'terminate'), false);
+  assert.equal(m.writeCloseChoice(null, 'terminate'), false);
+});
+
+test('closeDialogHtml: title, both answers, the remember box and how to be asked again', () => {
+  const { document } = new Window();
+  const t = (key, params) => (params ? `${key}:${JSON.stringify(params)}` : key);
+  document.body.innerHTML = m.closeDialogHtml({ t, modifier: 'Option' });
+  const dialog = document.querySelector('.task-chat-close-modal');
+  assert.equal(dialog.getAttribute('role'), 'dialog');
+  assert.equal(dialog.getAttribute('aria-modal'), 'true');
+  assert.equal(document.getElementById(dialog.getAttribute('aria-labelledby')).textContent, 'taskChat.close.title');
+  assert.equal(document.getElementById(dialog.getAttribute('aria-describedby')).textContent, 'taskChat.close.message');
+  const buttons = [...dialog.querySelectorAll('.modal-buttons button')];
+  assert.deepEqual(buttons.map(b => [b.className, b.dataset.closeChoice ?? null, b.textContent]), [
+    ['btn-confirm settings-row-btn-danger', 'terminate', 'taskChat.close.terminate'],
+    ['btn-cancel', null, 'btn.cancel'],
+    ['btn-confirm', 'minimize', 'taskChat.close.minimize'],
+  ]);
+  assert.ok(buttons.every(b => b.getAttribute('type') === 'button'));
+  const box = dialog.querySelector('label.task-chat-close-remember input[type="checkbox"]');
+  assert.equal(box.checked, false, 'nothing remembered: the box is clear');
+  assert.equal(dialog.querySelector('.task-chat-close-remember').textContent.trim(), 'taskChat.close.remember');
+  assert.equal(dialog.querySelector('.task-chat-close-hint').textContent, 'taskChat.close.askAgainHint:{"key":"Option"}');
+  document.body.innerHTML = m.closeDialogHtml({ t, remembered: 'terminate' });
+  assert.equal(document.querySelector('.task-chat-close-remember-box').checked, true, 'asked again over a saved answer: ticked');
+  assert.match(document.querySelector('.task-chat-close-hint').textContent, /"key":"Alt"/, 'Alt off a Mac');
+  document.body.innerHTML = m.closeDialogHtml({ t: () => '<b>"x"</b>' });
+  assert.equal(document.querySelector('.task-chat-close-modal b'), null, 'copy is escaped');
+});
+
+test('i18n: the close dialog strings exist in every locale, {key} kept', () => {
+  const keys = ['taskChat.close.title', 'taskChat.close.message', 'taskChat.close.remember',
+    'taskChat.close.askAgainHint', 'taskChat.close.terminate', 'taskChat.close.minimize'];
+  for (const [locale, table] of Object.entries(LOCALES)) {
+    for (const key of keys) assert.ok(table[key]?.trim(), `${locale}.${key}`);
+    assert.match(table['taskChat.close.askAgainHint'], /\{key\}/, `${locale} keeps {key}`);
+    assert.match(table['taskChat.close.askAgainHint'], /×/, `${locale} names the ×`);
+    if (locale !== 'en') assert.notEqual(table['taskChat.close.message'], LOCALES.en['taskChat.close.message'], `${locale} is translated`);
+  }
+});
+
+test('task-chat.js: only the × asks; the backdrop and Escape collapse through close()', () => {
+  const chat = readFileSync(new URL('./task-chat.js', import.meta.url), 'utf8');
+  assert.match(chat, /querySelector\('\.task-chat-backdrop'\)\.addEventListener\('click', close\);/);
+  assert.match(chat, /querySelector\('\.task-chat-close'\)\.addEventListener\('click', \(event\) => \{\s*void requestClose\(\{ askAgain: !!event\.altKey \}\);/);
+  const escape = chat.slice(chat.indexOf('keyHandler = (e) => {'), chat.indexOf("document.addEventListener('keydown', keyHandler, true);"));
+  assert.match(escape, /if \(!picker\) \{ close\(\); return; \}/, 'Escape closes');
+  assert.doesNotMatch(escape, /requestClose/, 'Escape never asks');
+  assert.deepEqual([...chat.matchAll(/(?:void|return) requestClose\(/g)].length, 2, 'the × and the workspace handle are the only callers');
 });

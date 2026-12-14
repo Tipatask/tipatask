@@ -1,9 +1,10 @@
 // (TPT9408) Opening a file preview switches the chat window's layout — the standalone window fills
-// the app window and the transcript becomes a slim column, so it reflows much taller — and closing
-// the last tab switches it back. Runs the real task-chat.js and preview-drawer.js in a DOM process
-// isolated from node:test globals. happy-dom does no layout, so the transcript's geometry is
-// emulated: each message is taller while the panel carries task-chat-panel--with-drawer (the slim
-// column), and the transcript's view moves and grows with the full window. The transcript keeps its
+// the board area (right of the left menu, including the top nav) and the transcript becomes a
+// slim column, so it reflows much taller — and closing the last tab switches it back. Runs the real
+// task-chat.js and preview-drawer.js in a DOM process isolated from node:test globals. happy-dom
+// does no layout, so the transcript's geometry is emulated: each message is taller while the panel
+// carries task-chat-panel--with-drawer (the slim column), and the transcript's view moves and grows
+// with the board area. The transcript keeps its
 // place across both switches: the file link just clicked stays where it was in the view, a
 // transcript at its end stays at its end, and on close the element at the top keeps the same share
 // of it above the view's edge. With the preview open the composer still sends.
@@ -29,10 +30,11 @@ globalThis.requestAnimationFrame ??= callback => setTimeout(callback, 0);
 globalThis.cancelAnimationFrame ??= handle => clearTimeout(handle);
 
 // ── Layout emulation ──
-// The centred 880 px window vs the full window with a 360 px chat column (styles.css
-// .task-chat-modal > .task-chat-panel--with-drawer; preview-drawer.js MIN_TRANSCRIPT_WIDTH).
+// The centred 880 px window vs the board area with a 360 px chat column (styles.css
+// .task-chat-modal > .task-chat-panel--with-drawer; preview-drawer.js MIN_TRANSCRIPT_WIDTH), as
+// Chrome lays them out in a 1280 × 800 window.
 const WIDE = { top: 108, height: 487 };
-const SLIM = { top: 51, height: 601 };
+const SLIM = { top: 51, height: 583 };
 const PAD_TOP = 20;
 const PAD_BOTTOM = 12;
 const SLIM_FACTOR = 2.5;            // a message wraps to 2.5× its height in the slim column

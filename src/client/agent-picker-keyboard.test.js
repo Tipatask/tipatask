@@ -776,7 +776,7 @@ test('agent menu: a model pick and a level pick are remembered for the project; 
   key('ArrowDown');
   key('Enter');
   assert.deepEqual(picks.pop(), { value: 'pi', piModel: null, model: 'pi/two' });
-  assert.deepEqual(lastAgentPick('pi'), { model: 'pi/two', effort: undefined });
+  assert.deepEqual(lastAgentPick('pi'), { model: 'pi/two', effort: undefined, efforts: {} });
   // One entry for the project (this window has no project path).
   assert.deepEqual(JSON.parse(localStorage.getItem(AGENT_PICK_STORAGE_KEY)), {
     claude: { model: '', effort: 'low' },
@@ -805,7 +805,7 @@ test('New Task form and the agent assign dialog: a Pi row, the Model select and 
   // A plain picker lists one Pi row per model: picking one is a model pick.
   pickRow(`.agent-picker-option[data-value="pi"][data-pi-model="${piRows[1]}"]`);
   assert.equal(api.state.manualTaskState.piModel, piRows[1]);
-  assert.deepEqual(lastAgentPick('pi'), { model: piRows[1], effort: undefined });
+  assert.deepEqual(lastAgentPick('pi'), { model: piRows[1], effort: undefined, efforts: {} });
   // An agent row of a plain picker names no model.
   pickRow('.agent-picker-option[data-value="claude"]');
   assert.deepEqual(lastAgentPick('claude'), { model: undefined, effort: undefined });
@@ -847,15 +847,261 @@ test('New Task form and the agent assign dialog: a Pi row, the Model select and 
   assert.equal(api.state.manualTaskState.effort, 'max');
   api.objectiveModal.closeObjectiveModal({ restoreFocus: false });
 
-  // The card's agent assign dialog lists the same Pi rows.
+  // The card's agent assign dialog lists the same Pi rows. (TPT9581) It picks no level: a Pi row
+  // saves its model with the level remembered for that model (here the card has none of its own).
+  api.picks.rememberAgentPick('pi', { model: piRows[0], effort: 'high' });
+  api.picks.rememberAgentPick('pi', { model: piRows[1], effort: 'low' });
   document.body.innerHTML = '<button id="opener">Agent</button>';
   $('#opener').focus();
   api.board.openAgentAssignModal('T-1', 'claude', 'pending', null);
-  change($('.pi-effort-select'), 'high');
-  mouseClick($(`.agent-assign-option[data-value="pi"][data-pi-model="${piRows[0]}"]`));
-  await flush();
+  assert.equal(document.querySelectorAll('.agent-assign-overlay select, .agent-assign-overlay [class*="effort"]').length, 0, 'no effort control');
+  const sent = [];
+  const stubFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    if (init.method === 'PATCH') sent.push([String(url), JSON.parse(init.body)]);
+    return stubFetch(url, init);
+  };
+  try {
+    mouseClick($(`.agent-assign-option[data-value="pi"][data-pi-model="${piRows[0]}"]`));
+    await flush();
+  } finally {
+    globalThis.fetch = stubFetch;
+  }
   assert.equal($('.agent-assign-overlay'), null);
-  assert.deepEqual(lastAgentPick('pi'), { model: piRows[0], effort: 'high' });
+  assert.deepEqual(sent, [['/api/tasks/T-1', { agent_assignee: 'pi', pi_model: piRows[0], effort: 'high' }]]);
+  assert.deepEqual(lastAgentPick('pi'), { model: piRows[0], effort: 'high', efforts: { [piRows[0]]: 'high', [piRows[1]]: 'low' } });
+
+  // (TPT9581) The New Task form: a Pi row brings the level remembered for its model; another Pi
+  // row fills a draft with no level of its own, and leaves a level the draft holds alone.
+  api.state.manualTaskState = null;
+  const piForm = renderNewTaskForm();
+  await flush();
+  const piTrigger = piForm.querySelector('.agent-picker-trigger');
+  const pickPiRow = (model) => {
+    mouseClick(piTrigger);
+    mouseClick(openList().querySelector(`.agent-picker-option[data-value="pi"][data-pi-model="${model}"]`));
+  };
+  const piEffort = () => $('#new-task-form .modal-effort-select');
+  pickPiRow(piRows[1]);
+  assert.equal(api.state.manualTaskState.effort, 'low', 'the level remembered for that Pi model');
+  assert.equal(piEffort().value, 'low');
+  pickPiRow(piRows[0]);
+  assert.equal(api.state.manualTaskState.effort, 'low', 'the draft keeps the level it holds');
+  api.state.manualTaskState.effort = null;
+  pickPiRow(piRows[1]);
+  assert.equal(api.state.manualTaskState.effort, 'low', 'a draft without a level takes the one remembered for the row');
+  api.state.manualTaskState.effort = null;
+  pickPiRow(piRows[0]);
+  assert.equal(api.state.manualTaskState.effort, 'high');
+  api.objectiveModal.closeObjectiveModal({ restoreFocus: false });
+});
+
+// ── (TPT9543) The New Objective Model field: the Task Edit Agent menu over the objective providers
+// (chat-ui.js buildModelSelectorHtml() renders objectiveAgentMenu() through renderAgentPicker()) ──
+const PI_ROWS = ['openrouter/qwen/qwen3-coder', 'openrouter/deepseek/deepseek-r1'];
+const OBJECTIVE_PROVIDERS = [
+  { id: 'claude', label: 'Claude Code', available: true, models: [{ value: 'claude-opus-5' }, { value: 'claude-sonnet-5' }], defaultModel: 'claude-opus-5' },
+  { id: 'codex', label: 'Codex', available: true, models: [{ value: 'gpt-5.5' }, { value: 'gpt-5.4' }], defaultModel: 'gpt-5.5' },
+  { id: 'gemini', label: 'Gemini', available: true, models: [{ value: 'gemini-2.5-pro' }, { value: 'gemini-2.5-flash' }], defaultModel: 'gemini-2.5-flash' },
+  { id: 'pi', label: 'Other Model', available: true, models: PI_ROWS.map(value => ({ value })) },
+];
+// The field as buildModelSelectorHtml() renders it and mountObjectiveModelPicker() mounts it, in
+// the Create modal; `selection` is the tab's "<provider>:<model>", `effort` the level it is sent with.
+function mountObjectivePicker(selection, effort = null, providers = OBJECTIVE_PROVIDERS) {
+  const separator = selection.indexOf(':');
+  const agent = selection.slice(0, separator);
+  const model = selection.slice(separator + 1);
+  const { body } = api.objectiveModal.openObjectiveModal();
+  body.innerHTML = '<div class="chat-model-selector"><label id="objective-model-label">Model</label>' + api.board.renderAgentPicker('objectiveModel', agent, false, api.board.objectiveAgentOptions(providers), null, {
+    menu: api.board.objectiveAgentMenu(providers, { agent, model, effort, useTaskPicks: false }), triggerClass: 'objective-model-trigger',
+  }) + '</div>';
+  const picks = [];
+  const trigger = api.board.mountAgentPicker(body.querySelector('.agent-picker'), {
+    labelId: 'objective-model-label', triggerId: 'objective-model-trigger',
+    useTaskPicks: false,
+    onPick: (value, pick, explicitEffort) => {
+      picks.push({ value, ...pick });
+      api.picks.rememberObjectivePreset(`${value}:${pick.model}`, explicitEffort ? pick.effort : null);
+    },
+  });
+  trigger.focus();
+  return { trigger, picks };
+}
+const triggerTags = () => {
+  const trigger = $('.agent-picker-trigger');
+  return [trigger.querySelector('.agent-picker-label')?.textContent ?? null,
+    trigger.querySelector('.agent-picker-model-tag')?.textContent ?? null,
+    trigger.querySelector('.agent-picker-effort-tag .agent-picker-effort-text')?.textContent ?? null];
+};
+// What an agent row's flyouts offer: the model list's caption, whether its model rows open levels
+// and the level each checks, and the effort flyout's caption and levels. null: no such flyout.
+function flyoutShape(row) {
+  const kids = [...row.children];
+  const models = kids.find(el => el.classList.contains('agent-picker-submenu') && !el.classList.contains('agent-picker-submenu--effort'));
+  const levels = kids.find(el => el.classList.contains('agent-picker-submenu--effort'));
+  return {
+    modelHeading: models?.querySelector('.agent-picker-submenu-section--model .agent-picker-submenu-heading')?.textContent ?? null,
+    modelRowsOpenLevels: models ? [...models.querySelectorAll('.agent-picker-model')].map(el => el.getAttribute('aria-haspopup') === 'menu') : null,
+    effortHeading: levels?.getAttribute('aria-label') ?? null,
+    levels: levels ? [...levels.querySelectorAll('.agent-picker-effort')].map(el => [el.dataset.effort, el.textContent]) : null,
+  };
+}
+
+test('New Objective Model field: the same agent › model › effort levels and effort options as the Task Edit Agent field for Claude Code, Codex and Pi, and no Effort level for Gemini', () => {
+  api.state.availableAgents = ['claude', 'codex', 'pi'];
+  api.state.objectiveProviders = [{ id: 'pi', configuredModels: PI_ROWS, toolLessModels: [], imageModels: [] }];
+  const LEVEL_ROWS = LEVELS.map(([value, label]) => [value, label]);
+  // The Task Edit modal's Agent field (task-edit-modal.js _agentPickerHtml(), its rows
+  // _taskAgentMenuIds() with a tool-capable Pi row configured).
+  document.body.innerHTML = api.board.renderAgentPicker('agentAssignee', 'claude', false, ['human', 'claude', 'codex', 'pi'], null, {
+    menu: api.board.taskAgentMenu({ agentAssignee: 'claude', claudeModel: 'claude-opus-5', effort: 'high' }, {}),
+  });
+  const taskEdit = Object.fromEntries($$('.agent-picker-option').map(row => [row.dataset.value, flyoutShape(row)]));
+  const taskEditIcons = Object.fromEntries($$('.agent-picker-option').map(row => [row.dataset.value, row.querySelector(':scope > svg')?.outerHTML]));
+  const taskTrigger = $('.agent-picker-trigger').innerHTML;
+  // The New Objective Model field on the same agent, model and level.
+  document.body.innerHTML = '';
+  mountObjectivePicker('claude:claude-opus-5', 'high');
+  const objective = Object.fromEntries($$('.agent-picker-option').map(row => [row.dataset.value, flyoutShape(row)]));
+  for (const agent of ['claude', 'codex', 'pi']) {
+    assert.equal(objective[agent].effortHeading, 'Effort', agent);
+    assert.deepEqual(objective[agent].levels, LEVEL_ROWS, `${agent}: the four levels`);
+    assert.deepEqual(objective[agent].levels, taskEdit[agent].levels, `${agent}: the Task Edit levels`);
+    assert.equal(objective[agent].modelHeading, taskEdit[agent].modelHeading, `${agent}: the Task Edit model caption`);
+    assert.equal(objective[agent].modelRowsOpenLevels.every(Boolean), true, `${agent}: every model row opens the levels`);
+  }
+  // Pi's rows read as Task Edit's do: the model's name, the full id as title.
+  const piModels = () => [...$$('.agent-picker-option[data-value="pi"] .agent-picker-model')].map(el => [el.dataset.model, el.textContent, el.title]);
+  assert.deepEqual(piModels(), [[PI_ROWS[0], 'qwen3-coder', PI_ROWS[0]], [PI_ROWS[1], 'deepseek-r1', PI_ROWS[1]]]);
+  // Gemini has models and no effort setting: no Effort level, its model rows pick straight away.
+  assert.deepEqual(objective.gemini, { modelHeading: 'Model', modelRowsOpenLevels: [false, false], effortHeading: null, levels: null });
+  assert.equal($$('.agent-picker-option[data-value="gemini"] .agent-picker-model').some(el => el.hasAttribute('data-checked-effort')), false);
+  // No "Unassigned" row: the field always names a provider. The agents Task Edit offers are named
+  // and drawn as there; Gemini, which it does not offer, keeps the server's label.
+  assert.deepEqual($$('.agent-picker-option').map(row => [row.dataset.value, row.querySelector(':scope > span').textContent]),
+    [['claude', 'Claude Code'], ['codex', 'Codex'], ['gemini', 'Gemini'], ['pi', 'Pi']]);
+  for (const agent of ['claude', 'codex', 'pi']) {
+    assert.equal($(`.agent-picker-option[data-value="${agent}"] > svg`)?.outerHTML, taskEditIcons[agent], `${agent}: the Task Edit icon`);
+  }
+  // The trigger names the agent, the model and the level, drawn as Task Edit draws them.
+  assert.deepEqual(triggerTags(), ['Claude Code', 'Opus 5', 'High']);
+  assert.equal($('.agent-picker-trigger').innerHTML.replace(/\s+/g, ' ').includes('agent-picker-effort-tag agent-picker-effort-tag--high'), true);
+  assert.equal(taskTrigger.includes('agent-picker-effort-tag agent-picker-effort-tag--high'), true);
+  assert.equal($('.agent-picker-trigger').classList.contains('objective-model-trigger'), true);
+  // A Codex or Pi selection shows its level the same way; Gemini shows none.
+  mountObjectivePicker('codex:gpt-5.4', 'max');
+  assert.deepEqual(triggerTags(), ['Codex', 'gpt-5.4', 'Max']);
+  mountObjectivePicker(`pi:${PI_ROWS[1]}`, 'low');
+  assert.deepEqual(triggerTags(), ['Pi', 'deepseek-r1', 'Low']);
+  mountObjectivePicker('gemini:gemini-2.5-pro', null);
+  assert.deepEqual(triggerTags(), ['Gemini', 'Gemini 2.5 Pro', null]);
+});
+
+test('New Objective Model field: with nothing picked the trigger and checks show the level a turn runs at; one pick saves provider, model and level, from the keyboard or the pointer', () => {
+  const providers = [{ ...OBJECTIVE_PROVIDERS[0], available: false, reason: 'Sign in to Claude Code' }, ...OBJECTIVE_PROVIDERS.slice(1)];
+  const { trigger, picks } = mountObjectivePicker('codex:gpt-5.5', null, providers);
+  // Nothing picked: Codex turns run at the objective default, Medium.
+  assert.deepEqual(triggerTags(), ['Codex', 'gpt-5.5', 'Medium']);
+  key('ArrowDown');
+  assert.equal(where(), 'codex', 'the menu opens on the current provider');
+  assert.deepEqual(modelRows('codex').map(el => el.getAttribute('data-checked-effort')), ['medium', 'medium']);
+  assert.deepEqual(checkedLevels('codex'), ['medium']);
+  // An unavailable provider is a disabled row: no flyout, and Enter picks nothing.
+  key('Home');
+  assert.equal(where(), 'claude');
+  assert.equal(document.activeElement.getAttribute('aria-disabled'), 'true');
+  assert.equal(modelsOf('claude'), null);
+  key('ArrowRight');
+  assert.equal(where(), 'claude');
+  key('Enter');
+  assert.deepEqual(picks, []);
+  // Codex › gpt-5.4 › High: the deepest pick saves the whole path.
+  key('ArrowDown');
+  key('ArrowRight');
+  assert.equal(where(), 'codex>gpt-5.5');
+  key('ArrowDown');
+  key('ArrowRight');
+  assert.equal(where(), 'codex>>medium');
+  key('ArrowDown');
+  key('Enter');
+  assert.deepEqual(picks.pop(), { value: 'codex', piModel: null, model: 'gpt-5.4', effort: 'high' });
+  assert.ok(focused(trigger) && !openList(), 'the pick closes the menu back to the trigger');
+  // Gemini: one level deep, a model row picks provider and model.
+  key('ArrowDown');
+  key('ArrowDown');
+  assert.equal(where(), 'gemini');
+  key('ArrowRight');
+  assert.equal(where(), 'gemini>gemini-2.5-flash', 'on its default model');
+  key('ArrowRight');
+  assert.equal(where(), 'gemini>gemini-2.5-flash', 'no Effort level beside a Gemini model');
+  key('ArrowUp');
+  key('Enter');
+  assert.deepEqual(picks.pop(), { value: 'gemini', piModel: null, model: 'gemini-2.5-pro' });
+  // A provider row picks its checked model and level, as Task Edit's agent row does.
+  key('ArrowUp');
+  assert.equal(where(), 'pi');
+  key('Enter');
+  assert.deepEqual(picks.pop(), { value: 'pi', piModel: null, model: PI_ROWS[0], effort: null }, 'no level picked or remembered for Pi: its own default');
+  // The pointer: rest on Codex, open gpt-5.5's levels from its chevron, click Max.
+  mouseClick(trigger);
+  agentRow('codex').dispatchEvent(new MouseEvent('mouseenter'));
+  [...modelRow('codex', 'gpt-5.5').children].find((el) => el.classList.contains('agent-picker-flyout-caret'))
+    .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  mouseClick(levelsOf('codex').querySelector('.agent-picker-effort[data-effort="max"]'));
+  assert.deepEqual(picks.pop(), { value: 'codex', piModel: null, model: 'gpt-5.5', effort: 'max' });
+  assert.deepEqual(picks, []);
+});
+
+test('New Objective remembers its effort separately from Task Edit', () => {
+  const { lastAgentPick, readObjectivePreset, rememberAgentPick } = api.picks;
+  rememberAgentPick('claude', { model: 'claude-sonnet-5', effort: 'max' });
+  mountObjectivePicker('claude:claude-opus-5', null);
+  assert.deepEqual(triggerTags(), ['Claude Code', 'Opus 5', 'Medium']);
+  key('ArrowDown');
+  key('ArrowRight');
+  key('ArrowDown');
+  key('ArrowRight');
+  assert.equal(where(), 'claude>>medium');
+  key('ArrowDown');
+  assert.equal(where(), 'claude>>high');
+  key('Enter');
+  assert.deepEqual(lastAgentPick('claude'), { model: 'claude-sonnet-5', effort: 'max' });
+  api.objectiveModal.closeObjectiveModal({ restoreFocus: false });
+
+  document.body.innerHTML = api.board.renderAgentPicker('agentAssignee', 'claude', false, ['claude'], null, {
+    menu: api.board.taskAgentMenu({ agentAssignee: 'claude', claudeModel: 'claude-opus-5', effort: 'low' }, {}),
+  });
+  api.board.initAgentPicker($('.agent-picker'));
+  $('.agent-picker-trigger').focus();
+  key('ArrowDown');
+  key('ArrowRight');
+  key('ArrowRight');
+  key('End');
+  key('Enter');
+  assert.deepEqual(lastAgentPick('claude'), { model: 'claude-opus-5', effort: 'max' });
+  const preset = readObjectivePreset();
+  assert.deepEqual(preset, { agent: 'claude', model: 'claude-sonnet-5', effort: 'high' });
+
+  document.body.innerHTML = '';
+  mountObjectivePicker(`${preset.agent}:${preset.model}`, preset.effort);
+  assert.deepEqual(triggerTags(), ['Claude Code', 'Sonnet 5', 'High']);
+  key('ArrowDown');
+  key('ArrowRight');
+  assert.equal(where(), 'claude>claude-sonnet-5');
+  key('ArrowRight');
+  assert.equal(where(), 'claude>>high');
+});
+
+test('New Objective displays the configured effort for a model-only pick', () => {
+  const [claude] = OBJECTIVE_PROVIDERS;
+  const { picks } = mountObjectivePicker('claude:claude-opus-5', null, [{ ...claude, defaultEffort: 'low' }]);
+  assert.deepEqual(triggerTags(), ['Claude Code', 'Opus 5', 'Low']);
+  key('ArrowDown');
+  key('ArrowRight');
+  key('ArrowDown');
+  key('Enter');
+  assert.equal(picks.at(-1).effort, 'low');
+  assert.deepEqual(api.picks.readObjectivePreset(), { agent: 'claude', model: 'claude-sonnet-5', effort: null });
 });
 
 test('agent menu: Pi stays one level deep, Human has no flyout, and `saved` opens every agent\'s flyouts on what is kept for it', () => {

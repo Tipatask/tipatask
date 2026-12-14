@@ -1744,7 +1744,7 @@ function registerIpcHandlers() {
         projectId = proj.id;
         // (TPT9409) The creator's own policy rules, set in the wizard's policy dialog. The
         // project exists either way: a refused save is reported to the renderer, not a failed
-        // creation, and the owner can set the rules again in Settings ▸ Policy.
+        // creation, and the owner can set the rules again in Settings ▸ General ▸ Locked settings.
         const ownerRules = apiProject.ownerRules && typeof apiProject.ownerRules === 'object' ? apiProject.ownerRules : {};
         if (Object.keys(ownerRules).length) {
           try {

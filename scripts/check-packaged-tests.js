@@ -140,11 +140,14 @@ function assertPackagedVersions({ resources, sourceRoot, electronVersion }) {
   }
 
   const piDir = path.join(resources, 'pi', 'node_modules');
-  expect(`Pi bundle ${PI_PACKAGE}`, readJsonFile(path.join(piDir, PI_PACKAGE, 'package.json'))?.version,
+  const piManifest = readJsonFile(path.join(piDir, PI_PACKAGE, 'package.json'));
+  expect(`Pi bundle ${PI_PACKAGE}`, piManifest?.version,
     String(pkg.devDependencies?.[PI_PACKAGE]).replace(/^[\^~]/, ''));
-  // stage-pi-bundle.js copies the audited root ws over Pi's own nested copy (PI_WS_REL there).
-  expect('Pi bundle ws', readJsonFile(path.join(piDir, PI_PACKAGE, 'node_modules', 'ws', 'package.json'))?.version,
-    lockVersion('ws'));
+  // The CLI the app starts is the package's own bin.pi (spawn-utils.js PI_CLI_PATH).
+  const piCli = piManifest?.bin?.pi;
+  if (piManifest && !(piCli && fs.existsSync(path.join(piDir, PI_PACKAGE, piCli)))) {
+    problems.push(`Pi bundle CLI: ${piCli ? `${piCli} is missing` : 'package.json names no bin.pi'}`);
+  }
 
   if (electronVersion) {
     expect('Electron runtime', electronVersion,

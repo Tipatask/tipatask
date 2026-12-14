@@ -1,5 +1,10 @@
-// Pi extension that bridges MCP servers into native Pi tools. Pi has no MCP support by design;
-// this extension reads a `.mcp.json`-shaped file named by TIPATASK_PI_MCP_CONFIG, opens one
+// Pi extension that bridges MCP servers into native Pi tools. It is the only MCP path of a
+// Tipatask Pi run: Pi 1.x ships a built-in `mcp` extension (its own mcp.json files, tools named
+// `mcp__<server>__<tool>`), but Tipatask spawns such a Pi with --no-extensions (task terminals
+// whenever they load the permission gate, from Pi 0.84.1; chat turns and one-shots always),
+// which loads only the `-e` paths, so the built-in one never starts.
+//
+// The extension reads a `.mcp.json`-shaped file named by TIPATASK_PI_MCP_CONFIG, opens one
 // @modelcontextprotocol/sdk Client per server and registers every tool the server lists as
 // `<server>__<tool>`. Pi loads it with `-e <path>` from USER_DATA_ROOT/pi-ext/, where there is no
 // node_modules, so build.js's bundlePiExt() inlines the SDK into dist/pi-ext/mcp-bridge.mjs and

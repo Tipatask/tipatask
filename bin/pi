@@ -9,7 +9,8 @@
 # would resolve to that stale node and crash pi on startup.
 set -e
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-CLI="$SCRIPT_DIR/../node_modules/@earendil-works/pi-coding-agent/dist/cli.js"
+# The package's bin.pi (Pi 1.x: one bundled entry). spawn-utils.js PI_CLI_PATH names the same file.
+CLI="$SCRIPT_DIR/../node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"
 if [ ! -f "$CLI" ]; then
   echo "tipatask: bundled pi missing — run 'npm install' in the Task App checkout" >&2
   exit 127

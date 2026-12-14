@@ -14,6 +14,8 @@ const CHAT_HISTORY_MAX_ENTRIES = 200;
 const CHAT_HISTORY_VERSION = 1;
 const CHAT_DRAFT_VERSION = 2;
 const RELATIONSHIP_FIELDS = ['parentTaskKey', 'objectiveParentKey', 'originTaskKey', 'originResolution'];
+// (TPT9543) The efforts an objective chat's model selection can carry (registry.js selectionEfforts()).
+const OBJECTIVE_EFFORTS = new Set(['low', 'medium', 'high', 'max', 'inherit']);
 const hasOwn = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
 
 function validateDraftRelationship(options) {
@@ -168,6 +170,9 @@ function createChatPersistence({ fsOps = fs, userDataRoot = config.USER_DATA_ROO
         else if (sameConversation && hasOwn(existing, field)) payload[field] = existing[field];
       }
       if (options.objectiveModel) payload.objectiveModel = options.objectiveModel;
+      // (TPT9543) The effort picked with that model; each turn re-checks it for its provider
+      // (providers/registry.js normalizeSelectionEffort()).
+      if (options.objectiveModel && OBJECTIVE_EFFORTS.has(options.objectiveEffort)) payload.objectiveEffort = options.objectiveEffort;
       if ((options.rehashIntent === 'split' || options.rehashIntent === 'discuss') && typeof options.taskKey === 'string') {
         payload.rehashIntent = options.rehashIntent;
         payload.taskKey = options.taskKey;

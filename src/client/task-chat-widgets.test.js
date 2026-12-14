@@ -44,6 +44,11 @@ function harness(t, { topLayer = () => true, draftStorage = new Map(), projectPa
   const uploads = { menus: [], drops: [], pastes: [] };
   const recordings = [];
   const toasts = [];
+  // (TPT9551) The Model pickers: what each draw was given, the pick handler each mount received,
+  // and the levels the agent menus remember (agent-pick-memory.js lastAgentPick()).
+  const pickers = [];
+  const onPicks = new Map();
+  const remembered = {};
   let locale = 'en';
   let currentProjectPath = projectPath;
   class FakeSocket {
@@ -73,6 +78,8 @@ function harness(t, { topLayer = () => true, draftStorage = new Map(), projectPa
     CHAT_BUBBLE_SVG: '<svg class="chat-bubble"></svg>',
     state: { objectiveProviders: [], objectiveModel: '' },
     showActionConfirm: async () => true,
+    // (TPT9583) The × dialog names Option or Alt for asking again (task-chat-launch-dom-runner.mjs drives it).
+    isMacPlatform: () => false,
     createPreviewDrawer: () => ({ destroy() {} }),
     ...filePreview,
     activateDialogFocus: () => ({ close() {}, focusFirst() {}, isTop: topLayer }),
@@ -92,6 +99,27 @@ function harness(t, { topLayer = () => true, draftStorage = new Map(), projectPa
     renderAttachmentStrip: () => null,
     setValueKeepingCaret,
     attachAudioRecorder: () => null,
+    // (TPT9551) The shared agent picker, as markup that shows what it was drawn with: the real one
+    // runs in task-chat-launch-dom-runner.mjs. A test picks through the mount's onPick (pick()).
+    EFFORT_LEVELS: ['low', 'medium', 'high', 'max'],
+    lastAgentPick: agent => ({ ...remembered[agent] }),
+    objectiveAgentOptions: list => list.map(p => ({ id: p.id, label: p.label, disabled: !p.available })),
+    objectiveAgentMenu: (list, { agent, model, effort }) => ({ agents: list.map(p => p.id), agent, model, effort, composer: true }),
+    renderAgentPicker: (name, agent, disabled, options, _piModel, { menu, triggerClass } = {}) => {
+      pickers.push({ name, agent, disabled, options, menu });
+      return `<div class="agent-picker${disabled ? ' agent-picker--disabled' : ''}" data-name="${name}" data-agent="${agent}"`
+        + ` data-model="${menu.model}" data-effort="${menu.effort ?? ''}"><button type="button" class="agent-picker-trigger ${triggerClass}"`
+        + `${disabled ? ' disabled' : ''}></button></div>`;
+    },
+    mountAgentPicker: (picker, { labelId, triggerId, hint, onPick }) => {
+      const trigger = picker.querySelector('.agent-picker-trigger');
+      trigger.id = triggerId;
+      trigger.setAttribute('aria-labelledby', `${labelId} ${triggerId}`);
+      trigger.title = hint;
+      onPicks.set(picker.dataset.name, onPick);
+      return trigger;
+    },
+    closeOpenAgentPicker: () => {},
     ...model,
   };
   if (voice) {
@@ -147,8 +175,12 @@ function harness(t, { topLayer = () => true, draftStorage = new Map(), projectPa
   };
   const setLocale = (lang) => { locale = lang; };
   const setProjectPath = (path) => { currentProjectPath = path; };
-  return { env, doc, sent, opened, sockets, uploads, recordings, toasts, feed, start, turn, setLocale, setProjectPath,
-    $: sel => doc.querySelector(sel), $$: sel => [...doc.querySelectorAll(sel)] };
+  // (TPT9551) A pick on a Model picker ('taskChatModel' in the composer, 'taskChatStartModel' on
+  // the gate): the agent, and the model and effort the picked row carries.
+  const pick = (name, agent, extra) => onPicks.get(name)(agent, { piModel: null, ...extra });
+  const picker = name => doc.querySelector(`.agent-picker[data-name="${name}"]`);
+  return { env, doc, sent, opened, sockets, uploads, recordings, toasts, pickers, remembered, feed, start, turn, setLocale, setProjectPath,
+    pick, picker, $: sel => doc.querySelector(sel), $$: sel => [...doc.querySelectorAll(sel)] };
 }
 
 function click(el) { el.dispatchEvent(new el.ownerDocument.defaultView.MouseEvent('click', { bubbles: true })); }
@@ -446,7 +478,7 @@ test('picking an option and submitting sends task-chat-answer and locks the dial
   assert.equal(submit.disabled, false);
   click(submit);
 
-  assert.deepEqual(h.sent, [{ type: 'task-chat-answer', dialogId: 'dlg-1', selected: [1], model: undefined }]);
+  assert.deepEqual(h.sent, [{ type: 'task-chat-answer', dialogId: 'dlg-1', selected: [1], model: undefined, effort: null }]);
   assert.equal(dialog.dataset.state, 'answered');
   assert.equal(dialog.disabled, true);
   assert.equal(submit.hidden, true);
@@ -480,7 +512,7 @@ test('the free-text Other answers a single-choice dialog on its own; a multi-cho
   other.dispatchEvent(new h.doc.defaultView.Event('input', { bubbles: true }));
   assert.equal(h.$('.task-chat-dialog-options input[value="other"]').checked, true, 'typing selects Other');
   click(h.$('.task-chat-dialog-submit'));
-  assert.deepEqual(h.sent, [{ type: 'task-chat-answer', dialogId: 'dlg-1', selected: [], other: long, model: undefined }]);
+  assert.deepEqual(h.sent, [{ type: 'task-chat-answer', dialogId: 'dlg-1', selected: [], other: long, model: undefined, effort: null }]);
   assert.equal(users(), before, 'no user bubble repeats the free text');
   const freeText = h.$('.task-chat-dialog-other-answer');
   assert.equal(freeText.hidden, false);
@@ -497,7 +529,7 @@ test('the free-text Other answers a single-choice dialog on its own; a multi-cho
   assert.notEqual(boxes[0].name, h.$$('.task-chat-widget--dialog')[0].querySelector('input').name, 'each dialog is its own input group');
   for (const box of boxes.slice(0, 2)) { box.checked = true; change(box); }
   click(second.querySelector('.task-chat-dialog-submit'));
-  assert.deepEqual(h.sent, [{ type: 'task-chat-answer', dialogId: 'dlg-2', selected: [0, 1], model: undefined }]);
+  assert.deepEqual(h.sent, [{ type: 'task-chat-answer', dialogId: 'dlg-2', selected: [0, 1], model: undefined, effort: null }]);
   assert.equal(second.dataset.state, 'answered');
   assert.deepEqual(boxes.map(box => box.checked), [true, true, false]);
   assert.equal(users(), before);
@@ -611,7 +643,7 @@ for (const kind of ['task', 'project']) {
     assert.equal(h.$('.task-chat-messages').textContent.includes('Partial reply that failed'), false);
     h.sent.length = 0;
     click(h.$('.task-chat-dialog-submit'));
-    assert.deepEqual(h.sent, [{ type: 'task-chat-answer', dialogId: 'dlg-1', selected: [0], model: undefined }]);
+    assert.deepEqual(h.sent, [{ type: 'task-chat-answer', dialogId: 'dlg-1', selected: [0], model: undefined, effort: null }]);
     assert.equal(h.$('.task-chat-widget--dialog').dataset.state, 'answered');
   });
 }
@@ -715,7 +747,7 @@ test('(TPT475) a reattached project chat opens its pending dialog once config ar
   change(radios[0]);
   assert.equal(submit.disabled, false);
   click(submit);
-  assert.deepEqual(h.sent, [{ type: 'task-chat-answer', dialogId: 'dlg-1', selected: [0], model: undefined }]);
+  assert.deepEqual(h.sent, [{ type: 'task-chat-answer', dialogId: 'dlg-1', selected: [0], model: undefined, effort: null }]);
   assert.equal(dialog.dataset.state, 'answered');
   assert.ok(h.$('.task-chat-msg--assistant.task-chat-msg--streaming'), 'the answer starts the next turn');
 });
@@ -897,7 +929,9 @@ test('a fresh task chat waits at the start gate: nothing is sent until Start', (
   assert.equal(h.$('.task-chat-start').hidden, false);
   assert.ok(h.$('.task-chat-panel').classList.contains('task-chat-panel--gated'));
   assert.equal(h.$('.task-chat-start-lead').textContent, 'taskChat.start.taskLead:TPT1');
-  assert.equal(h.$('#task-chat-start-model-select').value, 'claude:opus');
+  assert.equal(h.$('.task-chat-start-model .chat-model-selector').dataset.selection, 'claude:opus');
+  const gatePicker = h.picker('taskChatStartModel');
+  assert.deepEqual([gatePicker.dataset.agent, gatePicker.dataset.model], ['claude', 'opus']);
   assert.equal(h.$('.task-chat-start-go').disabled, false);
   assert.equal(h.$('.task-chat-empty'), null, 'the gate stands in for the empty state');
   h.$('.task-chat-input').value = 'sneaky';
@@ -905,19 +939,21 @@ test('a fresh task chat waits at the start gate: nothing is sent until Start', (
   assert.deepEqual(h.sent, [], 'the hidden composer cannot send either');
 });
 
-test('the model picked at the gate rides on the start frame, and a second Start sends nothing', (t) => {
+test('the model and effort picked at the gate ride on the start frame, and a second Start sends nothing', (t) => {
   const h = harness(t);
   h.env.open('TPT1');
   h.feed({ type: 'config', objectiveProviders: PROVIDERS });
-  const select = h.$('#task-chat-start-model-select');
-  select.value = 'codex:gpt';
-  change(select);
-  assert.equal(h.$('#task-chat-model-select').value, 'codex:gpt', 'the composer select follows');
+  h.pick('taskChatStartModel', 'codex', { model: 'gpt', effort: 'max' });
+  const composer = h.picker('taskChatModel');
+  assert.deepEqual([composer.dataset.agent, composer.dataset.model, composer.dataset.effort], ['codex', 'gpt', 'max'],
+    'the composer picker follows');
+  assert.equal(h.picker('taskChatStartModel').dataset.effort, 'max', 'the gate trigger shows the level');
+  assert.equal(h.doc.activeElement, h.$('#task-chat-start-model-trigger'), 'the picked picker keeps the focus');
   const go = h.$('.task-chat-start-go');
   click(go);
   click(go);
   h.env.beginChat();
-  assert.deepEqual(h.sent, [{ type: 'start-task-chat', model: 'codex:gpt' }]);
+  assert.deepEqual(h.sent, [{ type: 'start-task-chat', model: 'codex:gpt', effort: 'max' }]);
   assert.equal(h.$('.task-chat-start').hidden, true);
   assert.equal(h.$('.task-chat-panel').classList.contains('task-chat-panel--gated'), false);
   assert.ok(h.$('.task-chat-msg--streaming'), 'the first reply is on its way');
@@ -943,6 +979,158 @@ test('a gate whose providers are all unavailable cannot start', (t) => {
   click(h.$('.task-chat-start-go'));
   h.env.beginChat();
   assert.deepEqual(h.sent, []);
+});
+
+// ── Model picker (TPT9551) ──
+
+test('both Model pickers are the shared agent picker over the task chat providers, named and described', (t) => {
+  const h = harness(t);
+  h.env.open('TPT1');
+  h.feed({ type: 'config', objectiveProviders: [...PROVIDERS, { id: 'gemini', label: 'Gemini', available: true, models: [{ value: 'pro' }] }] });
+  for (const [name, id] of [['taskChatModel', 'task-chat-model'], ['taskChatStartModel', 'task-chat-start-model']]) {
+    const drawn = h.pickers.filter(p => p.name === name).at(-1);
+    assert.deepEqual(drawn.options.map(o => o.id), ['claude', 'codex'], `${name}: no gemini row`);
+    assert.deepEqual(drawn.menu.agents, ['claude', 'codex']);
+    const trigger = h.$(`#${id}-trigger`);
+    assert.ok(trigger.classList.contains('task-chat-model-trigger'));
+    assert.equal(trigger.getAttribute('aria-labelledby'), `${id}-label ${id}-trigger`);
+    assert.equal(h.$(`#${id}-label`).textContent, 'field.model');
+    assert.equal(trigger.title, 'taskChat.modelHint');
+  }
+});
+
+test('one pick sets the model and its effort for the next message and the dialog answer; a level is kept across turns', (t) => {
+  const h = harness(t);
+  h.env.open('TPT1');
+  h.feed({ type: 'config', objectiveProviders: PROVIDERS });
+  click(h.$('.task-chat-start-go'));
+  assert.deepEqual(h.sent, [{ type: 'start-task-chat', model: 'claude:opus', effort: null }], 'none picked: the server default');
+  assert.equal(h.picker('taskChatModel').classList.contains('agent-picker--disabled'), true, 'locked while the turn runs');
+  assert.equal(h.$('#task-chat-model-trigger').disabled, true);
+  h.feed({ type: 'data', data: 'Hello.' });
+  h.feed({ type: 'chat-ready' });
+  assert.equal(h.picker('taskChatModel').classList.contains('agent-picker--disabled'), false, 'unlocked when it ends');
+  h.pick('taskChatModel', 'claude', { model: 'sonnet', effort: 'max' });
+  assert.deepEqual(['agent', 'model', 'effort'].map(k => h.picker('taskChatModel').dataset[k]), ['claude', 'sonnet', 'max']);
+  assert.equal(h.$('.task-chat-selector-slot .chat-model-selector').dataset.selection, 'claude:sonnet');
+  assert.equal(h.doc.activeElement, h.$('#task-chat-model-trigger'));
+  h.sent.length = 0;
+  h.$('.task-chat-input').value = 'Go on';
+  h.env.sendMessage();
+  assert.deepEqual(h.sent, [{ type: 'task-chat-message', content: 'Go on', model: 'claude:sonnet', effort: 'max' }]);
+  h.feed({ type: 'data', data: 'Pick one.\n\n```ask_user\n{"question":"Where should it go?"}\n```' });
+  h.feed({ type: 'task-chat-dialog', dialog: DIALOG });
+  h.feed({ type: 'chat-ready' });
+  h.sent.length = 0;
+  const widget = h.$('.task-chat-widget--dialog');
+  widget.querySelectorAll('.task-chat-dialog-options input')[0].checked = true;
+  change(widget);
+  click(widget.querySelector('.task-chat-dialog-submit'));
+  assert.deepEqual(h.sent, [{ type: 'task-chat-answer', dialogId: 'dlg-1', selected: [0], model: 'claude:sonnet', effort: 'max' }]);
+  h.feed({ type: 'chat-ready' });
+  // A level row of another agent's model: its Default (the CLI's own level) goes as 'inherit'.
+  h.pick('taskChatModel', 'codex', { model: 'gpt', effort: 'inherit' });
+  h.sent.length = 0;
+  h.$('.task-chat-input').value = 'Once more';
+  h.env.sendMessage();
+  assert.deepEqual(h.sent, [{ type: 'task-chat-message', content: 'Once more', model: 'codex:gpt', effort: 'inherit' }]);
+});
+
+test('a gate with no pick runs the agent\'s remembered level, and Start keeps that level for the chat', (t) => {
+  const h = harness(t);
+  h.remembered.claude = { model: 'opus', effort: 'high' };
+  h.env.open('TPT1');
+  h.feed({ type: 'config', objectiveProviders: PROVIDERS });
+  assert.equal(h.picker('taskChatStartModel').dataset.effort, 'high', 'the trigger shows the remembered level');
+  click(h.$('.task-chat-start-go'));
+  assert.deepEqual(h.sent, [{ type: 'start-task-chat', model: 'claude:opus', effort: 'high' }]);
+  h.feed({ type: 'data', data: 'Hello.' });
+  h.feed({ type: 'chat-ready' });
+  h.remembered.claude = { model: 'opus', effort: 'low' }; // picked in another window's menu since
+  h.sent.length = 0;
+  h.$('.task-chat-input').value = 'Go on';
+  h.env.sendMessage();
+  assert.deepEqual(h.sent, [{ type: 'task-chat-message', content: 'Go on', model: 'claude:opus', effort: 'high' }],
+    'a running chat never moves with the menus\' memory');
+});
+
+test('an existing chat adopts the model and effort its session runs at, a reattach included', (t) => {
+  const h = harness(t);
+  h.remembered.codex = { model: 'gpt', effort: 'low' };
+  h.env.open('TPT1');
+  h.feed({
+    type: 'chat-history-reset', running: false, objectiveSelection: 'codex:gpt', objectiveEffort: 'high',
+    messages: [{ role: 'user', content: 'seed', seed: true }, { role: 'assistant', content: 'Earlier answer' }],
+  });
+  h.feed({ type: 'config', objectiveProviders: PROVIDERS, objectiveSelection: 'claude:opus', objectiveEffort: null });
+  assert.deepEqual(['agent', 'model', 'effort'].map(k => h.picker('taskChatModel').dataset[k]), ['codex', 'gpt', 'high']);
+  h.$('.task-chat-input').value = 'Go on';
+  h.env.sendMessage();
+  assert.deepEqual(h.sent, [{ type: 'task-chat-message', content: 'Go on', model: 'codex:gpt', effort: 'high' }]);
+  // A session with no level picked runs the server default: none is sent back, whatever is remembered.
+  h.env.close();
+  h.env.open('TPT1');
+  h.feed({ type: 'chat-history-reset', running: false, objectiveSelection: 'codex:gpt', messages: [{ role: 'user', content: 'seed', seed: true }] });
+  h.feed({ type: 'config', objectiveProviders: PROVIDERS });
+  assert.equal(h.picker('taskChatModel').dataset.effort, '');
+  h.sent.length = 0;
+  h.$('.task-chat-input').value = 'Again';
+  h.env.sendMessage();
+  assert.deepEqual(h.sent, [{ type: 'task-chat-message', content: 'Again', model: 'codex:gpt', effort: null }]);
+});
+
+test('a resumed history chat adopts the model and effort the server resumed it with', (t) => {
+  const h = harness(t);
+  h.env.open('TPT1');
+  h.feed({ type: 'config', objectiveProviders: PROVIDERS });
+  h.pick('taskChatStartModel', 'claude', { model: 'opus', effort: 'max' });
+  h.env.beginResume('h-1');
+  assert.deepEqual(h.sent, [{ type: 'start-task-chat', historyId: 'h-1' }], 'a resume names the history entry alone');
+  h.sent.length = 0;
+  h.feed({
+    type: 'chat-history-resumed', historyId: 'h-1', provider: 'codex', objectiveSelection: 'codex:gpt', objectiveEffort: null,
+    messages: [{ role: 'assistant', content: 'Earlier answer', restored: true }],
+  });
+  assert.deepEqual(['agent', 'effort'].map(k => h.picker('taskChatModel').dataset[k]), ['codex', '']);
+  h.sent.length = 0;
+  h.$('.task-chat-input').value = 'Go on';
+  h.env.sendMessage();
+  assert.deepEqual(h.sent, [{ type: 'task-chat-message', content: 'Go on', model: 'codex:gpt', effort: null }]);
+});
+
+test('a Discuss preselection keeps a picked level its agent takes, and a gate one follows the new agent\'s memory', (t) => {
+  const h = harness(t);
+  h.remembered.codex = { model: 'gpt', effort: 'low' };
+  h.env.open('TPT1', { model: 'codex:gpt' });
+  h.feed({ type: 'config', objectiveProviders: PROVIDERS });
+  assert.deepEqual(['agent', 'effort'].map(k => h.picker('taskChatStartModel').dataset[k]), ['codex', 'low']);
+  click(h.$('.task-chat-start-go'));
+  assert.deepEqual(h.sent, [{ type: 'start-task-chat', model: 'codex:gpt', effort: 'low' }]);
+});
+
+test('Escape with a Model menu open leaves the chat open', (t) => {
+  const h = harness(t);
+  const closed = [];
+  h.env.closeOpenAgentPicker = picker => closed.push(picker);
+  h.env.open('TPT1');
+  h.feed({ type: 'config', objectiveProviders: PROVIDERS });
+  click(h.$('.task-chat-start-go'));
+  h.feed({ type: 'chat-ready' });
+  closed.length = 0;
+  const picker = h.picker('taskChatModel');
+  const list = h.doc.createElement('ul');
+  h.doc.body.appendChild(list);
+  picker._portaledDropdown = list;
+  const escape = target => target.dispatchEvent(new h.doc.defaultView.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  escape(list);
+  assert.ok(h.$('.task-chat-modal'), 'an Escape in the menu is the menu\'s');
+  assert.deepEqual(closed, [], 'the menu handles it itself');
+  escape(h.$('.task-chat-input'));
+  assert.ok(h.$('.task-chat-modal'), 'an Escape from elsewhere closes the menu, not the chat');
+  assert.deepEqual(closed, [picker]);
+  picker._portaledDropdown = null;
+  escape(h.$('.task-chat-input'));
+  assert.equal(h.$('.task-chat-modal'), null, 'with no menu open Escape closes the chat');
 });
 
 test('a failed start offers Retry, which reconnects to a fresh gate', (t) => {
@@ -974,7 +1162,7 @@ test('openProjectChat() connects to this window\'s project and starts it with st
   assert.deepEqual(h.sent, [], 'opening is not an agent turn');
   assert.equal(h.$('.task-chat-start-lead').textContent, 'taskChat.start.projectLead:Tipatask');
   click(h.$('.task-chat-start-go'));
-  assert.deepEqual(h.sent, [{ type: 'start-project-chat', model: 'claude:opus' }]);
+  assert.deepEqual(h.sent, [{ type: 'start-project-chat', model: 'claude:opus', effort: null }]);
   assert.equal(h.$('.task-chat-input').placeholder, 'taskChat.project.placeholder');
 });
 
@@ -1180,13 +1368,13 @@ for (const how of ['failed', 'stopped']) {
     assert.equal(h.$('.task-chat-start').hidden, false, 'the new chat waits at its gate');
     h.sent.length = 0;
     click(h.$('.task-chat-start-go'));
-    assert.deepEqual(h.sent, [{ type: 'start-project-chat', model: 'claude:opus' }]);
+    assert.deepEqual(h.sent, [{ type: 'start-project-chat', model: 'claude:opus', effort: null }]);
     h.feed({ type: 'data', data: 'Hello.' });
     h.feed({ type: 'chat-ready' });
     h.sent.length = 0;
     h.$('.task-chat-input').value = 'Which tasks block the release?';
     h.env.sendMessage();
-    assert.deepEqual(h.sent, [{ type: 'task-chat-message', content: 'Which tasks block the release?', model: 'claude:opus' }]);
+    assert.deepEqual(h.sent, [{ type: 'task-chat-message', content: 'Which tasks block the release?', model: 'claude:opus', effort: null }]);
     h.env.close();
     h.env.state.sessionMeta = new Map([[nextId, { type: 'taskChat', chatProjectId: '2', title: '', running: true, answered: true, startedAt: 2 }]]);
     await h.env.openProjectChat();
@@ -1731,4 +1919,52 @@ test('(TPT9383) a reply whose tools ran after its last text keeps that text as t
   assert.deepEqual(classesOf(reply), ['task-chat-body task-chat-md', 'task-chat-tools'], 'done: the last text is the answer');
   assert.equal(flowOf(reply)[0].textContent, 'Renaming TPT1 now.');
   assert.equal(reply.querySelector(':scope > .task-chat-msg-copy').title, 'taskChat.copy.message');
+});
+
+// (TPT9607) Opening a file switches the chat's layout, and the drawer moves the surface it is handed
+// between the card and the board area (preview-drawer.js, the `surface` option): the window's own
+// panel, or in a workspace pane the workspace's panel, found at each switch. While it moves, the
+// drawer calls the hook's `after` on every frame with `{ frame: true }` to keep the transcript in
+// place; the composer re-measures its text only at the switch and once the move settles, so text
+// being typed never shifts under the caret mid-move.
+test('(TPT9607) the file viewer moves the window or the workspace, and the composer re-measures outside the move frames', (t) => {
+  const h = harness(t);
+  const drawers = [];
+  h.env.createPreviewDrawer = (host, opts) => { drawers.push({ host, opts }); return { destroy() {} }; };
+  let grows = 0;
+  h.env.autoGrowTextarea = () => { grows++; };
+  h.start();
+  const windowPanel = h.$('.task-chat-modal .task-chat-panel');
+  assert.ok(windowPanel, 'the standalone window');
+  const { host, opts } = drawers.at(-1);
+  assert.equal(host === windowPanel, true, 'the drawer docks in the chat panel');
+  assert.equal(opts.surface() === windowPanel, true, 'the window moves its own panel');
+  const after = opts.onLayoutChange();
+  assert.equal(typeof after, 'function');
+  grows = 0;
+  after({ frame: true });
+  after({ frame: true });
+  assert.equal(grows, 0, 'no composer re-measure on a move frame');
+  after({ frame: false });
+  assert.equal(grows, 1, 'the composer re-measures once the move settles');
+  after();
+  assert.equal(grows, 2, 'and at the switch, which passes no phase');
+  h.env.close();
+
+  // In a workspace pane the workspace's panel moves: the same nodes, the pane inside it.
+  const workspace = h.doc.createElement('div');
+  workspace.className = 'task-edit-panel task-edit-panel--tabs';
+  workspace.innerHTML = '<div class="task-modal-pane task-modal-pane--chat"></div>';
+  h.doc.body.appendChild(workspace);
+  const handle = h.env.mount(workspace.querySelector('.task-modal-pane--chat'), 'TPT1');
+  const embedded = drawers.at(-1);
+  assert.equal(embedded.host === workspace.querySelector('.task-chat-panel'), true, 'the drawer docks in the pane\'s chat panel');
+  assert.equal(embedded.opts.surface() === workspace, true, 'the workspace panel is what moves');
+  // A Reset re-render carries the pane into a new workspace panel: the next switch finds that one.
+  const rebuilt = h.doc.createElement('div');
+  rebuilt.className = 'task-edit-panel task-edit-panel--tabs';
+  rebuilt.appendChild(workspace.querySelector('.task-modal-pane--chat'));
+  workspace.replaceWith(rebuilt);
+  assert.equal(embedded.opts.surface() === rebuilt, true, 'found again at each switch');
+  handle.dispose();
 });

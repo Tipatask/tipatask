@@ -127,6 +127,22 @@ test('a bulk start sends a Unicode kickoff as its first frame after upgrade', as
   });
 });
 
+// (TPT9597) The reply itself records the queue entry, so the card and the left-nav rail read
+// "queued" whether this reply or the attention socket's session-queue-state frame lands first.
+test('a headless start parked in the start queue reads as queued from its own reply', async () => {
+  await withClient('en', async ({ state, modal, sockets }) => {
+    const start = modal.startTaskSession('T2', 'Task', 'desc', 'pending', { agent: 'claude' });
+    const socket = sockets.at(-1);
+    socket.readyState = WebSocket.OPEN;
+    socket.onopen();
+    socket.frame({ type: 'session-queued', taskId: 'T2', position: 2, reason: 'device-cap', running: 2, cap: 2 });
+    assert.equal((await start).ok, true);
+    assert.equal(state.queuedSessions.get('T2'), 2);
+    assert.equal(state.queueReasons.get('T2'), 'device-cap');
+    assert.equal(state.queueDiagnostics.get('T2').cap, 2);
+  });
+});
+
 test('queued batch starts restore only their own unchanged task fields', async (t) => {
   await withClient('en', async ({ state, cards, board, modal, attention, attentionState, wsClient,
     sockets, patches, liveTasks, reads, until, secondWindow, expirations }) => {

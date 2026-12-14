@@ -138,9 +138,14 @@ export function objectiveTag(tabId) {
 // (C1058) Most recent failure reported by the Electron main-process transport (e.g.
 // Notification.isSupported() === false on this OS) — surfaced in the Settings modal instead of
 // failing silently, since that silence is exactly what made "zero notifications ever" invisible
-// (see ai/architecture/tt-notifications.md § Permission, preferences, and denial surfacing).
-// null once a send succeeds, or before any attempt has been made.
-let _lastTransportError = null;
+// (see ai/architecture/tt-notifications.md § Transport selection and status).
+// One per delivery path, because "Show on Top" switches between two that fail independently:
+// `desktop` (on: shown on top of other apps) and `native` (off: system notifications). A send's
+// answer sets or clears only its own path's entry (_noteSendAnswer()), and
+// getNotificationStatus() reports only the path in use, so after the switch flips, a failure on
+// the path just left never reads as a failure of the one now in use. null once a send on that
+// path succeeds, or before any attempt on it has been made.
+const _transportErrors = { desktop: null, native: null };
 
 // (C1125/C1141) main.js's notify:status result, folded in once at module load below — a
 // distinct, more specific condition than a generic lastError, surfaced separately in
@@ -237,6 +242,30 @@ function _noteReadOnTop(value, epoch) {
   _onTopChoice = typeof value === 'boolean' ? value : null;
 }
 
+// The path a send takes now: `desktop` while "Show on Top" is on, `native` while it is off (and
+// always on a bridge without the desktop delivery marker). The choice main last stated decides;
+// before main has stated one, the delivery of the last status read.
+function _sendPath() {
+  if (!_desktopDelivery()) return 'native';
+  if (typeof _onTopChoice === 'boolean') return _onTopChoice ? 'desktop' : 'native';
+  return _statusDelivery === 'native' ? 'native' : 'desktop';
+}
+
+// Records main's answer to one send under the path it belongs to: `error` is the failure
+// reason, or null for a send that was shown. The answer names its path where it can — a shown
+// send says `delivery: 'desktop'` or `'native'`, and `desktop-unavailable` is the failure of a
+// send shown on top — because main can move a send across: a system notification the OS had
+// not answered yet when "Show on Top" was turned on is shown on top instead, and answers as such.
+// Any other answer belongs to `sentOn`, the path the send took (_sendPath() when it was sent).
+function _noteSendAnswer(sentOn, result, error) {
+  let path = sentOn;
+  if (_desktopDelivery()) {
+    if (result?.delivery === 'desktop' || result?.delivery === 'native') path = result.delivery;
+    else if (result?.reason === 'desktop-unavailable') path = 'desktop';
+  }
+  _transportErrors[path] = error;
+}
+
 // What the bundle health says stops native OS notifications, or null: a bundle that was never
 // signed outranks a broken seal, which outranks a missing Notification Center registration.
 function _healthBlocker() {
@@ -257,9 +286,11 @@ export function getNotificationStatus() {
   const native = _desktopDelivery() && _statusDelivery === 'native';
   if (_desktopDelivery() && !native) {
     // "Show on Top" on: banners do not depend on native registration or permissions, so a
-    // blocked native path is never an error here.
+    // blocked native path is never an error here — nor is a system notification that failed
+    // while the switch was off. Only a send shown on top of other apps counts.
+    const lastError = _transportErrors.desktop;
     return { transport: 'electron', delivery: 'desktop', permission: 'granted',
-      canDeliver: !_lastTransportError, lastError: _lastTransportError,
+      canDeliver: !lastError, lastError,
       enabled: Object.fromEntries(Object.keys(NOTIFY_PREF_KEYS).map((key) => [key, isNotifyEnabled(key)])),
       onTop: _onTopChoice, conflicts: null, installerVolumes: [] };
   }
@@ -269,8 +300,11 @@ export function getNotificationStatus() {
   // fatal outcome by direct observation rather than inferred cause — folded in at the same
   // rank, but only once signed/valid aren't already explaining it (_healthBlocker()).
   const healthBlocker = _healthBlocker();
-  const canDeliver = electron ? (!_lastTransportError && !healthBlocker) : permission === 'granted';
-  const lastError = healthBlocker || _lastTransportError;
+  // Only a system notification's own failure counts here, never a send shown on top of other
+  // apps: that one is reported while "Show on Top" is on.
+  const sendError = _transportErrors.native;
+  const canDeliver = electron ? (!sendError && !healthBlocker) : permission === 'granted';
+  const lastError = healthBlocker || sendError;
   return {
     transport,
     ...(native ? { delivery: 'native' } : {}),
@@ -325,7 +359,7 @@ export async function refreshNotificationStatus() {
   } catch (_) { /* leave prior state — a failed refresh must not blank out a known-good read */ }
 }
 
-// Settings ▸ Notifications "Always-on-top notifications" — the Show on Top flag. It is app-level
+// Settings ▸ Notifications ▸ "Show on top of other apps" — the Show on Top flag. It is app-level
 // and lives in main; only the Electron bridge can write it (browser mode has no always-on-top
 // banner).
 export function canSetNotificationsOnTop() {
@@ -472,6 +506,8 @@ export function notify(title, body, tag, options = {}) {
   if (send) {
     const notificationId = _desktopDelivery() ? `${_notificationSession}-${++_notifySeq}` : null;
     const handlerKey = notificationId || tag;
+    // The path this send takes; main's answer may name another (_noteSendAnswer()).
+    const sentOn = _sendPath();
     ensureNotificationBridge();
     if (handlerKey && options.onClick) _clickHandlers.set(handlerKey, options.onClick);
     if (handlerKey) _deliveries.set(handlerKey, { tag, projectPath: notificationProjectPath() });
@@ -480,9 +516,9 @@ export function notify(title, body, tag, options = {}) {
     // tell any registered failure listener (attention-notifications.js un-records its
     // prompt-signature ledger entry) so the same prompt can notify again instead of being
     // silenced indefinitely by a send nobody ever saw.
-    const onFailed = (reason) => {
+    const onFailed = (reason, result = null) => {
       if (handlerKey && !_deliveries.has(handlerKey)) return;
-      _lastTransportError = reason || 'failed';
+      _noteSendAnswer(sentOn, result, reason || 'failed');
       if (handlerKey) releaseDelivery(handlerKey);
       if (tag) {
         _lastNotifiedAt.delete(tag);
@@ -499,11 +535,11 @@ export function notify(title, body, tag, options = {}) {
           // missing when diagnosing a banner that never appeared (was it ok:true and macOS
           // dropped it, or did main.js already know why it wouldn't deliver?).
           debugNotifyLog('notify:show resolved', tag, result);
-          if (result && result.ok === false) onFailed(result.reason);
+          if (result && result.ok === false) onFailed(result.reason, result);
           // (TPT480) Desktop banners turned off in the Settings menu: a deliberate no-op, not a
           // transport failure. No banner exists to click, so drop its handler.
           else if (result && result.delivery === 'disabled') { if (handlerKey) releaseDelivery(handlerKey); }
-          else _lastTransportError = null;
+          else _noteSendAnswer(sentOn, result, null);
         })
         .catch(() => onFailed('failed'));
     } catch (_) { onFailed('failed'); }
@@ -556,14 +592,17 @@ export async function sendTestNotification(title, body) {
   // said — a seal broken (or repaired) since app launch would otherwise report a stale
   // reason. main.js's own notify:status re-verifies on the same call (TTL'd there too).
   await refreshNotificationStatus();
+  // The path this Test takes; main's answer may name another (_noteSendAnswer()).
+  const sentOn = _sendPath();
   try {
     const result = await send({ title, body, tag: TEST_TAG, taskId: TEST_TAG, ...(_desktopDelivery() ? { notificationId: `${_notificationSession}-${++_notifySeq}`, locale: getLocale() } : {}) });
     // (TPT480) Setting off — report it so the Test button explains why nothing appeared.
     if (result && result.delivery === 'disabled') return { ok: false, reason: 'desktop-disabled' };
-    _lastTransportError = (result && result.ok === false) ? (result.reason || 'failed') : null;
-    return (result && result.ok === false) ? { ok: false, reason: result.reason || 'failed' } : { ok: true };
+    const reason = (result && result.ok === false) ? (result.reason || 'failed') : null;
+    _noteSendAnswer(sentOn, result, reason);
+    return reason ? { ok: false, reason } : { ok: true };
   } catch (err) {
-    _lastTransportError = 'failed';
+    _noteSendAnswer(sentOn, null, 'failed');
     return { ok: false, reason: err?.message || 'failed' };
   }
 }

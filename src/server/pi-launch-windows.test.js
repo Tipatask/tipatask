@@ -25,7 +25,7 @@ function load(file, processOverrides, mocks = {}, consoleOverrides = {}) {
 }
 
 // (TPT9047) The staged Windows verification deadlines — runtime (`node.exe --version`), import
-// (one ESM file printing Pi's VERSION) and cli (`cli.js --version`, a full import of Pi's tree).
+// (one ESM file printing Pi's VERSION) and cli (the CLI's `--version`, which loads the CLI).
 const STAGE = { runtime: 5000, import: 15000, cli: 60000 };
 const isImportStage = args => args[0] === '--input-type=module';
 const isRuntimeStage = args => args.length === 1 && args[0] === '--version';
@@ -40,7 +40,7 @@ function fixture(t, { outcomes = ['0.84.1'], imports = ['0.84.1'], bundledVersio
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const resources = path.join(root, 'resources');
   const pkg = path.join(resources, 'pi', 'node_modules', '@earendil-works', 'pi-coding-agent');
-  const cli = path.join(pkg, 'dist', 'cli.js');
+  const cli = path.join(pkg, 'dist', 'bundle', 'cli.js');
   const node = path.join(resources, 'pi', 'node_modules', 'tipatask-node', 'node.exe');
   fs.mkdirSync(path.dirname(cli), { recursive: true });
   fs.writeFileSync(cli, '');
@@ -94,7 +94,7 @@ function fixture(t, { outcomes = ['0.84.1'], imports = ['0.84.1'], bundledVersio
     },
   });
   const serverRoot = path.join(resources, 'app.asar');
-  return { su, root, cli, node, calls, kills, execPath, serverRoot, systemNodes };
+  return { su, root, pkg, cli, node, calls, kills, execPath, serverRoot, systemNodes };
 }
 
 const stagesOf = calls => calls.map(c => isRuntimeStage(c.args) ? 'runtime' : isImportStage(c.args) ? 'import' : 'cli');
@@ -109,6 +109,10 @@ test('packaged Windows Pi: console Node is verified in stages before and after r
   assert.deepEqual(stagesOf(f.calls), ['runtime', 'import', 'cli'], 'cheap stages first, the full Pi import last');
   assert.deepEqual(f.calls[0].args, ['--version']);
   assert.match(f.calls[1].args[2], /import\("file:.*config\.js"\)\.then\(m => process\.stdout\.write\(String\(m\.VERSION\)\)\)/);
+  // (TPT9574) The import stage loads the package's own dist/config.js, wherever the CLI sits.
+  assert.ok(f.calls[1].args[2].includes(JSON.stringify(require('node:url').pathToFileURL(path.join(f.pkg, 'dist', 'config.js')).href)),
+    f.calls[1].args[2]);
+  assert.deepEqual(f.calls[2].args, [f.cli, '--version']);
   assert.equal(f.calls[1].args.includes('--version'), false, 'after -e, --version would print Node\'s version instead');
   assert.deepEqual(f.calls[2].args, [f.cli, '--version']);
   for (const [index, stage] of ['runtime', 'import', 'cli'].entries()) {

@@ -105,6 +105,29 @@ test('default ramp budgets the ninth Codex start against live headroom and reser
   assert.equal(pressured.run(5000, { fresh: false }, start).reason, 'pressure');
 });
 
+test('a low-headroom base slot needs a measured flat swap minute; warning, critical and swap growth hold it', () => {
+  const p = resolve({}, {}, host48);
+  const start = { running: 4, estimateBytes: estimatePeak(p, { taskAgent: 'codex' }).bytes };
+  const host = { reclaimableEstimateBytes: Math.round(6.32 * GiB), swapOutBytes: 12 * GiB };
+  for (const [change, reason] of [
+    [{ pressure: 'warning' }, 'pressure'],
+    [{ pressure: 'critical' }, 'pressure'],
+    [{ swapOutBytes: host.swapOutBytes + 512 * MiB }, 'swap'],
+    [{ swapOutBytes: host.swapOutBytes + 16384 }, 'headroom'],
+  ]) {
+    const h = harness(p);
+    for (let at = 0; at < 60000; at += 5000) {
+      assert.equal(h.run(at, host, start).reason, 'headroom');
+    }
+    assert.equal(h.run(60000, host, start).allowed, true);
+    const changed = { ...host, ...change };
+    assert.equal(h.run(65000, changed, start).reason, reason);
+    const recovered = { ...changed, pressure: 'normal' };
+    for (let at = 70000; at <= 165000; at += 5000) h.run(at, recovered, start);
+    assert.equal(h.run(165000, recovered, start).allowed, true);
+  }
+});
+
 test('only additional pressure-mode starts need a full swap window; allocated swap alone never blocks', () => {
   const h = harness();
   assert.equal(h.run(0, { swapOutBytes: 100 * GiB }).allowed, true);
@@ -230,13 +253,15 @@ test('warning and critical outrank concurrent swap and headroom; first-slot reco
     const h = harness(p);
     h.run(0);
     const normal = { swapOutBytes: GiB, reclaimableEstimateBytes: 11 * GiB };
-    const low = { ...normal, reclaimableEstimateBytes: 11 * GiB - 1 };
-    assert.equal(h.run(5000, { ...low, pressure: level }).reason, 'pressure');
+    const lowBytes = 11 * GiB - 1;
+    assert.equal(h.run(5000, { ...normal, reclaimableEstimateBytes: lowBytes, pressure: level }).reason, 'pressure');
     assert.equal(h.run(5000, normal).allowed, false, 'conflicting normal sample at the alarm timestamp');
     for (let at = 10000; at <= 30000; at += 5000) assert.equal(h.run(at, normal).allowed, false);
     assert.equal(h.run(35000, { ...normal, sampledAt: 10000 }).allowed, false, 'stale sample restarts recovery');
+    // Keep swap active so the first ticket is using its early recovery rule.
+    normal.swapOutBytes += 128 * MiB;
     for (let at = 40000; at < 70000; at += 5000) assert.equal(h.run(at, normal).allowed, false);
-    assert.equal(h.run(70000, low).reason, 'headroom');
+    assert.equal(h.run(70000, { ...normal, reclaimableEstimateBytes: lowBytes }).reason, 'headroom');
     assert.equal(h.run(70001, normal).allowed, true);
     assert.equal(h.run(70001, normal, { running: 1 }).allowed, false);
     assert.equal(h.state.alarm, 'pressure');

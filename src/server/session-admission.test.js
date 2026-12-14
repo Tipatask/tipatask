@@ -748,6 +748,63 @@ test('coordination doubt holds a raised project cap to the shared fallback count
 
 // ── Default ramp launch accounting and recovery ──
 
+test('a fifth Codex start drains on a 48 GiB Mac with green pressure and a flat swap-out minute', async t => {
+  const h = harness(t, { mode: 'ramp', pinned: false, hardware: { totalMemBytes: 48 * GiB, cores: 18 } });
+  const a = h.instance(1000);
+  // Activity Monitor shows allocated swap. The independent VM swap-out counter
+  // can be any baseline; only its change over the replay matters.
+  h.host.swapOutBytes = 12 * GiB;
+  await h.advance(0);
+  for (let n = 0; n < 4; n++) {
+    const { session } = a.request(`C${n}`);
+    session._memoryRunId = `run-${n}`;
+    h.processes.rows.push({ id: session._memoryRunId, currentRssBytes: GiB,
+      observableRssBytes: GiB, peakRssBytes: GiB, peakMinusCurrentBytes: 0 });
+  }
+  await tick();
+  await h.advance(5000);
+  await h.advance(10000);
+  assert.equal(a.queue.countRunning(), 4);
+  assert.equal(a.admission.snapshot().launchReservedBytes, 0);
+
+  // Model 6.32 GiB cached and 8 MiB free (the screenshot has no free-page
+  // counter). The default reserve + burst + Codex estimate totals 6.34 GiB.
+  h.host.reclaimableEstimateBytes = Math.round(6.32 * GiB) + 8 * MiB;
+  h.host.compressorBytes = Math.round(13.58 * GiB);
+  a.request('fifth');
+  const [queued] = a.queue.snapshot('/a').queued;
+  assert.deepEqual([queued.reason, queued.requiredBytes, queued.hostPressure],
+    ['headroom', Math.ceil(0.08 * 48 * GiB) + 512 * MiB + 2 * GiB, 'normal']);
+  for (let at = 15000; at <= 60000; at += 5000) await h.advance(at);
+  assert.deepEqual(a.started, ['C0', 'C1', 'C2', 'C3', 'fifth'],
+    JSON.stringify(a.queue.snapshot('/a').queued));
+  assert.equal(a.queue.size(), 0);
+  assert.equal(a.admission.snapshot().swapBytes, 0);
+  a.request('sixth');
+  assert.equal(a.queue.snapshot('/a').queued[0].reason, 'headroom');
+});
+
+test('when a flat minute opens a base slot, a smaller ticket on a second instance waits its turn', async t => {
+  const h = harness(t, { mode: 'ramp', pinned: false,
+    projectConfigs: { '/b': { AGENT_ADMISSION_WORKLOAD_CLASS: 'ordinary' } } });
+  const a = h.instance(1000), b = h.instance(2000);
+  h.host.reclaimableEstimateBytes = GiB;
+  for (let at = 0; at <= 55000; at += 5000) await h.advance(at);
+  a.request('older');
+  b.request('smaller', '/b');
+  assert.equal(a.queue.snapshot().queued[0].reason, 'headroom');
+  assert.equal(b.queue.snapshot().queued[0].reason, 'headroom');
+  h.clock.at = 60000;
+  await b.admission.poll();
+  assert.equal(b.queue.snapshot().queued[0].reason, 'fifo');
+  await a.admission.poll();
+  await tick();
+  assert.deepEqual(a.started, ['older']);
+  await b.admission.poll();
+  assert.equal(b.queue.snapshot().queued[0].reason, 'headroom');
+  assert.deepEqual(b.started, []);
+});
+
 test('default ramp fits a healthy fifth Codex launch despite estimated growth in existing trees', async t => {
   const h = harness(t, { mode: 'ramp', pinned: false, hardware: { totalMemBytes: 48 * GiB, cores: 18 } });
   const a = h.instance(1000); await h.advance(0);

@@ -259,7 +259,9 @@ test('unassigned HUMAN discussion switches to execution only after saving an age
   mount([task('TPT1', { category: 'HUMAN', agentAssignee: null })]);
   client.cards.setupCardInteractions(document.getElementById('app'));
   card('TPT1').querySelector('.btn-start-discussion').click();
+  await tick();
   assert.equal(launches.at(-1)[4].discussionMode, true);
+  assert.equal(tasks.get('TPT1').agentAssignee, null);
   await client.board.openTaskEditModal('TPT1');
   pickAgent('pi', 'test/pi-model');
   await save();

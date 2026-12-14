@@ -57,10 +57,14 @@ export const EFFORT_LABELS = { low: 'effort.low', medium: 'effort.medium', high:
 // localStorage (not sessionStorage) so the choice survives an app restart, not just a
 // page reload. Only stores the sticky cross-session default — per-tab overrides live on
 // chatState.objectiveModel / the chat-draft, not here.
-export const OBJECTIVE_MODEL_KEY = 'tipatask-objective-model';
+// (TPT9543) The level a Claude Code or Codex objective turn runs at with no effort picked: the
+// default of the server's config.OBJECTIVE_EFFORT. The Model picker shows and checks it then. A Pi
+// turn with none picked runs Pi's own default, and Gemini has no effort setting.
+export const OBJECTIVE_DEFAULT_EFFORT = 'medium';
 
 export const CODEX_MODELS = [
-  { value: 'gpt-5.6-sol',   label: 'gpt-5.6-sol (default)', description: 'Latest frontier agentic coding model.' },
+  { value: 'gpt-6.3-astra', label: 'GPT-6.3-Astra' },
+  { value: 'gpt-5.6-sol',   label: 'gpt-5.6-sol',           description: 'Frontier agentic coding model.' },
   { value: 'gpt-5.6-terra', label: 'gpt-5.6-terra',         description: 'Balanced agentic coding model for everyday work.' },
   { value: 'gpt-5.6-luna',  label: 'gpt-5.6-luna',          description: 'Fast and affordable agentic coding model.' },
   { value: 'gpt-5.5',       label: 'gpt-5.5',                description: 'Frontier model for complex coding, research, and real-world work.' },

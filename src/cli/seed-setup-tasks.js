@@ -363,7 +363,9 @@ const CODE_SCAN_TASK_DESCRIPTION = [
 
 function discoveryBlock(questionBullets) {
   return [
-    '1. ASK THE USER FIRST. Read the "## Existing Code" section of @ai/architecture/GENERAL.md — the "Scan for pre-existing code" task you depend on already inventoried any code that was here before, and its inspection tasks recorded what it is for. Beyond that there is no code to read, so do not write the deliverable below from assumptions. In objective-chat, ask the user concrete clarifying questions until you can write it without guessing. Cover at minimum:',
+    '1. CHECK FOR EXISTING CODE, THEN ASK THE USER. Read the "## Existing Code" section of @ai/architecture/GENERAL.md. Use the recorded findings, including an explicit "No pre-existing code found." result.',
+    `   If the section is missing, empty, or contains only a placeholder, do a read-only check before asking questions. List the project root and first-level directories, skipping ${CODE_SCAN_SKIP_DIRS}. Look for source files (including loose files at the root) and manifests such as package.json, pyproject.toml, or go.mod. If you find any, read the relevant READMEs, manifests, and entry points to see what is implemented. If you find none, tell the user what you checked.`,
+    '   In objective-chat, ask the user concrete clarifying questions until you can write the deliverable without guessing. Ask what role any existing code should play. Cover at minimum:',
     ...questionBullets.map(q => `   - ${q}`),
     '   Ask in batches of 3-5 questions, wait for answers, follow up on vague replies. If the user says "you decide", record it as an explicit **Assumption** line in the deliverable instead of silently choosing.',
   ].join('\n');
@@ -843,7 +845,7 @@ async function seedPresetTasks(preset, { projectRoot, apiBaseUrl, token, project
   for (let i = 0; i < defs.length; i++) {
     const [title, description, extra = {}] = defs[i];
     const dependsOnIdx = extra.dependsOn ?? (extra.dependsOnCodeScan ? [0] : []);
-    const dependencies = dependsOnIdx.map(idx => keys[idx]);
+    const dependencies = dependsOnIdx.map(idx => keys[idx]).filter(key => !stranded.includes(key));
     const body = {
       title,
       description,

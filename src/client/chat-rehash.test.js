@@ -21,7 +21,8 @@ function chat() {
   const storage = new Map();
   const sockets = [];
   const tab = { tabId: 'obj-new-1', chatState: null, viewState: { composer: { value: 'stale draft' } } };
-  const state = { tabsState: [tab], activeTabId: tab.tabId, chatState: null, subtaskStack: [], chatPersistEpoch: 0 };
+  const state = { tabsState: [tab], activeTabId: tab.tabId, chatState: null, subtaskStack: [], chatPersistEpoch: 0,
+    objectiveProviders: [{ id: 'claude', available: true, models: [{ value: 'opus' }, { value: 'claude-fable-5' }] }] };
   const env = {
     // Separate UI actions must not share a millisecond-derived tab/session id.
     Date: class extends Date { static now() { return now++; } },
@@ -46,7 +47,14 @@ function chat() {
       constructor() { sockets.push(this); }
       send(data) { this.sent.push(JSON.parse(data)); }
     },
-    effectiveObjectiveModel: () => null,
+    // (TPT9543) The model selection and its effort (objectiveEffortFor()); nothing is remembered
+    // unless a test says so.
+    EFFORT_LEVELS: ['low', 'medium', 'high', 'max'], AGENT_PICK_EFFORT_AGENTS: ['claude', 'codex', 'pi'],
+    preset: null, readObjectivePreset: () => env.preset,
+    rememberObjectivePreset: (selection, effort) => {
+      const separator = selection.indexOf(':');
+      env.preset = { agent: selection.slice(0, separator), model: selection.slice(separator + 1), effort };
+    },
     // (TPT9007) The real i18n lookups — the composer copy (placeholder, word count) is translated now.
     OBJECTIVE_HISTORY_PAGE_MESSAGES: 20, escapeAttr, t, tc,
     // (TPT9411) A user bubble's images and files (renderObjectiveContent()).
@@ -66,7 +74,9 @@ function chat() {
   for (const name of ['rehashPayload', 'spawnObjectiveTab', 'openNewTab', 'tabSubtaskCtx', 'tabOriginTaskKey',
     'tabDiscussKey', 'renderObjectiveContent', 'transcriptStamp', 'transcriptStampAttrs',
     'startChat', 'connectObjectiveWS', 'sendChatMessage', 'clearActiveTab',
-    'saveChatState', 'restoreChatState', '_wrapChatStateInTab']) loadFunction(env, name);
+    'saveChatState', 'restoreChatState', '_wrapChatStateInTab',
+    'knownObjectiveSelection', 'effectiveObjectiveModel', 'objectiveEffortFor', 'effectiveObjectiveEffort', 'objectiveSelectionFields',
+    'keepTabSelection', 'setObjectiveModel']) loadFunction(env, name);
   return { env, state, tab, drafts, storage, sockets };
 }
 const split = { rehashIntent: 'split', taskKey: 'TPT210', title: 'TPT210', subtaskCtx: { taskKey: 'TPT210', title: 'Attachments' } };
@@ -329,4 +339,94 @@ test('(TPT255) showSplitModal()\'s .btn-split-auto and template.html\'s .btn-cre
   const createSlice = templateSrc.slice(createIdx, createIdx + 400);
   assert.match(createSlice, /spawnSplitObjectiveTab\(btn\.dataset\.taskKey, btn\.dataset\.taskTitle\)/,
     '.btn-create-subtasks must route through the same shared helper as Rehash -> Split -> AI');
+});
+
+// (TPT9543) The Model picker's effort rides beside the model on every frame of a tab (start,
+// follow-up, retry, restore) and stays the tab's own: a switch on a later reply reaches the
+// server, and a level the menus remember later never moves a running conversation.
+test('the effort picked with the model rides on start, follow-up, retry and restore frames, per tab', async () => {
+  const { env, state, tab, sockets } = chat();
+  env.preset = { agent: 'claude', model: 'opus', effort: 'high' };
+  state.objectiveModel = 'claude:claude-fable-5';
+  assert.equal(env.effectiveObjectiveEffort(), 'high');
+  env.startChat('Plan it', 'Plan it', 'planner rules');
+  sockets[0].onopen();
+  let frame = sockets[0].sent.at(-1);
+  assert.deepEqual([frame.type, frame.model, frame.effort], ['start', 'claude:opus', 'high']);
+  assert.equal(state.chatState.objectiveEffort, 'high');
+  assert.equal('objectiveEffort' in tab, false, 'the conversation holds the level now');
+
+  // A later preset pick leaves the conversation alone.
+  env.preset.effort = 'low';
+  await env.sendChatMessage('More detail');
+  frame = sockets[0].sent.at(-1);
+  assert.deepEqual([frame.type, frame.model, frame.effort], ['chat', 'claude:opus', 'high']);
+
+  // A switch on a later reply: Codex, one of its models and Max, in one pick.
+  env.setObjectiveModel('codex:gpt-a', { persist: true, effort: 'max' });
+  await env.sendChatMessage('Again');
+  frame = sockets[0].sent.at(-1);
+  assert.deepEqual([frame.type, frame.model, frame.effort], ['chat', 'codex:gpt-a', 'max']);
+  // Claude Code's Default row, then Gemini, which has no effort setting.
+  env.setObjectiveModel('claude:opus', { persist: true, effort: 'inherit' });
+  await env.sendChatMessage('Default level');
+  assert.equal(sockets[0].sent.at(-1).effort, 'inherit');
+  env.setObjectiveModel('gemini:gemini-test', { persist: true, effort: null });
+  await env.sendChatMessage('On Gemini');
+  frame = sockets[0].sent.at(-1);
+  assert.deepEqual([frame.model, frame.effort], ['gemini:gemini-test', null]);
+
+  // Back on Codex at High. Another tab's pick moves the shared default; this tab's socket closes,
+  // and the follow-up that starts the conversation over keeps its own model and level.
+  env.setObjectiveModel('codex:gpt-a', { persist: true, effort: 'high' });
+  state.objectiveModel = 'claude:opus';
+  sockets[0].readyState = 3;
+  env.buildObjectivePrompt = () => ({ systemPrompt: 'planner rules', userPrompt: 'retry' });
+  env.getObjectiveGroupingEnabled = () => true;
+  await env.sendChatMessage('Try again');
+  sockets[1].onopen();
+  frame = sockets[1].sent[0];
+  assert.deepEqual([frame.type, frame.model, frame.effort], ['start', 'codex:gpt-a', 'high']);
+
+  // A restored chat comes back with both.
+  state.chatState.messages[1].cards = [{ type: 'new', task: { title: 'Plan' } }];
+  state.chatState.messages[1].acceptedMask = [true];
+  env.saveChatState();
+  state.chatState = null;
+  state.tabsState = [];
+  assert.equal(env.restoreChatState(), true);
+  assert.equal(state.chatState.objectiveModel, 'codex:gpt-a');
+  assert.equal(state.chatState.objectiveEffort, 'high');
+  assert.equal(env.effectiveObjectiveEffort(), 'high');
+});
+
+test('objectiveEffortFor uses the preset only for an unsent tab on the same model', () => {
+  const { env } = chat();
+  env.preset = { agent: 'pi', model: 'vendor/model', effort: 'high' };
+  const unsent = { unsent: true };
+  assert.equal(env.objectiveEffortFor('claude:opus', 'high'), 'high');
+  assert.equal(env.objectiveEffortFor('codex:gpt-a', 'inherit'), 'inherit');
+  assert.equal(env.objectiveEffortFor('pi:vendor/model', 'inherit', unsent), null, 'Pi has no Default row: a picked one runs none');
+  assert.equal(env.objectiveEffortFor('pi:vendor/model', undefined, unsent), 'high');
+  assert.equal(env.objectiveEffortFor('pi:vendor/other', undefined, unsent), null);
+  assert.equal(env.objectiveEffortFor('claude:opus', 'turbo'), null, 'a level nobody offers is dropped');
+  env.preset = { agent: 'claude', model: 'opus', effort: 'max' };
+  assert.equal(env.objectiveEffortFor('claude:opus', undefined, unsent), 'max');
+  assert.equal(env.objectiveEffortFor('claude:claude-fable-5', undefined, unsent), null);
+  assert.equal(env.objectiveEffortFor('claude:opus', null, unsent), null, 'picked none: none');
+  assert.equal(env.objectiveEffortFor('claude:opus', undefined), null, 'a conversation never takes the remembered one');
+  assert.equal(env.objectiveEffortFor('gemini:gemini-test', 'high', unsent), null, 'Gemini has no effort setting');
+  assert.equal(env.objectiveEffortFor('', 'high'), null);
+  assert.equal(env.objectiveEffortFor(null, undefined, unsent), null);
+});
+
+test('a fresh Fable model pick sends no effort override', () => {
+  const { env, state, sockets } = chat();
+  state.objectiveModel = 'claude:opus';
+  env.setObjectiveModel('claude:claude-fable-5', { persist: true });
+  assert.equal(state.objectiveModel, 'claude:opus', 'the shared catalog default is untouched');
+  env.startChat('Plan it', 'Plan it', 'planner rules');
+  sockets[0].onopen();
+  const frame = sockets[0].sent.at(-1);
+  assert.deepEqual([frame.type, frame.model, frame.effort], ['start', 'claude:claude-fable-5', null]);
 });

@@ -124,6 +124,8 @@ function createSession(ws, pending, tabId, projectPath) {
                                                // providers/dispatch.js applyModelSelection(). specChat sessions
                                                // never read a selection and stay on this initial provider.
     selectedModel: null,      // (C1029) user-picked model for providerType; null = that provider's config default
+    selectedEffort: null,     // effort picked with selectedModel (applyModelSelection(), registry.js
+                              // parseSelection()); null = that provider's default effort
     _providerSwitchPending: false,  // (C1029) set by applyModelSelection on a provider change; consumed by
                                      // providers/transcript.js buildTurnPrompt() to send a handoff transcript
                                      // on the next turn instead of --resume-ing a session id that no longer exists

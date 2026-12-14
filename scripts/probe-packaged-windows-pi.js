@@ -12,11 +12,11 @@
 //   1. resolvePiLaunchAsync() — the staged verification (runtime → import → cli, each stage
 //      timed against its deadline), printed stage by stage; it must settle on a console Node
 //      and carry the staged Pi version.
-//   2. a forced one-millisecond probe of `cli.js --version` — the deadline must trip, the
+//   2. a forced one-millisecond probe of the CLI's `--version` — the deadline must trip, the
 //      captured child tree must be taken, and no node.exe child of this process may survive.
 //   3. --launch only: Pi itself through node-pty in a scratch directory, as a task terminal
-//      would spawn it (no model, no keys: Pi paints its TUI and reports "No models available"),
-//      timing the first byte and the TUI banner, then a tree kill and a survivor check.
+//      would spawn it (regular TUI, no model, no keys: Pi paints its TUI and reports "No models
+//      available"), timing the first byte and the TUI banner, then a tree kill and a survivor check.
 // Read-only apart from the scratch directory; never touches port 4455 or a running app. Pi may
 // try to download fd/rg from GitHub during --launch (its own first-run behaviour).
 const path = require('node:path');
@@ -59,8 +59,9 @@ function printChecks(checks = []) {
 // Runs inside the app's Electron runtime (ELECTRON_RUN_AS_NODE=1).
 async function inner(resources, { launch, waitMs }) {
   const su = require(path.join(resources, 'app.asar', 'src', 'server', 'spawn-utils.js'));
-  const cli = path.join(resources, 'pi', 'node_modules', '@earendil-works', 'pi-coding-agent', 'dist', 'cli.js');
-  const manifest = JSON.parse(fs.readFileSync(path.join(path.dirname(cli), '..', 'package.json'), 'utf8'));
+  const pkgDir = path.join(resources, 'pi', 'node_modules', '@earendil-works', 'pi-coding-agent');
+  const cli = path.join(pkgDir, ...su.PI_CLI_PATH);
+  const manifest = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf8'));
   console.log(`host ${process.arch} ${os.cpus()[0]?.model || ''} x${os.cpus().length}, electron ${process.versions.electron}, node ${process.versions.node}, Pi ${manifest.version}`);
   console.log(`resources ${resources}`);
 
@@ -97,17 +98,19 @@ async function inner(resources, { launch, waitMs }) {
   fs.mkdirSync(cwd, { recursive: true });
   const env = su.augmentPathEnv({ TERM: 'xterm-256color', PI_SKIP_VERSION_CHECK: '1', ...resolved.env });
   const start = Date.now();
-  const term = pty.spawn(resolved.command, [...resolved.argsPrefix, '--approve'], { cwd, env, cols: 100, rows: 30, useConpty: true });
-  // The banner is matched on ANSI-stripped text: the TUI paints "pi" and "v0.84.1" with
-  // colour sequences between them.
+  const term = pty.spawn(resolved.command, [...resolved.argsPrefix, '--approve', '--tui-mode', 'regular'],
+    { cwd, env, cols: 100, rows: 30, useConpty: true });
+  // The banner is matched on ANSI-stripped text: the TUI header paints Pi's logo and the staged
+  // version ("v1.8.0") with colour sequences around them.
   const strip = text => text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\x1b\][^\x07]*\x07/g, '');
+  const banner = new RegExp(`(^|\\s)v${manifest.version.replace(/\./g, '\\.')}(\\s|$)`, 'm');
   let output = '', firstAt = null, bannerAt = null;
   await new Promise(resolve => {
     const done = setTimeout(resolve, waitMs);
     term.onData(data => {
       if (firstAt === null) firstAt = Date.now() - start;
       output += data;
-      if (bannerAt === null && /pi v\d+\.\d+/.test(strip(output))) { bannerAt = Date.now() - start; clearTimeout(done); setTimeout(resolve, 500); }
+      if (bannerAt === null && banner.test(strip(output))) { bannerAt = Date.now() - start; clearTimeout(done); setTimeout(resolve, 500); }
     });
     term.onExit(() => { clearTimeout(done); resolve(); });
   });

@@ -71,10 +71,10 @@ const startMsg = () => JSON.stringify({
   systemPrompt: 'READ-ONLY PLANNER',
 });
 
-function expectedKey({ tasks, projectPath = PROJECT_PATH, provider = 'claude', model = 'claude-sonnet-5' }) {
+function expectedKey({ tasks, projectPath = PROJECT_PATH, provider = 'claude', model = 'claude-sonnet-5', effort }) {
   return buildKey({
     taskId: TASK_ID, task: tasks.find(t => t.id === TASK_ID) || null, tasks, userText: USER_TEXT,
-    projectPath, provider, model,
+    projectPath, provider, model, effort,
   });
 }
 
@@ -88,6 +88,18 @@ test('first-turn lookup with a valid project root misses cleanly, records the ke
   assert.equal(session._objectiveCacheTaskId, TASK_ID);
   assert.equal(turns.length, 1);
   assert.ok(!frames.some(f => f.type === 'objective-result'));
+});
+
+test('a picked effort keys its own answers: a reply cached without one is not replayed for it', async () => {
+  const { handlers, turns, session, tasks } = wire({ session: { selectedEffort: 'max' } });
+  objectiveResponseCache.set(expectedKey({ tasks }), {
+    content: 'cached at the default effort', tokens: { input: 1, output: 2 }, cards: [], filesAddressed: [],
+    docUpdates: [], newTags: [], objectiveSummary: null, cachedAt: Date.now(),
+  });
+  await handlers.message(startMsg());
+  assert.equal(session._objectiveCacheKey, expectedKey({ tasks, effort: 'max' }));
+  assert.notEqual(session._objectiveCacheKey, expectedKey({ tasks }));
+  assert.equal(turns.length, 1, 'the turn runs at the picked effort');
 });
 
 test('first-turn lookup replays a cached payload instead of spawning', async () => {
@@ -163,8 +175,11 @@ test('buildKey is stable and sensitive to each input it documents', () => {
   // userText is trimmed; tag order/case do not matter
   assert.equal(buildKey({ ...base, userText: 'hello' }), key);
   assert.equal(buildKey({ ...base, task: { ...tasks[0], tags: ['a', 'B'] } }), key);
+  // No picked effort hashes exactly as a key built before efforts existed.
+  assert.equal(buildKey({ ...base, effort: null }), key);
+  assert.equal(buildKey({ ...base, effort: undefined }), key);
   for (const change of [
-    { projectPath: '/other' }, { provider: 'codex' }, { model: 'm2' }, { userText: 'different' },
+    { projectPath: '/other' }, { provider: 'codex' }, { model: 'm2' }, { effort: 'high' }, { userText: 'different' },
     { taskId: 'other' }, { task: { ...tasks[0], status: 'in_progress' } },
     { tasks: [...tasks, { id: 'y', status: 'pending', tags: [] }] },
   ]) {

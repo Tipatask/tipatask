@@ -181,8 +181,12 @@ export function opsToRanges(ops) {
   return { oldRanges, newRanges, changed: oldRanges.length > 0 || newRanges.length > 0, changeCount };
 }
 
-// ── Escape + wrap ranges over a plain string (title panel — no DOM needed) ──
-export function highlightPlainText(text, ranges, cls) {
+// ── Escape + wrap ranges over a plain string (the titles, and the description's raw mode — no
+//    DOM needed). `tag` is the element each range is wrapped in, as in applyRanges() below: the
+//    compare view passes 'del' for removed words and 'ins' for added ones, which browsers expose
+//    to assistive technology as a deletion and an insertion, so a screen reader can tell which
+//    words changed, not only the eye (TPT9612). ──
+export function highlightPlainText(text, ranges, cls, tag = 'span') {
   const s = String(text ?? '');
   const esc = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   if (!ranges || ranges.length === 0) return esc(s);
@@ -190,7 +194,7 @@ export function highlightPlainText(text, ranges, cls) {
   let pos = 0;
   for (const [start, end] of ranges) {
     if (start > pos) out += esc(s.slice(pos, start));
-    out += `<span class="${cls}">${esc(s.slice(start, end))}</span>`;
+    out += `<${tag} class="${cls}">${esc(s.slice(start, end))}</${tag}>`;
     pos = end;
   }
   if (pos < s.length) out += esc(s.slice(pos));

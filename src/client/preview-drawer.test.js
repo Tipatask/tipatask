@@ -643,18 +643,38 @@ test('styles.css lays the drawer out beside the chat, and over it at phone width
   assert.match(block('.preview-drawer-panel'), /overflow:\s*auto/, 'each tab body scrolls');
   assert.match(block('.preview-drawer-resize'), /cursor:\s*col-resize/);
   assert.match(block('.task-chat-panel.task-chat-panel--with-drawer'), /display:\s*grid/, 'the chat panel splits');
-  // (TPT9408) The standalone window fills the whole app window while a document is open.
-  const full = block('.task-chat-modal > .task-chat-panel--with-drawer');
-  assert.match(full, /width:\s*100%/, 'the standalone window takes the full width');
-  assert.match(full, /height:\s*100%/, 'and the full height');
-  assert.match(full, /border-radius:\s*0/, 'edge to edge: no card corners');
+  // While a document is open, all three chat surfaces fill the board area to the right of the
+  // left menu, including the top nav.
+  const areaAt = css.indexOf('.task-chat-modal > .task-chat-panel--with-drawer,');
+  assert.ok(areaAt >= 0, 'a board-area rule');
+  const [areaSelectors, area] = css.slice(areaAt, css.indexOf('}', areaAt)).split('{');
+  assert.deepEqual(areaSelectors.split(',').map((s) => s.trim()), [
+    '.task-chat-modal > .task-chat-panel--with-drawer',
+    '.task-edit-overlay--rail > .task-edit-panel--tabs:has(.task-chat-panel--with-drawer)',
+    '.objective-modal > .objective-modal-panel:has(> .objective-modal-body--with-drawer)',
+  ], 'the chat window, the task workspace (on every pane) and New Objective');
+  assert.match(area, /position:\s*absolute;/);
+  assert.match(area, /inset:\s*0;/, 'the panel fills its overlay from top to bottom');
+  for (const decl of ['width: auto', 'height: auto', 'max-width: none', 'max-height: none', 'margin: 0', 'border-width: 0', 'border-radius: 0', 'box-shadow: none']) {
+    assert.ok(area.includes(`${decl};`), `board area: ${decl}`);
+  }
+  assert.match(css, /:root \{[^}]*--top-nav-h:\s*48px;/, 'the top nav row is a token');
+  assert.match(block('.top-nav'), /height:\s*var\(--top-nav-h\);/, 'and the top nav is that tall');
+  // Each surface's overlay starts at the left menu's edge and follows its collapse.
+  assert.match(block('.task-chat-modal'), /inset:\s*0 0 0 200px;[\s\S]*transition:\s*left 0\.2s ease;/);
+  assert.match(css, /body\.left-nav-collapsed \.task-chat-modal \{ left: 56px; \}/);
+  assert.match(css, /@media \(max-width: 768px\) \{\s*\.task-chat-modal \{ left: 56px; \}\s*\}/);
+  assert.match(block('.objective-modal'), /inset:\s*0 0 0 200px;/);
+  assert.match(block('.task-edit-overlay--rail'), /left:\s*200px;/);
+  assert.doesNotMatch(css, /\.task-chat-modal > \.task-chat-panel[^{]*\{[^}]*100v[wh]/, 'no window-wide panel left');
   assert.doesNotMatch(css, /min\(1440px/, 'no fixed widened window any more');
   assert.match(block('.task-chat-panel--embedded.task-chat-panel--with-drawer'), /grid-template-rows/, 'the workspace pane splits');
   // The slim column gets the compact composer through a container query on its own width.
   assert.match(css, /\.task-chat-panel--with-drawer > \.task-chat-scroll,\s*\.task-chat-panel--with-drawer > \.task-chat-footer \{ container: task-chat-column \/ inline-size; \}/);
   const slim = css.match(/@container task-chat-column \(max-width: 36rem\) \{[^@]*?\n {2}\}/);
   assert.ok(slim, 'a slim-column block');
-  for (const rule of ['.task-chat-hint { display: none; }', '.task-chat-embed-slot .embed-menu-label { display: none; }', '.task-chat-selector-slot { flex: 1; }']) {
+  // (TPT9551) The Model slot that fills the row is a container: its trigger's narrow steps.
+  for (const rule of ['.task-chat-hint { display: none; }', '.task-chat-embed-slot .embed-menu-label { display: none; }', '.task-chat-selector-slot { flex: 1; container: task-chat-model / inline-size; }']) {
     assert.ok(slim[0].includes(rule), `slim column: ${rule}`);
   }
   const phone = css.match(/@media \(max-width: 640px\) \{\s*\.preview-drawer,[^@]*/);
@@ -663,4 +683,320 @@ test('styles.css lays the drawer out beside the chat, and over it at phone width
   assert.match(phone[0], /\.preview-drawer-resize \{ display: none; \}/, 'with nothing to resize');
   // A backdrop would block the chat: the drawer has none.
   assert.equal(/\.preview-drawer-backdrop/.test(css), false);
+});
+
+// ── (TPT9607) The surface move ──────────────────────────────────────────────────────────────
+// Docking and leaving move the `surface` between its card and the board area instead of
+// switching it at once. happy-dom lays nothing out and runs no transitions, so the surface is
+// emulated: its box is the card, or the board area under the host class, or what the move pinned
+// inline (mid-move: `geometry.animated`, where the browser has it); a style flush of the pinned
+// surface before the moving class arrives is the box its transitions start from; and those
+// transitions are fake CSSTransition objects the test finishes, cancels or leaves running.
+// Frames come from a manual requestAnimationFrame queue.
+const CARD = { left: 300, top: 56, width: 880, height: 688 };
+const AREA = { left: 200, top: 0, width: 1080, height: 800 };
+const MOVING = drawerModule.PREVIEW_DRAWER_MOVING_CLASS;
+const MOVED = ['left', 'top', 'width', 'height', 'border-top-left-radius', 'border-top-right-radius',
+  'border-bottom-right-radius', 'border-bottom-left-radius', 'box-shadow'];
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+function manualFrames(t) {
+  const queue = new Map();
+  let seq = 0;
+  const saved = [globalThis.requestAnimationFrame, globalThis.cancelAnimationFrame];
+  globalThis.requestAnimationFrame = (fn) => { queue.set(++seq, fn); return seq; };
+  globalThis.cancelAnimationFrame = (id) => { queue.delete(id); };
+  t.after(() => { [globalThis.requestAnimationFrame, globalThis.cancelAnimationFrame] = saved; });
+  return {
+    pending: () => queue.size,
+    run() { const due = [...queue.values()]; queue.clear(); for (const fn of due) fn(0); },
+  };
+}
+
+function makeSurface(t, width = 880) {
+  const made = makeHost(width);
+  const { host } = made;
+  const overlay = document.createElement('div');
+  overlay.style.position = 'fixed';
+  document.body.appendChild(overlay);
+  overlay.appendChild(host); // the host is its own surface, as the chat window's panel is
+  overlay.getBoundingClientRect = () => ({ left: 0, top: 0, right: 1280, bottom: 800, width: 1280, height: 800 });
+  Object.defineProperty(host, 'offsetParent', { configurable: true, get: () => (host.isConnected ? overlay : null) });
+  const geometry = { reduced: false, animated: null, starts: [], moves: [], laidOut: true };
+  const px = (prop) => parseFloat(host.style.getPropertyValue(prop));
+  const pinned = () => host.style.getPropertyValue('position') === 'absolute';
+  const inlineBox = () => ({ left: px('left'), top: px('top'), width: px('width'), height: px('height') });
+  host.getBoundingClientRect = () => {
+    let box = { left: 0, top: 0, width: 0, height: 0 };
+    if (!geometry.laidOut) box = { left: 0, top: 0, width: 0, height: 0 };
+    else if (!pinned()) box = host.classList.contains(HOST_CLASS) ? AREA : CARD;
+    else if (geometry.animated && host.classList.contains(MOVING)) box = geometry.animated;
+    else box = inlineBox();
+    return { ...box, right: box.left + box.width, bottom: box.top + box.height, x: box.left, y: box.top };
+  };
+  const realStyle = globalThis.getComputedStyle;
+  globalThis.getComputedStyle = (el, ...rest) => {
+    if (el === host && pinned() && !host.classList.contains(MOVING)) geometry.starts.push(inlineBox());
+    return realStyle(el, ...rest);
+  };
+  t.after(() => { globalThis.getComputedStyle = realStyle; });
+  host.getAnimations = () => {
+    if (geometry.reduced || !host.classList.contains(MOVING)) return [];
+    if (geometry.moves.length < geometry.starts.length) {
+      const move = MOVED.map((transitionProperty) => {
+        const transition = { transitionProperty, playState: 'running', effect: { getComputedTiming: () => ({ endTime: 200 }) } };
+        transition.finished = new Promise((resolve, reject) => { transition.resolve = resolve; transition.reject = reject; });
+        transition.finished.catch(() => {});
+        return transition;
+      });
+      geometry.moves.push(move);
+    }
+    return geometry.moves.at(-1);
+  };
+  const current = () => geometry.moves.at(-1);
+  geometry.finish = (move = current()) => { for (const tr of move) { tr.playState = 'finished'; tr.resolve(tr); } };
+  geometry.cancel = (move = current()) => {
+    for (const tr of move) { tr.playState = 'idle'; tr.reject(new DOMException('canceled', 'AbortError')); }
+  };
+  // Whatever a failed step left running ends with the test, so no backstop waits on it forever.
+  t.after(() => { for (const move of geometry.moves) if (move.some(tr => tr.playState === 'running')) geometry.cancel(move); });
+  return { ...made, overlay, geometry, inlineBox, pinned };
+}
+
+const boxOf = (el) => { const r = el.getBoundingClientRect(); return { left: r.left, top: r.top, width: r.width, height: r.height }; };
+
+test('(TPT9607) opening and closing move the surface between its boxes, frame by frame, then hand it back', async (t) => {
+  reset();
+  const frames = manualFrames(t);
+  const s = makeSurface(t);
+  s.host.style.setProperty('margin-top', '7px'); // an inline style of the surface's own
+  const calls = [];
+  const drawer = createPreviewDrawer(s.host, {
+    hostClass: HOST_CLASS,
+    surface: () => s.host,
+    onLayoutChange: () => {
+      calls.push('before');
+  t.after(() => drawer.destroy()); // a failed step never leaves a move (and its backstop) running
+      return (phase) => calls.push(phase.frame ? 'frame' : 'after');
+    },
+  });
+  s.input.focus();
+  s.input.value = 'typ';
+
+  drawer.open({ id: 'a', title: 'a', body: doc('Alpha') }, { focus: false });
+  assert.deepEqual(s.geometry.starts, [CARD], 'it starts from the card, flushed before it moves');
+  assert.ok(s.host.classList.contains(MOVING), 'moving');
+  assert.deepEqual(s.inlineBox(), AREA, 'towards the board area');
+  assert.equal(s.host.style.getPropertyValue('position'), 'absolute');
+  for (const [prop, value] of [['right', 'auto'], ['bottom', 'auto'], ['margin-top', '0px'], ['max-width', 'none']]) {
+    assert.equal(s.host.style.getPropertyValue(prop), value, `pinned: ${prop}`);
+  }
+  assert.ok(s.host.classList.contains(HOST_CLASS), 'the new layout is in place under it');
+  assert.deepEqual(calls, ['before', 'after'], 'the host keeps its view at the switch');
+  same(document.activeElement, s.input, 'the composer keeps focus');
+
+  // Every frame of the move: the host keeps its view, the drawer clamps to the host.
+  s.input.value += 'ing';
+  s.size.width = 980;
+  frames.run();
+  frames.run();
+  assert.deepEqual(calls, ['before', 'after', 'frame', 'frame']);
+  assert.equal(shownWidth(s.host), `${980 - MIN_TRANSCRIPT_WIDTH}px`, 'the drawer follows the growing host');
+  let done = false;
+  drawer.settled().then(() => { done = true; });
+  await flush();
+  assert.equal(done, false, 'settled() waits for the move');
+
+  s.size.width = 1080;
+  s.geometry.finish();
+  await flush();
+  assert.equal(done, true, 'and resolves once it settles');
+  assert.equal(s.host.classList.contains(MOVING), false);
+  assert.equal(s.pinned(), false, 'unpinned: the layout places it');
+  assert.equal(s.host.style.getPropertyValue('margin-top'), '7px', 'its own inline style is back');
+  for (const prop of ['left', 'top', 'width', 'height', 'right', 'bottom', 'box-shadow', 'border-top-left-radius', 'max-width']) {
+    assert.equal(s.host.style.getPropertyValue(prop), '', `${prop} left behind`);
+  }
+  assert.deepEqual(boxOf(s.host), AREA, 'where the move ended: no jump');
+  assert.deepEqual(calls, ['before', 'after', 'frame', 'frame', 'after'], 'once more when it settles');
+  assert.equal(shownWidth(s.host), `${1080 - MIN_TRANSCRIPT_WIDTH}px`);
+  assert.equal(frames.pending(), 0, 'no frames once settled');
+  same(document.activeElement, s.input);
+  assert.equal(s.input.value, 'typing', 'typed text untouched');
+
+  // Closing the last tab: back to the card from the board area.
+  calls.length = 0;
+  drawer.close('a');
+  assert.deepEqual(s.geometry.starts.at(-1), AREA);
+  assert.deepEqual(s.inlineBox(), CARD);
+  assert.equal(s.host.classList.contains(HOST_CLASS), false, 'the card layout is in place');
+  assert.equal(shownWidth(s.host), '', 'no drawer width left on the host');
+  frames.run();
+  assert.deepEqual(calls, ['before', 'after', 'frame']);
+  s.geometry.finish();
+  await flush();
+  assert.equal(s.pinned(), false);
+  assert.deepEqual(boxOf(s.host), CARD);
+  assert.deepEqual(calls, ['before', 'after', 'frame', 'after']);
+  assert.equal(shownWidth(s.host), '', 'still none: the drawer is gone');
+  same(document.activeElement, s.input);
+});
+
+test('(TPT9607) a second switch mid-move continues from where the surface is', async (t) => {
+  reset();
+  const frames = manualFrames(t);
+  const s = makeSurface(t);
+  const drawer = createPreviewDrawer(s.host, { hostClass: HOST_CLASS, surface: s.host });
+  t.after(() => drawer.destroy()); // a failed step never leaves a move (and its backstop) running
+  drawer.open({ id: 'a', title: 'a', body: doc('Alpha') });
+  const first = s.geometry.moves.at(-1);
+  frames.run();
+  const midway = { left: 250, top: 52, width: 980, height: 720 };
+  s.geometry.animated = midway; // where the browser has it now
+  let done = false;
+  drawer.settled().then(() => { done = true; });
+
+  drawer.closeAll();
+  assert.equal(s.geometry.starts.length, 2);
+  assert.deepEqual(s.geometry.starts.at(-1), midway, 'the move back starts where the surface is');
+  assert.deepEqual(s.inlineBox(), CARD, 'towards the card');
+  assert.ok(s.host.classList.contains(MOVING));
+  await flush();
+  assert.equal(done, false, 'still moving: the move back runs');
+  s.geometry.finish(first); // the first move's transitions report late
+  await flush();
+  assert.ok(s.host.classList.contains(MOVING), 'a stale move never ends the new one');
+  s.geometry.animated = null;
+  s.geometry.finish();
+  await flush();
+  assert.equal(done, true);
+  assert.equal(s.pinned(), false);
+  assert.deepEqual(boxOf(s.host), CARD);
+  assert.equal(frames.pending(), 0);
+
+  // Destroyed while it grows, the drawer still open: unpinned with it.
+  drawer.open({ id: 'b', title: 'b', body: doc('Beta') });
+  assert.ok(s.pinned());
+  drawer.destroy();
+  assert.equal(s.pinned(), false);
+  assert.equal(s.host.classList.contains(MOVING), false);
+  assert.equal(frames.pending(), 0);
+});
+
+test('(TPT9607) with no transition (reduced motion) the switch is instant, and no surface keeps the old behavior', async (t) => {
+  reset();
+  const frames = manualFrames(t);
+  const s = makeSurface(t);
+  s.geometry.reduced = true; // styles.css turns the transition off: getAnimations() has none
+  const calls = [];
+  const drawer = createPreviewDrawer(s.host, {
+    hostClass: HOST_CLASS, surface: () => s.host,
+    onLayoutChange: () => () => calls.push('after'),
+  });
+  t.after(() => drawer.destroy()); // a failed step never leaves a move (and its backstop) running
+  drawer.open({ id: 'a', title: 'a', body: doc('Alpha') });
+  assert.equal(s.host.classList.contains(MOVING), false);
+  assert.equal(s.pinned(), false, 'nothing pinned');
+  assert.deepEqual(boxOf(s.host), AREA, 'in the board area at once');
+  assert.deepEqual(calls, ['after']);
+  assert.equal(frames.pending(), 0);
+  let done = false;
+  drawer.settled().then(() => { done = true; });
+  await flush();
+  assert.equal(done, true, 'nothing to wait for');
+  drawer.closeAll();
+  assert.deepEqual(boxOf(s.host), CARD);
+  assert.equal(s.host.getAttribute('style') || '', '', 'no inline style left');
+
+  // A surface that is not laid out (hidden) has no box to move from.
+  s.geometry.reduced = false;
+  s.geometry.laidOut = false;
+  s.geometry.starts.length = 0;
+  drawer.open({ id: 'b', title: 'b', body: doc('Beta') });
+  assert.equal(s.geometry.starts.length, 0);
+  assert.equal(s.pinned(), false);
+  drawer.closeAll();
+
+  // No surface: one switch, one call, as before.
+  s.geometry.laidOut = true;
+  const plain = createPreviewDrawer(s.host, { hostClass: HOST_CLASS, onLayoutChange: () => () => calls.push('plain') });
+  t.after(() => plain.destroy()); // a failed step never leaves a move (and its backstop) running
+  plain.open({ id: 'c', title: 'c', body: doc('Gamma') });
+  assert.equal(s.pinned(), false);
+  assert.deepEqual(calls.slice(-1), ['plain']);
+  plain.destroy();
+});
+
+test('(TPT9607) a move settles when its transitions are canceled, the window resizes or the drawer goes', async (t) => {
+  reset();
+  const frames = manualFrames(t);
+  const s = makeSurface(t);
+  const calls = [];
+  const drawer = createPreviewDrawer(s.host, {
+    hostClass: HOST_CLASS, surface: () => s.host,
+    onLayoutChange: () => (phase) => calls.push(phase.frame ? 'frame' : 'after'),
+  });
+  t.after(() => drawer.destroy()); // a failed step never leaves a move (and its backstop) running
+  drawer.open({ id: 'a', title: 'a', body: doc('Alpha') });
+  s.geometry.cancel(); // the surface left the layout: its transitions end without finishing
+  await flush();
+  assert.equal(s.pinned(), false, 'canceled: settled where the layout puts it');
+  assert.deepEqual(calls, ['after', 'after']);
+
+  drawer.closeAll();
+  assert.ok(s.host.classList.contains(MOVING));
+  window.dispatchEvent(new Event('resize'));
+  assert.equal(s.pinned(), false, 'a resized window takes the new layout at once');
+  assert.equal(s.host.classList.contains(MOVING), false);
+  window.dispatchEvent(new Event('resize'));
+
+  drawer.open({ id: 'b', title: 'b', body: doc('Beta') });
+  s.geometry.finish();
+  await flush();
+  drawer.closeAll();
+  let done = false;
+  drawer.settled().then(() => { done = true; });
+  assert.ok(s.pinned(), 'closed, still moving back to the card');
+  drawer.destroy(); // the chat closed mid-move: the surface (a workspace outlives it) is handed back
+  assert.equal(s.pinned(), false);
+  assert.equal(s.host.classList.contains(MOVING), false);
+  assert.equal(s.host.getAttribute('style') || '', '', 'its inline styles are its own again');
+  await flush();
+  assert.equal(done, true, 'nobody waits on a destroyed drawer');
+  const seen = calls.length;
+  frames.run(); // (a drawer an earlier test left open may have queued one on the resize events)
+  assert.equal(calls.length, seen, 'no move frames after it');
+});
+
+test('(TPT9607) the backstop settles a move whose transitions never report, waiting out running ones', async (t) => {
+  reset();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  manualFrames(t);
+  const s = makeSurface(t);
+  const drawer = createPreviewDrawer(s.host, { hostClass: HOST_CLASS, surface: () => s.host });
+  t.after(() => drawer.destroy()); // a failed step never leaves a move (and its backstop) running
+  drawer.open({ id: 'a', title: 'a', body: doc('Alpha') });
+  t.mock.timers.tick(499);
+  assert.ok(s.pinned(), 'not before the end plus slack');
+  t.mock.timers.tick(1);
+  assert.ok(s.pinned(), 'still running (slowed down, or a hidden page): it waits again');
+  for (const tr of s.geometry.moves.at(-1)) tr.playState = 'finished'; // ended, never reported
+  t.mock.timers.tick(500);
+  assert.equal(s.pinned(), false, 'settled by the backstop');
+  assert.equal(s.host.classList.contains(MOVING), false);
+  drawer.destroy();
+});
+
+test('(TPT9607) styles.css moves the surface in 0.2s, easing out, and not at all with reduced motion', () => {
+  const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const at = css.indexOf(`.${MOVING} {`);
+  assert.ok(at >= 0, 'a rule for the moving surface');
+  const rule = css.slice(at, css.indexOf('}', at));
+  assert.match(rule, /transition-property:\s*left, top, width, height, border-radius, box-shadow;/);
+  assert.match(rule, /transition-duration:\s*0\.2s;/);
+  assert.match(rule, /transition-timing-function:\s*ease-out;/);
+  const reduced = [...css.matchAll(/@media \(prefers-reduced-motion: reduce\) \{([\s\S]*?)\n {2}\}/g)].map((m) => m[1]);
+  assert.ok(reduced.some((body) => new RegExp(`\\.${MOVING} \\{ transition: none; \\}`).test(body)),
+    'no transition with reduced motion: the switch is instant');
+  assert.ok(at < css.indexOf(`.${MOVING} { transition: none; }`), 'and that rule comes later, so it wins');
 });

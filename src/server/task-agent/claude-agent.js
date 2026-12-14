@@ -9,7 +9,7 @@ const config = require('../config');
 const { getStaticBundle, getTaskStartupGrepBundle } = require('../static-context');
 const { resolveBin, resolveBinAsync, augmentPathEnv, prependPathEnv, projectEnvExtras, resolveNvmBinDir, resolveSpawnModel, resolveAttentionTerminalBell, cliSpawnSpec, winExecSpec } = require('../spawn-utils');
 const { matchPromptLine, CLAUDE_PROMPT_PATTERNS, CLAUDE_PENDING_PASTE_RE } = require('./prompt-detect');
-const { buildClaudeModelList } = require('./model-registry');
+const { buildClaudeModelList, claudeListingComplete, CLAUDE_ROW_RE } = require('./model-registry');
 const { buildHeadersHelperCommand, writeSpawnMcpConfig } = require('../mcp-spawn-config');
 const { writeProjectClaudeTrust } = require('../project-config');
 const { resolveComputerUse, claudeComputerUseLaunch } = require('../computer-use');
@@ -17,16 +17,18 @@ const claudeLive = require('./claude-live-mode');
 const { versionAtLeast } = require('../permission-policy');
 
 // ── Model probe (C1504) ──
-// No CLI path exists for this at all: `claude --help` has no `models` subcommand, `--model`
-// carries no commander `choices:` list, and the signed remote catalog
-// (https://downloads.claude.ai/model-catalog/v1/catalog.json) 404s on this account/build (no
-// document has been published there yet — confirmed live). The only source is the CLI
-// binary's own embedded model table (verified against the installed 2.1.263 build: 19 rows,
-// `id:"…",family:"…",display_name:"…"`). Streamed, not read whole — the binary is a ~200MB
-// single-file bundle (no separate cli.js to target).
+// `claude --help` has no `models` subcommand and `--model` carries no `choices:` list. The
+// source is the CLI's stream-JSON control protocol: the `initialize` reply lists the models its
+// own /model picker offers (the Agent SDK's supportedModels()), each alias row naming the version
+// it runs (`resolvedModel`); `get_settings` in the same session gives the applied defaults.
+// Builds before the listing carried `resolvedModel` are read from the model table embedded in the
+// CLI bundle (`id:"…",family:"…",display_name:"…"` records, present up to 2.1.337; 2.1.339 ships
+// bytecode without them). That scan is streamed, not read whole: the bundle is a 200–400MB file.
 const MODEL_SCAN_MAX_MATCH_CHARS = 200; // generous vs. the ~90-char rows actually seen
 const MODEL_SCAN_TIMEOUT_MS = 5000;
 const MODEL_SCAN_CHUNK_BYTES = 1 << 22; // 4MB
+// The `initialize` reply also carries every slash command and agent; plugins can make it large.
+const CLI_MODELS_OUTPUT_BYTES = 4 * 1024 * 1024;
 
 function parseClaudeAuthStatus(output) {
   if (!output) return { loggedIn: false };
@@ -546,42 +548,57 @@ class ClaudeAgent extends BaseTaskAgent {
     }, 220);
   }
 
-  // List discovery and the applied-settings read can each succeed independently.
   async probeModels() {
     const binPath = resolveBin('claude');
-    if (!binPath) return [];
-    let realPath;
-    try { realPath = fs.realpathSync(binPath); } catch { realPath = binPath; }
-    const [models, defaults] = await Promise.all([
-      ClaudeAgent._scanBinaryForModelTable(realPath).then(buildClaudeModelList).catch(() => []),
-      ClaudeAgent._readDefaults(binPath).catch(() => null),
-    ]);
-    return { models, defaults };
+    return binPath ? ClaudeAgent._discoverModels(binPath) : [];
   }
 
-  // SDK control request only, with no user turn. The effective settings can name
-  // an alias or a saved effort that the active model overrides; applied is resolved.
-  static async _readDefaults(bin) {
+  // { models, defaults, version } for the CLI at `binPath`. The model list and the defaults can
+  // each be missing independently; the bundle is scanned only when the listing does not say which
+  // version each alias runs.
+  static async _discoverModels(binPath) {
+    let realPath;
+    try { realPath = fs.realpathSync(binPath); } catch { realPath = binPath; }
+    const cli = await ClaudeAgent._readCliModels(binPath).catch(() => null);
+    const listing = cli ? cli.models : null;
+    const scanned = claudeListingComplete(listing)
+      ? '' : await ClaudeAgent._scanBinaryForModelTable(realPath).catch(() => '');
+    return { models: buildClaudeModelList(scanned, listing), defaults: cli ? cli.defaults : null, version: cli ? cli.version : null };
+  }
+
+  // SDK control requests only, with no user turn: `initialize` (the /model listing, the CLI
+  // version) and `get_settings`. The effective settings can name an alias or a saved effort that
+  // the active model overrides; applied is resolved. null when the session fails; each field is
+  // null when its reply is missing.
+  static async _readCliModels(bin) {
     const env = prependPathEnv(augmentPathEnv({}), resolveNvmBinDir(bin));
     const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
       '--strict-mcp-config', '--tools', '', '--no-session-persistence', '--setting-sources', 'user',
       '--settings', '{"disableAllHooks":true}'];
     const spec = cliSpawnSpec(bin, args, { env });
-    const request = { type: 'control_request', request_id: 'defaults', request: { subtype: 'get_settings' } };
+    const input = [['models', 'initialize'], ['defaults', 'get_settings']]
+      .map(([id, subtype]) => JSON.stringify({ type: 'control_request', request_id: id, request: { subtype } }) + '\n')
+      .join('');
     const probe = await BaseTaskAgent.runCliProbe(spec.command, spec.args, {
-      ...spec.options, cwd: os.tmpdir(), env, maxOutputBytes: 1024 * 1024, input: JSON.stringify(request) + '\n',
+      ...spec.options, cwd: os.tmpdir(), env, maxOutputBytes: CLI_MODELS_OUTPUT_BYTES, input,
     });
     if (probe.error || probe.status !== 0) return null;
+    const replies = new Map();
     for (const line of probe.output.split('\n')) {
       let frame;
       try { frame = JSON.parse(line); } catch { continue; }
       const reply = frame?.response;
-      if (frame?.type === 'control_response' && reply?.request_id === 'defaults' && reply.subtype === 'success') {
-        const applied = reply.response?.applied;
-        return applied && { model: applied.model, effort: applied.effort };
+      if (frame?.type === 'control_response' && reply?.subtype === 'success' && !replies.has(reply.request_id)) {
+        replies.set(reply.request_id, reply.response);
       }
     }
-    return null;
+    const init = replies.get('models');
+    const applied = replies.get('defaults')?.applied;
+    return {
+      models: Array.isArray(init?.models) ? init.models : null,
+      version: typeof init?.claude_code_version === 'string' ? init.claude_code_version : null,
+      defaults: applied ? { model: applied.model, effort: applied.effort } : null,
+    };
   }
 
   // Fingerprints the CLI binary's real path + size — both change on every `claude update`
@@ -597,13 +614,13 @@ class ClaudeAgent extends BaseTaskAgent {
   }
 
   // Streams the binary looking for `id:"…",family:"…",display_name:"…"` records rather than
-  // reading it whole (it's ~200MB). Chunks are `latin1`-decoded (1 byte : 1 char, so byte
+  // reading it whole (it's 200–400MB). Chunks are `latin1`-decoded (1 byte : 1 char, so byte
   // offsets stay stable across chunk boundaries) and a short tail from the previous chunk is
   // re-scanned with each new one so a record split across a chunk boundary is never lost —
-  // model-registry.js's parseClaudeModelTable() de-dupes any record this doubly matches.
+  // model-registry.js de-dupes any record this doubly matches.
   static _scanBinaryForModelTable(filePath) {
     return new Promise((resolve, reject) => {
-      const re = new RegExp('id:"(claude-[a-z0-9.-]+)",family:"([a-z0-9]+)",display_name:"([^"]{1,40})"', 'g');
+      const re = new RegExp(CLAUDE_ROW_RE.source, 'g');
       let tail = '';
       const rows = [];
       const stream = fs.createReadStream(filePath, { encoding: 'latin1', highWaterMark: MODEL_SCAN_CHUNK_BYTES });

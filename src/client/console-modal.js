@@ -6,16 +6,17 @@ import state from './state.js';
 import { XTERM_THEME, MAX_DESC_LEN, CHAT_STATE_KEY, DRAFT_KEY_OBJECTIVE, LAST_PROMPT_KEY, modelLabel } from './constants.js';
 import { escapeAttr, projectHeader, fetchWithRetry, shortModelName, clearDraft, showToast } from './utils.js';
 import { buildTerminalWsUrl, sendTerminalPrompt, startTerminalSession, terminateTaskSession, onSystemResume, bindSessionSocket, requestPermissionMode, applyPermissionModeChanged, WS_RECV_TYPES } from './ws-client.js';
-import { updateClaudeButtons, syncActiveSessionsNav } from './task-board.js';
+import { configuredAgentModel, updateClaudeButtons, syncActiveSessionsNav } from './task-board.js';
 import { showActionConfirm } from './action-confirm.js';
+import { activateDialogFocus } from './dialog-focus.js';
 import { dismissNotification } from './notification-center.js';
 import { objectiveTag, clearDebounce, dismissTaskNotifications } from './notifications.js';
 import { forgetTaskAttention } from './attention-notifications.js';
 import { createVoiceRecorder, voiceShortcutLabel, MIC_SVG } from './audio-recorder.js';
 import { t } from './i18n.js';
-import { piEffortFieldHtml } from './task-edit-modal.js';
-import { lastAgentPick, rememberAgentPick } from './agent-pick-memory.js';
-import { api } from './api-client.js';
+import { openTaskAgentPicker } from './task-edit-modal.js';
+import { taskStartPicks, rememberAgentPick } from './agent-pick-memory.js';
+import { loadTaskForAction } from './task-fetch.js';
 import { queueReasonText } from './queue-reason.js';
 import { forgetQueuedStart } from './queued-start-rollback.js';
 import { errorFrameText, pasteErrorText, isRefusedStart } from './terminal-frame-text.js';
@@ -550,6 +551,10 @@ export async function fetchActiveSessions() {
       if (JSON.stringify(headers) !== JSON.stringify(projectHeader())) return;
       mergeSessionsSnapshot(data);
       state.activeTerminal?.syncLostSession?.();
+      // (TPT9597) A snapshot can change the start queue (a run admitted or cancelled while no
+      // frame of ours saw it): repaint the left-nav rail here, so its queued rows follow even
+      // when the caller only wanted the state. An unchanged rail is a no-op (TPT360).
+      syncActiveSessionsNav();
     }
   } catch { /* ignore */ }
 }
@@ -649,6 +654,15 @@ export function startTaskSession(taskId, title, desc, taskStatus, opts = {}) {
         ? result.message.taskAgent : (opts.agent || state.taskAgent);
       state.sessionMeta.set(taskId, { agent: launchedAgent, label: state.taskAgentLabel, type: 'terminal', alive: true });
       adoptSessionStart(taskId, result.message);
+      // (TPT9597) A start parked in the server's start queue reads as queued at once — the card's
+      // Queued state and the left-nav rail's queued row — whichever of this reply and the
+      // attention socket's session-queue-state frame lands first. The next queue frame or
+      // /api/sessions snapshot replaces these entries wholesale.
+      if (result.message?.type === 'session-queued') {
+        state.queuedSessions.set(taskId, result.message.position ?? null);
+        state.queueReasons.set(taskId, result.message.reason || 'device-cap');
+        state.queueDiagnostics.set(taskId, result.message);
+      }
       const card = document.querySelector(`.card[data-id="${CSS.escape(taskId)}"]`);
       if (card) card.classList.remove('needs-attention');
       updateClaudeButtons();
@@ -827,6 +841,13 @@ export function openTerminal(taskId, title, desc, taskStatus, opts = {}) {
   const terminateBtn = overlay.querySelector('.btn-terminate-terminal');
 
   showTaskBtn?.addEventListener('click', () => {
+    if (hostEl && typeof openWorkspace === 'function') {
+      // Keep the same workspace, including any draft and the mounted terminal.
+      Promise.resolve(openWorkspace(taskId, { pane: 'edit' })).catch((err) => {
+        console.error('[terminal] task edit navigation failed', err);
+      });
+      return;
+    }
     const navigate = window.TipTask?.openTaskEditModal;
     detachTerminal({ refreshBoard: false });
     if (typeof navigate !== 'function') {
@@ -1335,8 +1356,12 @@ export function openTerminal(taskId, title, desc, taskStatus, opts = {}) {
       // row goes last at once; the row order switches to the server's startedAt as soon as a
       // frame or GET /api/sessions carries it. Only startedAt identifies the run (the ?startedAt=
       // reattach check, stale-frame guards), so the local stamp is never sent or compared.
+      // (TPT9597) A queued start opened again (its left-nav row, its card) is the same run: the
+      // server reattaches this socket to it. Its known server stamp stays, so the row keeps its
+      // place in the rail instead of jumping to the end.
+      const queuedStart = !isResume && state.queuedSessions?.has(taskId) ? state.sessionMeta.get(taskId)?.startedAt : null;
       if (!isResume) {
-        state.sessionMeta.set(taskId, { agent: opts.agent || state.taskAgent, label: state.taskAgentLabel, type: 'terminal', alive: true, localStartedAt: Date.now() });
+        state.sessionMeta.set(taskId, { agent: opts.agent || state.taskAgent, label: state.taskAgentLabel, type: 'terminal', alive: true, localStartedAt: Date.now(), ...(queuedStart > 0 ? { startedAt: queuedStart } : {}) });
         state.leftUncommitted.delete(taskId); // (TPT613) a new run supersedes the exit-backstop flag
       } else {
         const prevMeta = state.sessionMeta.get(taskId) || { type: 'terminal' };
@@ -2093,24 +2118,39 @@ function _buildAgentSelectorButtons() {
   }).join('');
 }
 
-export function openAgentSelectorModal(taskId, title, desc, taskStatus, baseOpts = {}) {
+// Resolve the selection for the launcher. It may save the pick before the dialog closes.
+export function openAgentSelectorModal(taskId, title, desc, taskStatus, baseOpts = {}, task, beforeConfirm) {
   const overlay = document.createElement('div');
   overlay.className = 'agent-selector-overlay';
 
   overlay.innerHTML = `
-    <div class="agent-selector-card">
-      <div class="agent-selector-title">${escapeAttr(t('agentSelector.title'))}</div>
-      ${state.availableAgents.includes('pi') ? piEffortFieldHtml(lastAgentPick('pi').effort) : ''}
+    <div class="agent-selector-card" role="dialog" aria-modal="true" aria-labelledby="agent-selector-title">
+      <div class="agent-selector-title" id="agent-selector-title">${escapeAttr(t('agentSelector.title'))}</div>
       <div class="agent-selector-buttons">${_buildAgentSelectorButtons()}</div>
       <div class="agent-selector-remember">
         <label><input type="checkbox" class="agent-selector-remember-cb"> ${escapeAttr(t('agentSelector.remember'))}</label>
       </div>
     </div>`;
   document.body.appendChild(overlay);
+  const focus = activateDialogFocus({ root: overlay });
+  let resolvePick;
+  const result = new Promise(resolve => { resolvePick = resolve; });
 
   function close() {
     state.pendingRestoreContext = null;
+    finish(null);
+  }
+  function finish(pick) {
     overlay.remove();
+    document.removeEventListener('keydown', onEsc, true);
+    focus.close();
+    resolvePick(pick);
+  }
+  function onEsc(e) {
+    if (e.key !== 'Escape' || !focus.isTop()) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    close();
   }
 
   let saving = false;
@@ -2119,22 +2159,41 @@ export function openAgentSelectorModal(taskId, title, desc, taskStatus, baseOpts
       btn.addEventListener('click', async () => {
         if (saving) return;
         const agentId = btn.dataset.agent;
-        const model = btn.dataset.model || null;
+        const piModel = btn.dataset.model || null;
         const remember = overlay.querySelector('.agent-selector-remember-cb').checked;
-        if (agentId === 'pi') {
-          const effort = overlay.querySelector('.pi-effort-select').value;
-          const missing = piTaskPickError({ agentAssignee: agentId, piModel: model, effort }, t);
-          if (missing) { showToast(missing, 'error'); return; }
-          saving = true;
-          try { await api.tasks.update(taskId, { pi_model: model, effort }); }
-          catch (err) { showToast(t('modal.errSave', { msg: err.message }), 'error'); return; }
-          finally { saving = false; }
-          if (!overlay.isConnected) return;
-          rememberAgentPick('pi', { model, effort });
+        saving = true;
+        let pick = { agent: agentId, model: null, effort: null };
+        try {
+          const isResume = baseOpts.reconnectOnly || (!wantsRelaunch(taskId, baseOpts) &&
+            (state.activeSessions.has(taskId) || state.exitedSessions.has(taskId)));
+          if (!isResume) {
+            const snapshot = task ? { task } : await loadTaskForAction(taskId, 'card.errStartLoad');
+            if (!overlay.isConnected) return;
+            if (!snapshot.task) { showToast(snapshot.message, 'error'); return; }
+            const { model, effort } = taskStartPicks(agentId, piModel ? { ...snapshot.task, piModel } : snapshot.task, {
+              piModel, projectModel: configuredAgentModel(agentId),
+            });
+            const missing = piTaskPickError({ agentAssignee: agentId, piModel: model, effort }, t);
+            if (missing) {
+              showToast(missing, 'error');
+              if (model) rememberAgentPick('pi', { model });
+              close();
+              void openTaskAgentPicker(taskId);
+              return;
+            }
+            pick = { agent: agentId, model: model ?? null, effort: effort ?? null };
+            if (beforeConfirm && !await beforeConfirm(pick, snapshot.task)) return;
+          }
+        } catch (err) {
+          showToast(t('modal.errSave', { msg: err.message }), 'error');
+          return;
+        } finally {
+          saving = false;
         }
-        if (remember) { state.sessionAgent = agentId; state.sessionAgentModel = model; }
-        overlay.remove();
-        openTerminal(taskId, title, desc, taskStatus, { ...baseOpts, agent: agentId, ...(model ? { model } : {}) });
+        if (!overlay.isConnected) return;
+        if (agentId === 'pi' && pick.model) rememberAgentPick('pi', { model: pick.model });
+        if (remember) { state.sessionAgent = agentId; state.sessionAgentModel = piModel; }
+        finish(pick);
       });
     });
   }
@@ -2152,8 +2211,10 @@ export function openAgentSelectorModal(taskId, title, desc, taskStatus, baseOpts
         if (payload && Array.isArray(payload.objectiveProviders)) state.objectiveProviders = payload.objectiveProviders;
         if (!overlay.isConnected) return;
         const buttonsEl = overlay.querySelector('.agent-selector-buttons');
+        const hadFocus = buttonsEl?.contains(document.activeElement);
         if (buttonsEl) buttonsEl.innerHTML = _buildAgentSelectorButtons();
         wireButtons();
+        if (hadFocus) focus.focusFirst();
       })
       .catch(() => {});
   }
@@ -2162,10 +2223,6 @@ export function openAgentSelectorModal(taskId, title, desc, taskStatus, baseOpts
     if (e.target === overlay) close();
   });
 
-  document.addEventListener('keydown', function onEsc(e) {
-    if (e.key === 'Escape') {
-      close();
-      document.removeEventListener('keydown', onEsc);
-    }
-  });
+  document.addEventListener('keydown', onEsc, true);
+  return result;
 }

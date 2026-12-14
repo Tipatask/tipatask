@@ -61,15 +61,57 @@ export function objectiveFileDrawer(chatId) {
   if (chatId && !fileDrawer) {
     fileDrawer = createPreviewDrawer(objectiveModalBody(), {
       hostClass: 'objective-modal-body--with-drawer', onSelect: scrollToFileLine,
+      onLayoutChange: keepTranscriptPlace, surface: panel,
     });
   }
   return fileDrawer;
+}
+
+// (TPT9607) The drawer docking or leaving moves the panel between its card and the board area,
+// and the transcript reflows at each width on the way. It keeps the reader's place: at its end it
+// stays at its end; otherwise the focused element in view (the file link just clicked), else the
+// innermost in-flow element at the top of the view, keeps its distance from the view's top edge
+// — or, cut by that edge, the same share of it above the edge. Placed at the switch, on every
+// frame of the move and once it settles; instant, though the transcript scrolls smoothly otherwise.
+function keepTranscriptPlace() {
+  const scroller = objectiveModalBody()?.querySelector('#chat-messages');
+  if (!scroller) return null;
+  const view = scroller.getBoundingClientRect();
+  const atEnd = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 2;
+  const inView = (el) => {
+    const r = el.getBoundingClientRect();
+    return r.height > 0 && r.bottom > view.top && r.top < view.bottom;
+  };
+  const inFlow = (el) => !/^(absolute|fixed)$/.test(getComputedStyle(el).position);
+  const focused = document.activeElement;
+  let anchor = !atEnd && focused && focused !== scroller && scroller.contains(focused) && inView(focused) ? focused : null;
+  if (!atEnd && !anchor) {
+    for (let at = scroller, depth = 0; depth < 8; depth++) {
+      const next = [...at.children].find((child) => inFlow(child) && inView(child));
+      if (!next) break;
+      anchor = at = next;
+    }
+  }
+  const box = anchor?.getBoundingClientRect();
+  const offset = box ? box.top - view.top : 0;
+  const above = box && offset < 0 ? -offset / box.height : 0;
+  return () => {
+    if (!scroller.isConnected || (!atEnd && !anchor?.isConnected)) return;
+    let top = scroller.scrollHeight;
+    if (!atEnd) {
+      const r = anchor.getBoundingClientRect();
+      top = scroller.scrollTop + r.top - scroller.getBoundingClientRect().top - (offset < 0 ? -above * r.height : offset);
+    }
+    if (typeof scroller.scrollTo === 'function') scroller.scrollTo({ top, behavior: 'instant' });
+    else scroller.scrollTop = top;
+  };
 }
 
 // Replace only the view when the drawer is docked. Its panels, focus and in-flight reads survive.
 export function renderObjectiveModalBody(body, html) {
   if (fileDrawer?.isOpen()) body.querySelector('.chat-container').outerHTML = html;
   else body.innerHTML = html;
+  closeOpenEmbedMenu({ detachedOnly: true });
 }
 
 export function isObjectiveModalOpen() {

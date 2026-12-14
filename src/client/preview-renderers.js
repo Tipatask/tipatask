@@ -1,6 +1,7 @@
 // A renderer receives the preview and returns a DOM node. The tab's signal owns any media URLs.
 import { t } from './i18n.js';
 import { renderMarkdown } from './utils.js';
+import { HIGHLIGHT_LIMIT, highlightSource, languageForPath } from './syntax-highlight.js';
 
 const renderers = new Map();
 
@@ -17,7 +18,40 @@ function message(key) {
   return el;
 }
 
-function numberedText({ content }) {
+// (TPT9605) highlight.js markup parsed inert in a <template>. It may hold nothing but classed
+// spans around the text it was given, or the source is shown plain: the gutter counts the lines
+// of that same text.
+function highlightedSource(text, language) {
+  const html = highlightSource(text, language);
+  if (html === null) return null;
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  for (const el of template.content.querySelectorAll('*')) {
+    if (el.tagName !== 'SPAN' || el.attributes.length !== 1 || !el.hasAttribute('class')) return null;
+  }
+  return template.content.textContent === text ? template.content : null;
+}
+
+// Source up to this many characters is coloured before it first paints. Longer source paints
+// plain at once and takes its colours one frame later, so a large file opens as fast as a plain
+// one; the colours change no line's height, so a scrolled-to line stays in place.
+export const EAGER_HIGHLIGHT_LIMIT = 256 * 1024;
+
+function colourSource(code, text, language) {
+  const highlighted = highlightedSource(text, language);
+  if (!highlighted) return;
+  code.replaceChildren(highlighted);
+  code.dataset.language = language;
+}
+
+function afterNextPaint(run) {
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => setTimeout(run, 0));
+  else setTimeout(run, 0);
+}
+
+// The source with line numbers, coloured by the grammar its file name picks (`name`, the file
+// name a download gave, before the shown `path`); plain text for any other file.
+function numberedText({ content, path, name, signal }) {
   // Two text nodes keep even a newline-heavy 1 MiB file from creating a DOM row per line.
   const pre = document.createElement('pre');
   pre.className = 'file-preview-source';
@@ -29,16 +63,25 @@ function numberedText({ content }) {
   gutter.textContent = Array.from({ length: count }, (_, i) => i + 1).join('\n');
   const code = document.createElement('code');
   code.textContent = text;
+  const language = languageForPath(name || path);
+  if (language && text.length <= EAGER_HIGHLIGHT_LIMIT) colourSource(code, text, language);
+  else if (language && text.length <= HIGHLIGHT_LIMIT) {
+    // Not once the tab closed or its preview was drawn again (a Markdown file between source and
+    // document).
+    afterNextPaint(() => { if (code.isConnected && !signal?.aborted) colourSource(code, text, language); });
+  }
   pre.append(gutter, code);
   return pre;
 }
 
 registerPreviewRenderer('text', numberedText);
+// A file is a document: line breaks inside a paragraph join, as a repository page shows it. A
+// chat reply keeps them (renderMarkdown()'s default).
 registerPreviewRenderer('markdown', preview => {
   if (preview.line) return numberedText(preview);
   const article = document.createElement('article');
   article.className = 'task-chat-md';
-  article.innerHTML = renderMarkdown(preview.content, { cache: false });
+  article.innerHTML = renderMarkdown(preview.content, { cache: false, breaks: false });
   return article;
 });
 

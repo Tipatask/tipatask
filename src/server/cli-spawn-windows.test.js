@@ -16,6 +16,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+// (TPT9585) writeProjectConfig() keeps this file's Pi/AssemblyAI keys in the project key store
+// under TIPATASK_USER_DATA: own user-data root, the runner's shared one is rewritten concurrently.
+process.env.TIPATASK_USER_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'tt-cli-spawn-win-data-'));
+test.after(() => fs.rmSync(process.env.TIPATASK_USER_DATA, { recursive: true, force: true }));
 const vm = require('node:vm');
 const { createRequire } = require('node:module');
 const { EventEmitter } = require('node:events');
@@ -67,7 +71,7 @@ const CLI_SCRIPTS = {
   claude: 'node_modules\\@anthropic-ai\\claude-code\\cli.js',
   codex: 'node_modules\\@openai\\codex\\bin\\codex.js',
   gemini: 'node_modules\\@google\\gemini-cli\\dist\\index.js',
-  pi: 'node_modules\\@earendil-works\\pi-coding-agent\\dist\\cli.js',
+  pi: 'node_modules\\@earendil-works\\pi-coding-agent\\dist\\bundle\\cli.js',
 };
 
 function tmpdir(t) {
@@ -412,6 +416,53 @@ test('Claude prewarm, cold prewarm, heartbeat and efficiency analysis (win32): s
   h.spawned[3].emit('close', 1);
   assert.deepEqual(plain(await analysis), []);
   assert.deepEqual(h.signals, []);
+});
+
+test('Claude objective turn: a picked effort reaches --effort and CLAUDE_CODE_EFFORT_LEVEL; with none, OBJECTIVE_EFFORT and no env', t => {
+  const h = claudeHarness(t, 'darwin');
+  h.mod.spawnObjectiveTurn(h.session({ selectedModel: 'claude-test-model', selectedEffort: 'max' }), 'obj-effort');
+  const picked = h.call(0);
+  assert.equal(picked.args[picked.args.indexOf('--effort') + 1], 'max');
+  assert.equal(picked.options.env.CLAUDE_CODE_EFFORT_LEVEL, 'max', 'exported as a task terminal exports a task effort');
+  h.mod.spawnObjectiveTurn(h.session(), 'obj-no-effort');
+  const plainTurn = h.call(1);
+  assert.equal(plainTurn.args[plainTurn.args.indexOf('--effort') + 1], h.config.OBJECTIVE_EFFORT);
+  assert.equal('CLAUDE_CODE_EFFORT_LEVEL' in plainTurn.options.env, false);
+});
+
+test('Claude prewarm: a pooled proc is adopted only by a turn at the effort it was spawned with', t => {
+  const h = claudeHarness(t, 'darwin');
+  const session = h.session({ claudeSessionId: 'sess-1', selectedModel: 'claude-test-model', selectedEffort: 'low' });
+  h.mod.prewarmObjective(session, 'obj-pw-effort');
+  assert.equal(h.call(0).options.env.CLAUDE_CODE_EFFORT_LEVEL, 'low', 'the warm proc carries the turn env');
+  session.selectedEffort = 'high';
+  h.mod.spawnObjectiveTurn(session, 'obj-pw-effort');
+  assert.equal(h.spawned.length, 2, 'a proc warmed at another effort is not adopted');
+  assert.deepEqual(h.signals, [[-h.spawned[0].pid, 'SIGTERM']]);
+  assert.equal(h.call(1).args[h.call(1).args.indexOf('--effort') + 1], 'high');
+  h.mod.teardownObjectiveSession(session, 'obj-pw-effort', 'test');
+
+  const same = h.session({ claudeSessionId: 'sess-2', selectedModel: 'claude-test-model', selectedEffort: 'high' });
+  h.mod.prewarmObjective(same, 'obj-pw-same');
+  h.mod.spawnObjectiveTurn(same, 'obj-pw-same');
+  assert.equal(h.spawned.length, 3, 'the same effort adopts the warm proc');
+  h.mod.teardownObjectiveSession(same, 'obj-pw-same', 'test');
+});
+
+test('Claude cold prewarm: a first turn with a picked effort never adopts the default-effort slot; one without does', t => {
+  const h = claudeHarness(t, 'darwin');
+  h.mod.prewarmObjectiveCold(h.project);
+  const picked = h.session({ selectedModel: 'claude-test-model', selectedEffort: 'max' });
+  h.mod.spawnObjectiveTurn(picked, 'obj-cold-picked');
+  assert.equal(h.spawned.length, 2);
+  assert.deepEqual(h.signals, [[-h.spawned[0].pid, 'SIGTERM']], 'the slot is killed as an effort mismatch');
+  h.mod.teardownObjectiveSession(picked, 'obj-cold-picked', 'test');
+
+  h.mod.prewarmObjectiveCold(h.project);
+  const plainSession = h.session();
+  h.mod.spawnObjectiveTurn(plainSession, 'obj-cold-plain');
+  assert.equal(h.spawned.length, 3, 'no pick: the cold slot is adopted');
+  h.mod.teardownObjectiveSession(plainSession, 'obj-cold-plain', 'test');
 });
 
 function headlessHarness(t, platform, file) {

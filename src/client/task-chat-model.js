@@ -5,7 +5,7 @@
 // a user turn's images and file chips), the window only renders and wires. The one import is the
 // pure, import-free attachment-markup.js — the test imports this module directly under node.
 
-import { attachmentFromUrl, fileChipHtml, fileRefFromHref, imageBlockHtml } from './attachment-markup.js';
+import { attachmentFromUrl, fileChipHtml, fileRefFromHref, findAttachmentLinks, findPendingImageRefs, imageBlockHtml } from './attachment-markup.js';
 
 // The attachment URL reader moved to attachment-markup.js (TPT9411); task-chat.js and
 // embed-menu.js keep importing it from here.
@@ -69,20 +69,34 @@ function esc(str) {
   return String(str ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-// <optgroup>/<option> markup for the `.chat-model-selector` select — same shape the objective
-// composer renders. `labelFn(providerId, modelValue)` supplies the display label.
-export function buildModelOptionsHtml(providers, current, labelFn) {
-  const label = typeof labelFn === 'function' ? labelFn : (_id, value) => value;
-  return taskChatProviders(providers).map((p) => {
-    const dis = p.available ? '' : ' disabled';
-    const title = !p.available && p.reason ? ` title="${esc(p.reason)}"` : '';
-    const options = (p.models || []).map((m) => {
-      const val = `${p.id}:${m.value}`;
-      const selected = val === current ? ' selected' : '';
-      return `<option value="${esc(val)}"${selected}${dis}${title}>${esc(label(p.id, m.value))}</option>`;
-    }).join('');
-    return options ? `<optgroup label="${esc(p.label || p.id)}"${dis}${title}>${options}</optgroup>` : '';
-  }).join('');
+// (TPT9551) What the Model picker (task-board.js objectiveAgentMenu()) shows for `selection`: the
+// providers that list models, as { offered, agent, model }. With no selection — nothing a chat can
+// run — the first offered provider and its default (else first) model are shown, so the menu
+// still opens on each provider's reason; the selection itself stays empty. null when no provider
+// lists a model: no picker at all.
+export function pickerChoice(providers, selection) {
+  const offered = taskChatProviders(providers).filter(p => Array.isArray(p.models) && p.models.length);
+  if (!offered.length) return null;
+  const sel = splitSelection(selection);
+  if (sel && offered.some(p => p.id === sel.providerId && p.models.some(m => m.value === sel.model))) {
+    return { offered, agent: sel.providerId, model: sel.model };
+  }
+  const first = offered.find(p => p.available) || offered[0];
+  const model = first.models.find(m => m.value === first.defaultModel) || first.models[0];
+  return { offered, agent: first.id, model: model.value };
+}
+
+// (TPT9551) The effort a task or project chat sends beside `selection` ("provider:model"): `level`
+// when its agent takes it — one of `levels` (constants.js EFFORT_LEVELS: Low to Max) on Claude
+// Code, Codex and Pi, or 'inherit', the CLI's own default, on Claude Code and Codex — else null:
+// none picked, so the server runs its default (OBJECTIVE_EFFORT for Claude Code and Codex, none
+// for Pi). The server drops a level an agent does not take the same way (providers/registry.js
+// normalizeSelectionEffort()).
+export function chatEffort(selection, level, levels = []) {
+  const agent = splitSelection(selection)?.providerId;
+  if (!agent || !TASK_CHAT_PROVIDER_IDS.includes(agent)) return null;
+  if (level === 'inherit') return agent === 'pi' ? null : level;
+  return Array.isArray(levels) && levels.includes(level) ? level : null;
 }
 
 // The agent asks for a choice with a fenced block tagged `ask_user`; the server keeps that
@@ -290,7 +304,7 @@ export function toolChipHtml(tool, { t, open = false } = {}) {
       + (chip.error ? `<div class="task-chat-tool-error">${esc(chip.error)}</div>` : '')
       + '</div>'
     : '';
-  return `<div class="task-chat-widget task-chat-widget--tool${expanded ? ' task-chat-widget--open' : ''}" data-status="${chip.status}" data-kind="${chip.kind}">${head}${detail}</div>`;
+  return `<div class="task-chat-widget task-chat-widget--tool${expanded ? ' task-chat-widget--open' : ''}" data-status="${esc(chip.status)}" data-kind="${esc(chip.kind)}">${head}${detail}</div>`;
 }
 
 // ── Task widget ──
@@ -471,8 +485,8 @@ export function shortToolName(name) {
 // rendered Markdown uses for descriptions and comments (attachment-markup.js, TPT9411): an image
 // as a block on lines of its own, a file as a chip in the line of text, both at the same-origin
 // address. A label may carry `\]` escapes (the artifact rows escape brackets in file names); a
-// link title is allowed and ignored.
-const ATTACHMENT_REF_RE = /!?\[((?:\\.|[^\]\\\n])*)\]\(\s*<?([^()\s<>]+)>?(?:\s+"[^"\n]*")?\s*\)/g;
+// link title is allowed and ignored. findAttachmentLinks() (attachment-markup.js) reads the
+// references, in time linear in the message: a turn may be an imported e-mail or issue.
 
 // A user message as the transcript draws it: its text in order, split at every attachment
 // reference into `{ kind: 'text', text }`, `{ kind: 'image', name, src }` and `{ kind: 'file',
@@ -485,15 +499,15 @@ export function userMessageParts(text) {
   const parts = [];
   let last = 0;
   if (source.includes('/api/')) {
-    for (const match of source.matchAll(ATTACHMENT_REF_RE)) {
-      const attachment = attachmentFromUrl(match[2]);
+    for (const ref of findAttachmentLinks(source)) {
+      const attachment = attachmentFromUrl(ref.url);
       if (!attachment) continue;
-      if (match.index > last) parts.push({ kind: 'text', text: source.slice(last, match.index) });
-      const name = match[1].replace(/\\(.)/g, '$1').trim();
+      if (ref.index > last) parts.push({ kind: 'text', text: source.slice(last, ref.index) });
+      const name = ref.label.replace(/\\(.)/g, '$1').trim();
       parts.push(attachment.kind === 'image'
         ? { kind: 'image', name, src: attachment.src }
         : { kind: 'file', name, href: attachment.href, artifact: attachment.artifact });
-      last = match.index + match[0].length;
+      last = ref.end;
     }
   }
   if (last < source.length) parts.push({ kind: 'text', text: source.slice(last) });
@@ -501,8 +515,8 @@ export function userMessageParts(text) {
     .map((part, i) => {
       if (part.kind !== 'text') return part;
       let value = part.text;
-      if (parts[i - 1] && parts[i - 1].kind === 'image') value = value.replace(/^\s+/, '');
-      if (parts[i + 1] && parts[i + 1].kind === 'image') value = value.replace(/\s+$/, '');
+      if (parts[i - 1] && parts[i - 1].kind === 'image') value = value.trimStart();
+      if (parts[i + 1] && parts[i + 1].kind === 'image') value = value.trimEnd();
       return { kind: 'text', text: value };
     })
     .filter(part => part.kind !== 'text' || part.text);
@@ -528,12 +542,23 @@ export function userMessageHtml(text, { t } = {}) {
 }
 
 // An image whose upload failed leaves its `![…](blob:…)` placeholder behind: drop every one once
-// no upload is pending any more.
-const PENDING_IMAGE_REF_RE = /!\[[^\]\n]*\]\(blob:[^)\s]*\)/g;
+// no upload is pending any more. findPendingImageRefs() (attachment-markup.js) finds them.
+function pendingImageSpans(source) {
+  return findPendingImageRefs(source, { emptyUrl: true }).map(ref => [ref.index, ref.end]);
+}
+function withoutSpans(source, spans) {
+  let out = '';
+  let kept = 0;
+  for (const [start, end] of spans) {
+    out += source.slice(kept, start);
+    kept = end;
+  }
+  return out + source.slice(kept);
+}
 
 export function stripPendingImageRefs(text) {
   if (typeof text !== 'string' || !text.includes('](blob:')) return typeof text === 'string' ? text : '';
-  return text.replace(PENDING_IMAGE_REF_RE, '');
+  return withoutSpans(text, pendingImageSpans(text));
 }
 
 // (TPT9346) The same strip, carrying caret offsets through it exactly: an offset moves back by the
@@ -541,8 +566,7 @@ export function stripPendingImageRefs(text) {
 // head/tail text diff can't do this when the next reference starts with the same `![img](`.
 export function stripPendingImageRefsAt(text, offsets = []) {
   const source = typeof text === 'string' ? text : '';
-  const spans = [];
-  source.replace(PENDING_IMAGE_REF_RE, (match, at) => { spans.push([at, at + match.length]); return match; });
+  const spans = pendingImageSpans(source);
   if (!spans.length) return { text: source, offsets: [...offsets] };
   const map = (pos) => {
     let removed = 0;
@@ -552,7 +576,7 @@ export function stripPendingImageRefsAt(text, offsets = []) {
     }
     return pos - removed;
   };
-  return { text: source.replace(PENDING_IMAGE_REF_RE, ''), offsets: offsets.map(map) };
+  return { text: withoutSpans(source, spans), offsets: offsets.map(map) };
 }
 
 // ── Chat history picker (TPT539) ──
@@ -625,4 +649,55 @@ export function historyFocusIndex(index, key, count) {
   if (key === 'Home') return 0;
   if (key === 'End') return count - 1;
   return index;
+}
+
+// ── Close dialog (TPT9583) ──
+// The chat's × asks whether to end the chat's session or only collapse the window; "Remember my
+// choice" saves the answer under this key, and the × applies it from then on without asking.
+// Escape and a click beside the window never read it: they only collapse.
+
+export const TASK_CHAT_CLOSE_CHOICE_STORAGE_KEY = 'tipatask-task-chat-close-choice';
+// 'terminate' ends the chat session; 'minimize' collapses the window, the session running on.
+export const TASK_CHAT_CLOSE_CHOICES = Object.freeze(['terminate', 'minimize']);
+
+// The remembered choice, else '': nothing saved, a value that is not a choice, or storage that
+// cannot be read — the × asks again.
+export function readCloseChoice(storage) {
+  let value = null;
+  try { value = storage ? storage.getItem(TASK_CHAT_CLOSE_CHOICE_STORAGE_KEY) : null; } catch { return ''; }
+  return TASK_CHAT_CLOSE_CHOICES.includes(value) ? value : '';
+}
+
+// Saves `choice`; '' (or null) forgets the saved one. Anything else is refused and nothing is
+// written. True when storage took the change.
+export function writeCloseChoice(storage, choice) {
+  if (!storage || !(TASK_CHAT_CLOSE_CHOICES.includes(choice) || !choice)) return false;
+  try {
+    if (choice) storage.setItem(TASK_CHAT_CLOSE_CHOICE_STORAGE_KEY, choice);
+    else storage.removeItem(TASK_CHAT_CLOSE_CHOICE_STORAGE_KEY);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Markup of the close dialog, the window's own (never a native confirm): what each choice does,
+// "Remember my choice" (ticked when it asks again over a saved choice) with how to be asked again
+// (`modifier` held on the ×: Option on a Mac, else Alt), then Terminate (danger, at the start),
+// Cancel and Minimize (the default — what Escape and a click beside the window do anyway).
+export function closeDialogHtml({ t, remembered = '', modifier = 'Alt' } = {}) {
+  const tr = typeof t === 'function' ? t : key => key;
+  return '<div class="modal task-chat-close-modal" role="dialog" aria-modal="true"'
+    + ' aria-labelledby="task-chat-close-title" aria-describedby="task-chat-close-message">'
+    + `<h2 id="task-chat-close-title">${esc(tr('taskChat.close.title'))}</h2>`
+    + `<p id="task-chat-close-message">${esc(tr('taskChat.close.message'))}</p>`
+    + '<label class="task-chat-close-remember">'
+    + `<input type="checkbox" class="task-chat-close-remember-box"${TASK_CHAT_CLOSE_CHOICES.includes(remembered) ? ' checked' : ''}>`
+    + ` ${esc(tr('taskChat.close.remember'))}</label>`
+    + `<p class="task-chat-close-hint">${esc(tr('taskChat.close.askAgainHint', { key: modifier }))}</p>`
+    + '<div class="modal-buttons">'
+    + `<button type="button" class="btn-confirm settings-row-btn-danger" data-close-choice="terminate">${esc(tr('taskChat.close.terminate'))}</button>`
+    + `<button type="button" class="btn-cancel">${esc(tr('btn.cancel'))}</button>`
+    + `<button type="button" class="btn-confirm" data-close-choice="minimize">${esc(tr('taskChat.close.minimize'))}</button>`
+    + '</div></div>';
 }

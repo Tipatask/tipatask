@@ -1,6 +1,7 @@
 // ── Chat/Objective UI module ──
 import state from './state.js';
-import { DRAFT_KEY_OBJECTIVE, ACTIVE_NEW_TAB_KEY, LAST_PROMPT_KEY, CHAT_STATE_KEY, OBJECTIVE_MODEL_KEY, modelLabel, ensureAgentModels } from './constants.js';
+import { DRAFT_KEY_OBJECTIVE, ACTIVE_NEW_TAB_KEY, LAST_PROMPT_KEY, CHAT_STATE_KEY, EFFORT_LEVELS, ensureAgentModels } from './constants.js';
+import { readObjectivePreset, rememberObjectivePreset, AGENT_PICK_EFFORT_AGENTS } from './agent-pick-memory.js';
 import {
   saveDraft, loadDraft, clearDraft, getObjectiveDraftKey,
   escapeAttr, stripAnsi, stripJsonFromDisplay, renderMarkdown,
@@ -10,7 +11,7 @@ import {
   captureSubtaskCtx, tabSubtaskContext, subtaskCtxFromChatState,
   canSubmitObjective, BLANK_SUBTASK_BRIEF,
 } from './utils.js';
-import { t, tc } from './i18n.js';
+import { t, tc, getLocale } from './i18n.js';
 import { renderComposerHeader } from './composer-header.js';
 import {
   objectiveStageInfo, renderObjectiveStageHtml, syncObjectiveStageSlot, renderObjectiveGuideHtml, applyObjectiveExample,
@@ -24,14 +25,14 @@ import { errorFrameText } from './terminal-frame-text.js';
 import { saveRecipe } from './recipe-sidebar.js';
 import { renderCardHtml, ensureExistingSnapshot, renderDiscussPreviewHtml, getLockedCardTarget } from './chat-task-preview.js';
 import { countPendingSubtaskCards, hasProposalCards } from './subtask-preview.js';
-import { attachImagePaste, _ensureProjectConfig } from './task-board.js';
+import { attachImagePaste, _ensureProjectConfig, renderAgentPicker, mountAgentPicker, closeOpenAgentPicker, objectiveAgentMenu, objectiveAgentOptions } from './task-board.js';
 import { embedMenuHtml, attachEmbedMenu, closeOpenEmbedMenu, renderAttachmentStrip } from './embed-menu.js';
 import { importMenuHtml } from './import-menu.js'; // (TPT9484) the Import… button; template.html attaches its menu
 import { openTaskEditModal } from './task-edit-modal.js';
 import { showActionConfirm } from './action-confirm.js';
 import { api } from './api-client.js';
 import { countUnresolvedCards } from './chat-finalize.js';
-import { openChatFileLink, linkTranscriptImages } from './chat-file-preview.js';
+import { openChatFileLink, openFileViewer, linkTranscriptImages } from './chat-file-preview.js';
 import { objectiveFileDrawer } from './objective-modal.js';
 import { ensureFileLinkHandler } from './file-attach.js';
 import { userMessageHtml } from './task-chat-model.js';
@@ -40,14 +41,19 @@ import { pushNotification, dismissNotification } from './notification-center.js'
 import { attachAudioRecorder, matchesVoiceShortcut, resolveVoiceTarget } from './audio-recorder.js';
 import { getObjectiveGroupingEnabled } from './group-label.js';
 import { buildInitialAcceptedMask } from './objective-origin-task.js';
+import { SESSION_TICK } from './session-tick.js'; // (TPT9629) the tick a session row in the Create flyout shows too
 import { draftRelationshipForSave, draftRelationshipNeedsLegacyFallback, restoreDraftRelationship } from './chat-draft-metadata.js';
 import { collectDiscussingKeys, collectLockIntents, sameKeySet, sameIntentMap } from './discuss-lock.js';
 import { shouldRefreshProviders, providersUnhealthy, providersSignature, PROVIDERS_RETRY_DELAY_MS } from './objective-providers-refresh.js';
+import { sessionNameFromPrompt } from './objective-parent-task.js';
 // (TPT16) Re-exported (not imported for local use — nothing in this file calls it) so
 // template.html's classic script, which only reaches chat-ui.js's exports via
 // window.TipTask.chatUI (see index.js's `import * as chatUI`), can build the same seed
 // string seedObjectiveFromTask() drops into #chat-input.
 export { buildObjectiveSeed } from './objective-origin-task.js';
+// (TPT9618) Re-exported the same way: template.html names the Create flyout's session rows with
+// the rule deriveTabTitle() names the session tabs with.
+export { sessionNameFromPrompt };
 
 // (C1296) formatCost() removed with the assistant-bubble .ai-stats/.turn-timing render —
 // no other call site existed.
@@ -132,10 +138,58 @@ export function syncDiscussLocks() {
 // (constants.js _liveModelOptions, warmed below) before falling back to the static label
 // lists, same lists the task-edit modal's Agent-Models selects already use.
 
-// Per-tab override wins over the sticky cross-session default so two tabs can run
-// different models at once.
+function knownObjectiveSelection(selection) {
+  const separator = selection?.indexOf(':') ?? -1;
+  if (separator < 0) return false;
+  const provider = state.objectiveProviders.find(p => p.id === selection.slice(0, separator));
+  return !!provider?.available && provider.models?.some(m => m.value === selection.slice(separator + 1));
+}
+
+// Each tab can override the project preset. Keep the server's default in state.objectiveModel
+// for callers such as Task Chat that use the provider catalog without the preset.
 function effectiveObjectiveModel() {
-  return (state.chatState && state.chatState.objectiveModel) || state.objectiveModel || null;
+  const own = state.chatState?.objectiveModel || getActiveTab()?.objectiveModel;
+  if (own) return own;
+  const preset = readObjectivePreset(state.objectiveProjectPath);
+  const selection = preset && `${preset.agent}:${preset.model}`;
+  return knownObjectiveSelection(selection) ? selection : state.objectiveModel || null;
+}
+
+// An unsent tab can inherit effort from its project's preset for the same model.
+// A conversation keeps the effort it started or last switched with. Null asks the server
+// for the objective default. Explicit 'inherit' asks Claude Code or Codex for its CLI default.
+function objectiveEffortFor(selection, own, { unsent = false } = {}) {
+  const agent = selection?.split(':')[0];
+  if (!AGENT_PICK_EFFORT_AGENTS.includes(agent)) return null;
+  if (own === 'inherit' ? agent !== 'pi' : EFFORT_LEVELS.includes(own)) return own;
+  if (!unsent || own !== undefined) return null;
+  const preset = readObjectivePreset(state.objectiveProjectPath);
+  return preset && selection === `${preset.agent}:${preset.model}` ? preset.effort : null;
+}
+
+// The active tab's effort for `selection` (its own selection by default): objectiveEffortFor()
+// over the level its conversation, or the unsent tab, picked.
+function effectiveObjectiveEffort(selection) {
+  const model = effectiveObjectiveModel();
+  if (selection !== undefined && selection !== model) return null;
+  const cs = state.chatState;
+  return cs ? objectiveEffortFor(model, cs.objectiveEffort)
+    : objectiveEffortFor(model, getActiveTab()?.objectiveEffort, { unsent: true });
+}
+
+// The selection a frame of chat state `cs` carries (start, revise, restart): its model and the
+// effort picked with it. The tab-scoped twin of effectiveObjectiveModel()/effectiveObjectiveEffort().
+function objectiveSelectionFields(cs) {
+  const model = (cs && cs.objectiveModel) || state.objectiveModel || null;
+  return { model, effort: objectiveEffortFor(model, cs && cs.objectiveEffort) };
+}
+
+// A conversation that startChat() starts over (a retry or a follow-up on a closed socket) keeps its
+// model and effort: startChat() seeds both from the tab.
+function keepTabSelection(tab, cs) {
+  if (!tab || !cs) return;
+  if (cs.objectiveModel) tab.objectiveModel = cs.objectiveModel;
+  tab.objectiveEffort = cs.objectiveEffort ?? null;
 }
 
 // C1031 — label of the provider that ACTUALLY ran, for error copy. `providerId` comes from the
@@ -180,7 +234,17 @@ function objectiveErrorCategory(reason) {
 // selection ones rendered as "Claude stream failed after N retry attempt(s)…", which was wrong
 // twice over: it named Claude for Codex/Gemini/Pi failures, and it claimed a stream failed for
 // circuit-open / queue-full / spawn errors where no stream ever started.
-function objectiveErrorMessage(reason, attempts, detail, label, model) {
+function objectiveErrorMessage(reason, attempts, detail, label, model, { effort, limitMs } = {}) {
+  if (Number.isFinite(limitMs) && limitMs > 0 &&
+      ['turn-deadline', 'stream-stalled', 'stream-idle-timeout'].includes(reason)) {
+    const minutes = limitMs % 60000 === 0;
+    const duration = new Intl.NumberFormat(getLocale(), { style: 'unit', unitDisplay: 'long',
+      unit: minutes ? 'minute' : 'second' }).format(limitMs / (minutes ? 60000 : 1000));
+    const level = EFFORT_LEVELS.includes(effort) ? t('effort.' + effort) : effort || t('agentSelect.default');
+    const key = reason === 'turn-deadline' ? 'chat.error.effortDeadline' : 'chat.error.effortSilence';
+    const hint = effort === 'low' ? 'chat.error.retryOrRefine' : 'chat.error.lowerEffort';
+    return t(key, { duration, effort: level }) + ' ' + t(hint);
+  }
   switch (objectiveErrorCategory(reason)) {
     case 'stall':
       return t('chat.error.stalled');
@@ -224,13 +288,26 @@ function objectiveErrorMessage(reason, attempts, detail, label, model) {
   }
 }
 
+function latestObjectiveMessage(messages) {
+  return messages?.findLast(m => m.role === 'user' || m.role === 'assistant');
+}
+
+function objectiveTurnNeedsRetry(messages) {
+  const latest = latestObjectiveMessage(messages);
+  if (!latest) return false;
+  if (latest.role === 'user') return true;
+  const outcome = latest.proposalResult?.status;
+  // Older drafts may have stored cards before the explicit result was available.
+  return outcome ? outcome !== 'cards' && outcome !== 'empty' : !latest.cards?.length;
+}
+
 // C1031 — short actionable line for the retry banner above the input. Returns PLAIN text
 // (including the raw parse preview); the caller escapes once. `previewRaw` is the unparsed
 // reply's first characters, or empty.
 function objectiveRetryBannerText(cs, previewRaw) {
   const reason = cs && cs._lastErrorReason;
   const label = providerLabelFor(cs, cs && cs._lastErrorProvider);
-  const result = [...(cs?.messages || [])].reverse().find(m => m.role === 'assistant')?.proposalResult;
+  const result = latestObjectiveMessage(cs?.messages)?.proposalResult;
   if (!reason && result?.status === 'rejected') return t('chat.result.rejected') + ' ' + t('chat.error.retryOrRefineInstructions');
   if (!reason && cs?.lastParseError) {
     return t(cs.lastParseError.rawLength ? 'chat.error.unreadableCards' : 'chat.error.emptyOutput') + ' ' + t('chat.error.retryOrRefineInstructions');
@@ -242,6 +319,7 @@ function objectiveRetryBannerText(cs, previewRaw) {
       t('chat.error.retryOrRefineInstructions'),
     ].filter(Boolean).join(' ');
   }
+  if (reason === 'turn-deadline' || reason === 'stream-idle-timeout') return t('chat.error.retryOrRefineInstructions');
   switch (objectiveErrorCategory(reason)) {
     case 'stall':     return t('chat.error.stalledRetry');
     case 'gone':      return t('chat.error.sessionGoneRetry');
@@ -258,10 +336,8 @@ function objectiveRetryBannerText(cs, previewRaw) {
 
 // (C1045) Shared by the WS `config` frame handler and the page-load providers fetch
 // (below) so the objectiveSelection-adoption rule can't drift between the two paths.
-// Only adopt the server's selection as the sticky default when nothing local is set
-// yet, or when the locally-remembered choice no longer names an available provider —
-// server is authoritative once a session exists (chat-history-reset), but at this
-// bare-config stage local preference should otherwise win.
+// The HTTP catalog and its refresh events supply the project default. The config frame's
+// selection belongs to its own session.
 //
 // (TPT181) Every writer of state.objectiveProviders goes through here, so this is also where the
 // composer-open refresh's bookkeeping lives: the last-applied time and signature. Returns true
@@ -275,23 +351,9 @@ function applyProviderConfig(payload) {
   const sig = Array.isArray(payload.objectiveProviders) ? providersSignature(payload) : null;
   if (sig !== null) _providersFetchedAt = Date.now();
   if (Array.isArray(payload.objectiveProviders)) state.objectiveProviders = payload.objectiveProviders;
-  if (payload.objectiveSelection) {
-    // (C1101) Check the exact provider:model pair, not just the provider — a sticky
-    // localStorage default carries no project scope (OBJECTIVE_MODEL_KEY is one key
-    // shared by every project window), so a model belonging to another project (e.g.
-    // a per-project PI_MODEL) must not be kept just because its provider is available.
-    // Keeping it would make the selector show a model the server will reject.
-    const knownSelection = (raw) => {
-      const i = raw ? raw.indexOf(':') : -1;
-      if (i < 0) return false;
-      const providerId = raw.slice(0, i);
-      const model = raw.slice(i + 1);
-      const p = state.objectiveProviders.find(pr => pr.id === providerId);
-      return !!(p && p.available && Array.isArray(p.models) && p.models.some(m => m.value === model));
-    };
-    if (!state.objectiveModel || !knownSelection(state.objectiveModel)) {
-      state.objectiveModel = payload.objectiveSelection;
-    }
+  if (payload.type !== 'config') {
+    state.objectiveModel = payload.objectiveSelection || null;
+    state.objectiveProjectPath = payload.projectPath || null;
   }
   if (sig === null) return false;
   const changed = sig !== _providersSig;
@@ -305,7 +367,7 @@ function applyProviderConfig(payload) {
 let _providersInitSettled = false;
 let _warnedNoProviders = false;
 
-function buildModelSelectorHtml(disabledAttr) {
+function buildModelSelectorHtml(disabled = false) {
   const providers = state.objectiveProviders || [];
   if (providers.length === 0) {
     if (_providersInitSettled && !_warnedNoProviders) {
@@ -314,26 +376,63 @@ function buildModelSelectorHtml(disabledAttr) {
     }
     return '';
   }
-  const current = effectiveObjectiveModel();
-  const optgroups = providers.map((p) => {
-    const options = (p.models || []).map((m) => {
-      const val = `${p.id}:${m.value}`;
-      const selected = val === current ? ' selected' : '';
-      const dis = !p.available ? ' disabled' : '';
-      const titleAttr = !p.available && p.reason ? ` title="${escapeAttr(p.reason)}"` : '';
-      return `<option value="${escapeAttr(val)}"${selected}${dis}${titleAttr}>${escapeAttr(modelLabel(p.id, m.value))}</option>`;
-    }).join('');
-    if (!options) return '';
-    const groupDisabled = !p.available ? ' disabled' : '';
-    const groupTitle = !p.available && p.reason ? ` title="${escapeAttr(p.reason)}"` : '';
-    return `<optgroup label="${escapeAttr(p.label)}"${groupDisabled}${groupTitle}>${options}</optgroup>`;
-  }).join('');
-  if (!optgroups) return '';
-  // (C1242) Visible label lives inside the wrapper (not a sibling in .chat-input-actions) so it
-  // disappears together with the select on the empty-providers early return above, and stays on
-  // the correct side of .chat-model-selector's margin-right:auto. <label for> is the accessible
-  // name now — drop the old hardcoded aria-label="Model" so nothing overrides it.
-  return `<div class="chat-model-selector"><label for="chat-model-select">${escapeAttr(t('field.model'))}</label><select id="chat-model-select"${disabledAttr}>${optgroups}</select></div>`;
+  const offered = providers.filter(p => p.models?.length);
+  if (!offered.length) return '';
+  const options = objectiveAgentOptions(offered);
+  const current = effectiveObjectiveModel() || '';
+  const separator = current.indexOf(':');
+  let agent = current.slice(0, separator);
+  let model = current.slice(separator + 1);
+  // Align the displayed and submitted choice when a tab's saved model has been removed.
+  if (separator < 0 || !offered.find(p => p.id === agent)?.models.some(m => m.value === model)) {
+    const fallback = offered.find(p => p.available) || offered[0];
+    agent = fallback.id;
+    model = fallback.models[0].value;
+  }
+  const selection = `${agent}:${model}`;
+  // (TPT9543) The Task Edit Agent field's menu: provider, model, and the model's effort levels,
+  // the trigger naming all three (task-board.js objectiveAgentMenu()).
+  const picker = renderAgentPicker('objectiveModel', agent, disabled, options, null, {
+    menu: objectiveAgentMenu(offered, { agent, model, effort: effectiveObjectiveEffort(selection), useTaskPicks: false }),
+    triggerClass: 'objective-model-trigger',
+  });
+  return `<div class="chat-model-selector" id="objective-model-picker" data-selection="${escapeAttr(selection)}">
+    <label id="objective-model-label" for="objective-model-trigger">${escapeAttr(t('field.model'))}</label>${picker}
+  </div>`;
+}
+
+// A fallback can change the tab's selection without overwriting the saved project preset.
+function setObjectiveModel(value, { persist = false, effort = null } = {}) {
+  const target = state.chatState || getActiveTab();
+  if (target) {
+    target.objectiveModel = value;
+    target.objectiveEffort = effort;
+  }
+  if (!persist) return;
+  rememberObjectivePreset(value, effort, state.objectiveProjectPath);
+  if (state.chatState) saveChatDraft();
+}
+
+function mountObjectiveModelPicker() {
+  const slot = document.getElementById('objective-model-picker');
+  if (!slot) return;
+  const selection = slot.dataset.selection;
+  if (selection !== effectiveObjectiveModel()) setObjectiveModel(selection);
+  return mountAgentPicker(slot.querySelector('.agent-picker'), {
+    labelId: 'objective-model-label',
+    triggerId: 'objective-model-trigger',
+    hint: t('tooltip.model'),
+    useTaskPicks: false,
+    onPick: (agent, { model, effort }, explicitEffort) => {
+      if (!model) return;
+      const value = `${agent}:${model}`;
+      // A model row shows the default effort without turning it into a saved override.
+      setObjectiveModel(value, { persist: true, effort: explicitEffort ? effort : effectiveObjectiveEffort(value) });
+      // Refresh the checked rows and button text without disturbing the composer or transcript.
+      slot.outerHTML = buildModelSelectorHtml();
+      mountObjectiveModelPicker()?.focus({ preventScroll: true });
+    },
+  });
 }
 
 // (C1241) Embed control — embed-menu.js, shared with the task / project chat composer. Keeps id
@@ -355,7 +454,6 @@ function buildEmbedMenuHtml(disabledAttr) {
 // shape. Mic buttons excluded on purpose — audio-recorder.js's setIdle() owns their title
 // (record label + shortcut, or disabled reason) and rewrites it per recording.
 const COMPOSER_TOOLTIPS = [
-  ['#chat-model-select', 'tooltip.model'],
   ['#btn-obj-img-upload', 'tooltip.embed'],
   ['.import-menu-trigger', 'tooltip.import'],
   ['#chat-input', 'tooltip.brief'],
@@ -557,9 +655,11 @@ function computeTabStatus(cs) {
 
 // (TPT9007) '' = untitled: the first user message names the tab once there is one, and
 // tabDisplayTitle() renders an untitled tab as chat.tab.newObjective in the project language.
+// (TPT9618) Named as the user reads the message — attached images left out, attached files by
+// name, on one line — and cut at 30 characters (sessionNameFromPrompt(), objective-parent-task.js).
 function deriveTabTitle(cs) {
   const first = cs && cs.messages && cs.messages.find(m => m.role === 'user');
-  return first ? first.content.slice(0, 30).replace(/\s+/g, ' ').trim() : '';
+  return first ? sessionNameFromPrompt(first.content, { max: 30 }) : '';
 }
 
 function tabDisplayTitle(tab) {
@@ -595,6 +695,60 @@ function switchTab(tabId) {
   state.chatState = next.chatState;
   if (state.chatState) state.chatState.tickSeen = true; // (TPT9389) on screen now: seen
   renderActiveTab();
+}
+
+// (TPT9600) A session picked outside the tab bar: a session row of the left menu's Create flyout
+// (template.html openCreateMode()). While the objective view is on screen this is a click on the
+// session's tab — the in-place switch above, which keeps the outgoing composer. Otherwise (the
+// Create modal closed, or showing New Task) no pane holds the outgoing tab, so the session only
+// becomes the active tab and the caller's render puts it on screen. False when its tab is gone.
+export function showObjectiveSession(tabId) {
+  const next = state.tabsState.find(tab => tab.tabId === tabId);
+  if (!next) return false;
+  if (state.activeTab === 'objective') {
+    switchTab(tabId);
+    return true;
+  }
+  dismissObjectiveNotification(tabId);
+  if (tabId !== state.activeTabId) {
+    syncActiveChatState();
+    state.activeTabId = tabId;
+    state.chatState = next.chatState;
+  }
+  return true;
+}
+
+// (TPT9601) The New Objective entry of the left menu's Create flyout (template.html
+// openCreateMode()): the objective view opens on a prompt that was not submitted yet — a tab with
+// no chat, empty or holding a draft — and never on a session. That is the active tab when it is
+// such a prompt (with no tabs at all, the bare composer); else the newest tab of that kind; else a
+// new tab, made as the tab bar's + makes one. The sessions are left as they are: none is marked
+// seen, none that is off screen loses its "Objective complete" card, and a running turn goes on
+// streaming into its own tab. Like showObjectiveSession(), it switches in place while the
+// objective view is on screen and otherwise only re-points the active tab for the caller's
+// render. False when every tab holds a session and there is no room for one more: the caller then
+// opens nothing.
+export function showNewObjectivePrompt() {
+  syncActiveChatState();
+  if (!state.chatState) return true;
+  const prompt = state.tabsState.findLast(tab => !tab.chatState);
+  if (!prompt && state.tabsState.length >= MAX_TABS) {
+    showToast(t('toast.objectiveTabsFull'));
+    return false;
+  }
+  if (state.activeTab === 'objective') {
+    if (prompt) switchTab(prompt.tabId); else openNewTab();
+    return true;
+  }
+  let tabId = prompt && prompt.tabId;
+  if (!tabId) {
+    tabId = `obj-new-${Date.now()}`;
+    // Same tab openNewTab() makes: the board's drill-down top is captured once, at creation.
+    state.tabsState.push({ tabId, title: '', status: 'idle', chatState: null, subtaskCtx: captureSubtaskCtx(state.subtaskStack), originTaskKey: null });
+  }
+  state.activeTabId = tabId;
+  state.chatState = null;
+  return true;
 }
 
 function rememberActiveTabView() {
@@ -870,14 +1024,31 @@ async function _abortTab(tabId) {
   } catch {}
 }
 
+// (TPT9601) The mark a session tab's header carries, for that session alone — the rule its row in
+// the left menu's Create flyout follows (template.html getObjectiveSessions()): 'running' while its
+// turn streams; 'ready' while its proposals wait unseen, which the tab on screen never is, its
+// proposals being in view; else how its last turn ended ('error' | 'done'). '' for a tab that was
+// not submitted.
+function tabMark(tab) {
+  const messages = (tab.chatState && tab.chatState.messages) || [];
+  if (tab.status === 'streaming' || messages.some(m => m.streaming)) return 'running';
+  const onScreen = state.activeTab === 'objective' && tab.tabId === state.activeTabId;
+  if (tab.chatState && !onScreen && !tab.chatState.tickSeen && messages.some(m => m.cards && m.cards.length > 0)) return 'ready';
+  return tab.status === 'error' || tab.status === 'done' ? tab.status : '';
+}
+
 function _buildTabBarInnerHtml() {
   // `tab`, never `t` — the callback needs the imported t() for its labels.
   const tabs = state.tabsState.map(tab => {
     const isActive = tab.tabId === state.activeTabId;
-    const icon = tab.status === 'streaming'
-      ? '<span class="chat-tab-spinner"></span>'
-      : tab.status === 'done' ? '<span class="chat-tab-tick">&#x2713;</span>'
-      : tab.status === 'error' ? '<span class="chat-tab-err">!</span>'
+    const mark = tabMark(tab);
+    // The spinner and the ready dot are shapes with no text: each is named in the words its
+    // flyout row uses, as a tooltip and for assistive technology.
+    const named = key => ` role="img" aria-label="${escapeAttr(t(key))}" title="${escapeAttr(t(key))}"`;
+    const icon = mark === 'running' ? `<span class="chat-tab-spinner"${named('nav.createFlyoutPlanning')}></span>`
+      : mark === 'ready' ? `<span class="chat-tab-ready"${named('nav.createFlyoutReady')}></span>`
+      : mark === 'done' ? `<span class="chat-tab-tick">${SESSION_TICK}</span>`
+      : mark === 'error' ? '<span class="chat-tab-err">!</span>'
       : '';
     return `<button class="chat-tab${isActive ? ' chat-tab--active' : ''}" data-tab-id="${escapeAttr(tab.tabId)}">${icon}<span class="chat-tab-title">${escapeAttr(tabDisplayTitle(tab))}</span><span class="chat-tab-close" data-close-tab-id="${escapeAttr(tab.tabId)}" title="${escapeAttr(t('chat.tab.close'))}">&#x2715;</span></button>`;
   }).join('');
@@ -923,7 +1094,7 @@ function renderTabBarOnly() {
   template.innerHTML = _buildTabBarInnerHtml();
   const key = node => node.dataset.tabId || node.id;
   const existing = new Map([...bar.children].map(node => [key(node), node]));
-  const iconSelector = '.chat-tab-spinner, .chat-tab-tick, .chat-tab-err';
+  const iconSelector = '.chat-tab-spinner, .chat-tab-ready, .chat-tab-tick, .chat-tab-err';
   for (const [index, next] of [...template.content.children].entries()) {
     const current = existing.get(key(next));
     const node = current || next;
@@ -1128,6 +1299,7 @@ export function saveChatDraft() {
     ...draftRelationshipForSave(state.chatState),
     historyWindowStart: state.chatState.historyWindowStart || 1,
     objectiveModel: state.chatState.objectiveModel || null, // C1029 — per-tab selector override
+    objectiveEffort: state.chatState.objectiveEffort || null, // TPT9543 — the effort picked with it
   };
   // (TPT19) Capture the epoch now — if cleanupChat() purges before this timer fires, the
   // epoch it bumps won't match, and this write is dropped instead of resurrecting a
@@ -1172,16 +1344,6 @@ function autoGrowComposer(el) {
 if (!state.lastSentPrompt) {
   const saved = loadDraft(LAST_PROMPT_KEY);
   if (saved && saved.text) state.lastSentPrompt = saved.text;
-}
-
-// Restore the sticky chat-model-selector default from localStorage (C1029) — survives
-// an app restart, not just a page reload. Overridden by the server's WS `config` frame
-// only when nothing local is set or the remembered provider is no longer available.
-if (!state.objectiveModel) {
-  try {
-    const savedModel = localStorage.getItem(OBJECTIVE_MODEL_KEY);
-    if (savedModel) state.objectiveModel = savedModel;
-  } catch {}
 }
 
 // (C1045) Seed state.objectiveProviders on page load — pre-fix this had exactly one
@@ -1256,6 +1418,9 @@ function refreshProvidersForComposer({ isRetry = false } = {}) {
 export function invalidateObjectiveProviders() {
   _providersFetchedAt = 0;
   _providersSig = '';
+  state.objectiveProviders = [];
+  state.objectiveModel = null;
+  state.objectiveProjectPath = null;
 }
 
 // (C1515) Warm the C1505 live-label cache too. buildModelSelectorHtml() already reuses
@@ -1332,6 +1497,7 @@ export function saveChatState() {
       historyTotalCount: state.chatState.historyTotalCount || state.chatState.messages.length,
       hasOlderHistory: !!state.chatState.hasOlderHistory,
       objectiveModel: state.chatState.objectiveModel || null, // C1029
+      objectiveEffort: state.chatState.objectiveEffort || null, // TPT9543
     };
     sessionStorage.setItem(CHAT_STATE_KEY, JSON.stringify(snapshot));
     const epoch = state.chatPersistEpoch;
@@ -1390,6 +1556,7 @@ export function restoreChatState() {
       historyTotalCount: Number(snapshot.historyTotalCount) || snapshot.messages.length,
       hasOlderHistory: !!snapshot.hasOlderHistory,
       objectiveModel: snapshot.objectiveModel || null, // C1029
+      objectiveEffort: snapshot.objectiveEffort || null, // TPT9543
     };
     syncChatHistoryMeta(state.chatState);
     _wrapChatStateInTab(state.chatState);
@@ -1416,7 +1583,7 @@ function chatStateFromDraft(draft, legacySnapshot = null) {
     fitAddon: null,
     onResize: null,
     tickSeen: false,
-    retryable: true,
+    retryable: false,
     pendingCardsUpdate: false,
     chatReadySeen: false,
     autoRetryCount: 0,
@@ -1424,6 +1591,7 @@ function chatStateFromDraft(draft, legacySnapshot = null) {
     historyTotalCount: Number(draft.historyTotalCount) || draft.messages.length,
     hasOlderHistory: !!draft.hasOlderHistory,
     objectiveModel: draft.objectiveModel || null, // C1029
+    objectiveEffort: draft.objectiveEffort || null, // TPT9543
   };
 }
 
@@ -1490,6 +1658,7 @@ const _hadSessionRestore = restoreChatState();
                 historyTotalCount: Number(snapshot.historyTotalCount) || snapshot.messages.length,
                 hasOlderHistory: !!snapshot.hasOlderHistory,
                 objectiveModel: snapshot.objectiveModel || null, // C1029
+                objectiveEffort: snapshot.objectiveEffort || null, // TPT9543
               };
               syncChatHistoryMeta(state.chatState);
               _wrapChatStateInTab(state.chatState);
@@ -1537,16 +1706,15 @@ const _hadSessionRestore = restoreChatState();
           // Drop a trailing placeholder pair (user + empty streaming assistant)
           // left over from the moment the tab was reloaded — server replays the
           // authoritative messages via chat-history.
-          const msgs = state.chatState.messages;
+          const msgs = restoredCs.messages;
           const last = msgs[msgs.length - 1];
-          if (last && last.role === 'assistant' && !last.content && (!last.cards || !last.cards.length)) {
+          if (last && last.role === 'assistant' && !last.proposalResult && !last.content && !last.cards?.length) {
             msgs.pop();
             if (msgs.length && msgs[msgs.length - 1].role === 'user') msgs.pop();
           }
-          state.chatState.processExited = !info.running;
-          state.chatState.retryable = false;
+          restoredCs.processExited = !info.running;
           if (info.running) {
-            ensureStreamingAssistant(state.chatState);
+            ensureStreamingAssistant(restoredCs);
           }
           reload();
           connectObjectiveWS(tid, null, { reconnect: true });
@@ -1556,18 +1724,19 @@ const _hadSessionRestore = restoreChatState();
     } catch {}
   }
 
+  if (!_tabOwnsChat(tid, restoredCs)) return;
+
   // C1109: cards restored from sessionStorage/chat-draft/chat-state carry no
   // _existingTasksSnapshot (stripped on persist, see saveChatState/saveChatDraft) —
   // reconcile the last assistant message with cards so a `modified` card's
   // title/description aren't blank until the user first interacts with it. The
-  // live-reconnect path above (return at line ~810) doesn't need this: the server's
+  // live-reconnect path above doesn't need this: the server's
   // authoritative chat-history-reset fires shortly after and reconciles on its own.
-  const lastCardsMsgRestore = [...state.chatState.messages].reverse().find(m => m.role === 'assistant' && m.cards?.length);
+  const lastCardsMsgRestore = restoredCs.messages.findLast(m => m.role === 'assistant' && m.cards?.length);
   if (lastCardsMsgRestore) ensureExistingSnapshot(lastCardsMsgRestore).then(() => reload());
 
-  // No live server session — mark retryable so the user sees a Retry button
-  // instead of a spinner on a dead turn.
-  state.chatState.retryable = true;
+  // With no live session, the saved outcome determines whether the turn needs recovery.
+  restoredCs.retryable = objectiveTurnNeedsRetry(restoredCs.messages);
   reload();
 })();
 
@@ -1733,6 +1902,13 @@ function restoreTranscriptScroll(messages, view) {
   }
 }
 
+// Live updates and history share the Markdown source, including paragraph breaks from Claude.
+function objectiveProseHtml(msg, cache) {
+  const text = stripJsonFromDisplay(msg.content || '');
+  if (msg.cards?.length && (/"type"\s*:\s*"(?:modified|new)"/.test(text) || /"task"\s*:/.test(text))) return '';
+  return renderMarkdown(text, { cache });
+}
+
 // ── Lightweight DOM patch during streaming ──
 export function updateStreamingBubble() {
   const msgContainer = document.getElementById('chat-messages');
@@ -1747,15 +1923,7 @@ export function updateStreamingBubble() {
 
   const textEl = lastBubble.querySelector('.chat-stream-text.task-chat-md');
   if (textEl) {
-    let stripped = stripJsonFromDisplay(lastMsg.content);
-    // If cards exist and JSON fragments remain, suppress
-    if (lastMsg.cards && lastMsg.cards.length > 0) {
-      if (/"type"\s*:\s*"(?:modified|new)"/.test(stripped) ||
-          /"task"\s*:/.test(stripped)) {
-        stripped = '';
-      }
-    }
-    textEl.innerHTML = renderMarkdown(stripped, { cache: false });
+    textEl.innerHTML = objectiveProseHtml(lastMsg, false);
     linkTranscriptImages(textEl);
   }
 
@@ -2014,18 +2182,9 @@ export function renderObjectiveContent(options = {}) {
       }
       // Assistant message
       let body = '';
-      // Streamed text (JSON stripped for display)
-      let displayText = stripJsonFromDisplay(msg.content || '');
-      // Secondary suppression: if task cards were parsed but JSON fragments
-      // still leaked through stripping, suppress the text entirely
-      if (displayText && msg.cards && msg.cards.length > 0) {
-        if (/"type"\s*:\s*"(?:modified|new)"/.test(displayText) ||
-            /"task"\s*:/.test(displayText)) {
-          displayText = '';
-        }
-      }
-      if (displayText || msg.streaming) {
-        body += `<div class="chat-stream-text task-chat-md">${renderMarkdown(displayText, { cache: !msg.streaming })}</div>`;
+      const prose = objectiveProseHtml(msg, !msg.streaming);
+      if (prose || msg.streaming) {
+        body += `<div class="chat-stream-text task-chat-md">${prose}</div>`;
       }
       const proposalNotice = objectiveProposalNotice(msg);
       if (proposalNotice) body += `<div class="chat-stream-text">${escapeAttr(proposalNotice)}</div>`;
@@ -2164,7 +2323,7 @@ export function renderObjectiveContent(options = {}) {
           <span>${escapeAttr(objectiveRetryBannerText(state.chatState, previewRaw))}</span>
         </div>` : ''}
         <div class="chat-input-actions">
-          ${buildModelSelectorHtml(inputDisabled)}
+          ${buildModelSelectorHtml(isStreaming)}
           <div class="chat-input-action-controls">
             ${buildEmbedMenuHtml(inputDisabled)}
             ${importMenuHtml()}
@@ -2216,6 +2375,7 @@ export function refreshObjectiveContent({ viewState = captureObjectiveViewState(
   // removing its window 'scroll' listener.
   window.TipTask?.taskCard?.collapseCard?.();
 
+  closeOpenAgentPicker(current);
   current.replaceWith(next);
   ensureGlobalChatBindings();
   try {
@@ -2253,14 +2413,13 @@ export function ensureGlobalChatBindings() {
   }
 }
 
-function bindObjectiveReplyFiles(messages) {
-  const viewer = objectiveFileDrawer(state.chatState && (state.chatState.taskId || state.activeTabId));
+function bindObjectiveMessageFiles(messages, viewer) {
   if (!viewer) return;
   for (const reply of messages.querySelectorAll('.chat-msg--assistant')) linkTranscriptImages(reply);
   // Capture before a proposal card can expand and before the document's attachment handler.
   const openLink = (event) => {
     if (event.type === 'auxclick' && event.button !== 1) return;
-    const link = event.target.closest?.('.chat-msg--assistant a[href]');
+    const link = event.target.closest?.('.chat-msg--assistant a[href], .chat-msg--user a.file-attachment-link');
     if (openChatFileLink(event, link, viewer) && link.closest('.card-expanded')) {
       window.TipTask.taskCard.collapseCard();
     }
@@ -2269,8 +2428,18 @@ function bindObjectiveReplyFiles(messages) {
   messages.addEventListener('auxclick', openLink, true);
 }
 
+// (TPT9601) The session the objective view has just painted is on screen, so its proposals count
+// as seen — by whichever route it got there: its tab, its row in the Create flyout, its "Objective
+// complete" card, the tab a closed or saved session handed the view to, a chat restored at start.
+// A session's ready mark (its tab header, its flyout row, the Create item's dot) therefore never
+// comes back for proposals that were in view.
+function markShownSessionSeen() {
+  if (state.activeTab === 'objective' && state.chatState) state.chatState.tickSeen = true;
+}
+
 // ── Attach chat input handlers (called each render cycle while a New-section tab is active) ──
 export function attachChatHandlers() {
+  markShownSessionSeen();
   syncObjectiveChatLayout();
   addComposerTooltips(); // (C1240) re-applied every render cycle — see COMPOSER_TOOLTIPS above
   // (TPT181) Fire-and-forget: self-gated (empty/all-disabled list, TTL, not mid-turn), so calling
@@ -2281,44 +2450,21 @@ export function attachChatHandlers() {
   const tabBar = document.getElementById('chat-tab-bar');
   if (tabBar) _attachTabBarHandlers(tabBar);
 
-  // Chat-model-selector (C1029) — value renders from state each cycle (see
-  // buildModelSelectorHtml), so the handler only needs to persist the change; no reload().
-  const modelSelect = document.getElementById('chat-model-select');
-  if (modelSelect) {
-    // (C1136) The rendered <select>'s value can diverge from what state thinks is picked —
-    // a per-tab override or sticky default naming a provider/model this project no longer
-    // offers (de-selected in Settings → Agents, an "Other Model" row removed).
-    // applyProviderConfig()/knownSelection() above already heals the STICKY
-    // state.objectiveModel default this way; it never touches state.chatState.objectiveModel,
-    // the per-tab value effectiveObjectiveModel() reads FIRST. The <select> itself already
-    // fell back to its first real option per the HTML default-selection algorithm (objectiveProviders
-    // is now filtered server-side to only selected+configured providers) — adopt that so the
-    // next turn SENDS what the user SEES, instead of dispatch.js rejecting a stale value with
-    // provider-unavailable.
-    if (modelSelect.value && modelSelect.value !== effectiveObjectiveModel()) {
-      state.objectiveModel = modelSelect.value;
-      if (state.chatState) state.chatState.objectiveModel = modelSelect.value;
-    }
-    modelSelect.addEventListener('change', () => {
-      const val = modelSelect.value;
-      if (!val) return;
-      state.objectiveModel = val; // sticky cross-session default
-      try { localStorage.setItem(OBJECTIVE_MODEL_KEY, val); } catch {}
-      if (state.chatState) {
-        state.chatState.objectiveModel = val; // per-tab override
-        saveChatDraft();
-      }
-    });
-  }
+  mountObjectiveModelPicker();
 
   const chatSendBtn = document.getElementById('btn-chat-send');
   const chatInput = document.getElementById('chat-input');
+  const viewer = chatInput?.closest('.objective-modal-body')
+    ? objectiveFileDrawer(state.chatState?.taskId || state.activeTabId || getObjectiveDraftKey())
+    : null;
   let chatVoiceRec = null;
   if (chatInput) {
     requestObjectiveNotificationPermission();
     // (TPT9410) The images and files the draft references, in a strip under the composer
     // (embed-menu.js) — read from the text on every render, since a render rebuilds the composer.
-    renderAttachmentStrip(chatInput);
+    renderAttachmentStrip(chatInput, {
+      onOpenFile: viewer && ((href, title) => openFileViewer(viewer, { href, title })),
+    });
     attachImagePaste(chatInput, null, {
       onFileDetected: file => console.debug('[NewObj:paste]', file.name, file.size, file.type),
       onFileSkipped: file => console.warn('[NewObj:paste] skipped non-image', file.name, file.size, file.type),
@@ -2481,7 +2627,7 @@ export function attachChatHandlers() {
           const ws = cs && cs.ws;
           if (ws && ws.readyState === WebSocket.OPEN) {
             // Warm path: active session, next follow-up turn
-            ws.send(JSON.stringify({ type: 'objective-typing', model: effectiveObjectiveModel() }));
+            ws.send(JSON.stringify({ type: 'objective-typing', model: effectiveObjectiveModel(), effort: effectiveObjectiveEffort() }));
           } else if (!cs || !cs.ws) {
             // Cold path: no session yet — first-turn compose; trigger global cold prewarm
             fetchWithRetry('/api/objective/prewarm', { method: 'POST', timeoutMs: 5000, retries: 0, label: 'objective-prewarm-cold' }).catch(() => {});
@@ -2589,10 +2735,11 @@ export function attachChatHandlers() {
         state.chatState.hasOlderHistory = false;
         syncChatHistoryMeta(state.chatState);
         reload();
-        ws.send(JSON.stringify({ type: 'restart', ...rehashPayload(state.chatState), tabId: state.chatState.taskId, model: effectiveObjectiveModel() }));
+        ws.send(JSON.stringify({ type: 'restart', ...rehashPayload(state.chatState), tabId: state.chatState.taskId, model: effectiveObjectiveModel(), effort: effectiveObjectiveEffort() }));
       } else {
         // WS closed — create fresh session
         closeConsoleIfOpen();
+        keepTabSelection(getActiveTab(), state.chatState);
         clearActiveTab();
         const { systemPrompt: wsClosed_sp, userPrompt: wsClosed_up } = buildObjectivePrompt(originalText, null, null, { groupingEnabled: getObjectiveGroupingEnabled(), originTaskKey: tabOriginTaskKey() });
         startChat(wsClosed_up, originalText, wsClosed_sp);
@@ -2710,7 +2857,7 @@ export function attachChatHandlers() {
   // Toggling is DOM-only (no reload()), so scroll position / streaming state are untouched.
   const chatMessagesEl = document.getElementById('chat-messages');
   if (chatMessagesEl) {
-    bindObjectiveReplyFiles(chatMessagesEl);
+    bindObjectiveMessageFiles(chatMessagesEl, viewer);
     chatMessagesEl.addEventListener('click', (e) => {
       const btn = e.target.closest('.chat-bubble-expand-btn');
       if (!btn || !state.chatState) return;
@@ -2769,6 +2916,8 @@ export function startChat(prompt, userText, systemPrompt, clientTiming) {
   if (!tab.titlePinned) tab.title = deriveTabTitle({ messages: [{ role: 'user', content: userText || '' }] });
 
   const taskId = tab.tabId;
+  const objectiveModel = effectiveObjectiveModel();
+  const objectiveEffort = effectiveObjectiveEffort(objectiveModel);
   clearObjectiveReadyMemory(taskId);
   state.chatState = {
     taskId,
@@ -2803,10 +2952,11 @@ export function startChat(prompt, userText, systemPrompt, clientTiming) {
     historyWindowStart: 1,
     historyTotalCount: 2,
     hasOlderHistory: false,
-    // C1029 — seed from the sticky cross-session default so this tab is self-contained
-    // (a later change on another tab must not bleed into this one via a shared fallback).
-    objectiveModel: state.objectiveModel || null,
+    objectiveModel,
+    objectiveEffort,
   };
+  delete tab.objectiveModel;
+  delete tab.objectiveEffort;
   tab.chatState = state.chatState;
 
   syncChatHistoryMeta(state.chatState);
@@ -2865,8 +3015,8 @@ export function connectObjectiveWS(taskId, prompt, opts) {
       clientTiming: baseTiming,
       // C1029 — this tab's chatState may not be state.chatState by the time a deferred
       // start fires (user switched tabs mid-flight), so resolve against the tab-scoped
-      // `cs`, not the global active-tab helper.
-      model: (cs && cs.objectiveModel) || state.objectiveModel || null,
+      // `cs`, not the global active-tab helper. (TPT9543) The model and its effort.
+      ...objectiveSelectionFields(cs),
     }));
   }
 
@@ -3057,13 +3207,17 @@ export function connectObjectiveWS(taskId, prompt, opts) {
       cs.messages = normalizeChatMessages(msg.messages);
       // C1029 — server is authoritative on reconnect: this session's actual provider/model
       // may not match whatever the client last remembered (page reload, another tab, etc).
-      if (msg.objectiveSelection) cs.objectiveModel = msg.objectiveSelection;
+      // (TPT9543) The effort beside it: null when the session runs its provider default.
+      if (msg.objectiveSelection) {
+        cs.objectiveModel = msg.objectiveSelection;
+        cs.objectiveEffort = msg.objectiveEffort || null;
+      }
       cs.historyWindowStart = Math.max(1, Number(msg.historyWindowStart) || 1);
       cs.historyTotalCount = Number(msg.historyTotalCount) || cs.messages.length;
       cs.hasOlderHistory = !!msg.hasOlderHistory;
       cs.originalUserText = cs.messages.find(m => m.role === 'user')?.content || cs.originalUserText || '';
       cs.processExited = !msg.running;
-      cs.retryable = false;
+      cs.retryable = !msg.running && objectiveTurnNeedsRetry(cs.messages);
       cs._lastErrorReason = null;   // C1031
       cs._lastErrorProvider = null;
       cs.pendingCardsUpdate = false;
@@ -3157,7 +3311,7 @@ export function connectObjectiveWS(taskId, prompt, opts) {
             cs.messages.push({ role: 'system', content: t('chat.autoRevising'), cards: [], acceptedMask: [], confirmedMask: [], discarded: false, streaming: false, timestamp: Date.now() });
             setTimeout(() => {
               if (ws.readyState === WebSocket.OPEN) {
-                ws.send(JSON.stringify({ type: 'revise', ...rehashPayload(cs), tabId: wsTabId, accepted: [], rejected: [], feedback: revisionMsg, model: (cs && cs.objectiveModel) || state.objectiveModel || null }));
+                ws.send(JSON.stringify({ type: 'revise', ...rehashPayload(cs), tabId: wsTabId, accepted: [], rejected: [], feedback: revisionMsg, ...objectiveSelectionFields(cs) }));
               }
             }, 200);
           }
@@ -3203,11 +3357,12 @@ export function connectObjectiveWS(taskId, prompt, opts) {
           cs.hasOlderHistory = false;
           syncChatHistoryMeta(cs);
           repaint();
-          ws.send(JSON.stringify({ type: 'restart', ...rehashPayload(cs), tabId: wsTabId, model: (cs && cs.objectiveModel) || state.objectiveModel || null }));
+          ws.send(JSON.stringify({ type: 'restart', ...rehashPayload(cs), tabId: wsTabId, ...objectiveSelectionFields(cs) }));
         } else {
           const autoRetryCount = cs.autoRetryCount;
           closeConsoleIfOpen();
           if (tab) {
+            keepTabSelection(tab, cs);
             tab.chatState = null;
             tab.status = 'idle';
             // Assign fresh tabId so startChat opens a new WS URL (old session terminated)
@@ -3294,7 +3449,7 @@ export function connectObjectiveWS(taskId, prompt, opts) {
       const errMsg = objectiveErrorMessage(
         reason, attempts, detail,
         providerLabelFor(cs, cs._lastErrorProvider),
-        msg.model,
+        msg.model, msg,
       );
       cs.messages.push({ role: 'system', content: errMsg, cards: [], acceptedMask: [], confirmedMask: [], discarded: false, streaming: false, timestamp: Date.now() });
       cs.processExited = true;
@@ -3609,12 +3764,13 @@ export async function sendChatMessage(userText) {
     } else {
       content += '\n\nRespond with ONLY a ```json code block.';
     }
-    ws.send(JSON.stringify({ type: 'chat', content, ...rehashPayload(state.chatState), tabId: state.chatState.taskId, model: effectiveObjectiveModel() }));
+    ws.send(JSON.stringify({ type: 'chat', content, ...rehashPayload(state.chatState), tabId: state.chatState.taskId, model: effectiveObjectiveModel(), effort: effectiveObjectiveEffort() }));
     return;
   }
 
   // Fallback: WS closed — start a new session with full context
   const originalText = state.chatState.originalUserText;
+  keepTabSelection(getActiveTab(), state.chatState);
   clearActiveTab();
   const { systemPrompt: fbSystemPrompt, userPrompt: fbUserPrompt } = buildObjectivePrompt(
     originalText,
@@ -3659,11 +3815,12 @@ window.addEventListener('auth:refreshed', () => {
       cs.historyTotalCount = 2;
       cs.hasOlderHistory = false;
       syncChatHistoryMeta(cs);
-      ws.send(JSON.stringify({ type: 'restart', ...rehashPayload(cs), tabId: cs.taskId, model: cs.objectiveModel || state.objectiveModel || null }));
+      ws.send(JSON.stringify({ type: 'restart', ...rehashPayload(cs), tabId: cs.taskId, ...objectiveSelectionFields(cs) }));
     } else {
       const { systemPrompt: rs_sp, userPrompt: rs_up } = buildObjectivePrompt(originalText, null, null, { groupingEnabled: getObjectiveGroupingEnabled(), originTaskKey: tabOriginTaskKey() });
       const wasActiveTab = state.activeTabId === tab.tabId;
       if (wasActiveTab) state.chatState = null;
+      keepTabSelection(tab, cs);
       tab.chatState = null;
       tab.status = 'idle';
       const freshId = `obj-${Date.now()}`;

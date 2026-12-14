@@ -454,7 +454,7 @@ export function renderCardHtml(msg, msgIdx) {
     // static — pushed to the row end by CSS, never floated over .preview-card-actions).
     // (TPT303) Status + sprint share one non-wrapping .preview-meta-controls group, so they stay
     // on a single line under the title; only deps and the agent badge may wrap below it.
-    const metaHtml = `<span class="preview-meta-controls"><span class="status card-ctl" style="--status-color:${statusColor(displayStatus)}" data-status-role="${statusRoleToken(displayStatus)}">${statusLabel(displayStatus)}</span>${stepSelector}</span>${deps}${renderAgentBadge(t)}`;
+    const metaHtml = `<span class="preview-meta-controls"><span class="status card-ctl" style="--status-color:${statusColor(displayStatus)}" data-status-role="${statusRoleToken(displayStatus)}">${escapeAttr(statusLabel(displayStatus))}</span>${stepSelector}</span>${deps}${renderAgentBadge(t)}`;
     // (TPT9391) The card's foot names both controls: Accept writes this one task now; Reject is
     // a toggle (aria-pressed) that leaves it out of the save. (TPT9406) A state chip ahead of them
     // only when the proposal is not in the next Save Tasks as proposed: Rejected, or Saving while

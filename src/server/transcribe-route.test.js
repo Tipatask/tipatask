@@ -19,6 +19,10 @@ const test = require('node:test');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+// (TPT9585) writeProjectConfig() keeps this file's Pi/AssemblyAI keys in the project key store
+// under TIPATASK_USER_DATA: own user-data root, the runner's shared one is rewritten concurrently.
+process.env.TIPATASK_USER_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'tt-transcribe-data-'));
+test.after(() => fs.rmSync(process.env.TIPATASK_USER_DATA, { recursive: true, force: true }));
 const { Readable } = require('node:stream');
 const { EventEmitter } = require('node:events');
 
@@ -142,6 +146,33 @@ test('assemblyai preset with a per-project key calls AssemblyAI directly and nev
     assert.equal(res.statusCode, 200);
     assert.deepEqual(JSON.parse(res.body), { transcript: 'hi there', language_code: 'en' });
     assert.ok(calls.every((u) => u.startsWith('https://api.assemblyai.com/')), `remote Tipatask API must never be called, got: ${calls.join(', ')}`);
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+// (TPT9585) A config.json that still holds the key hands it to the project key store on first read:
+// transcription keeps authenticating from the store, and the file no longer holds the key.
+test('assemblyai preset: a key moved from config.json into the project key store still authenticates', async () => {
+  const root = tmpProjectRoot({ voicePreset: 'assemblyai', ASSEMBLYAI_API_KEY: 'proj-key-moved' });
+  const backend = stubBackend({ baseUrl: 'https://api.example.com', projectId: '2', token: 'tok-abc' });
+  const sentKeys = [];
+  const originalFetch = global.fetch;
+  global.fetch = async (url, opts) => {
+    sentKeys.push(opts?.headers?.Authorization);
+    if (url.endsWith('/upload')) return { status: 200, ok: true, text: async () => JSON.stringify({ upload_url: 'https://cdn.assemblyai.com/x' }) };
+    if (url.endsWith('/transcript')) return { status: 200, ok: true, text: async () => JSON.stringify({ id: 'tx-1', status: 'completed', text: 'hi there', language_code: 'en' }) };
+    throw new Error(`unexpected fetch to ${url}`);
+  };
+  try {
+    for (let i = 0; i < 2; i++) {
+      const req = fakeReq('POST', '/api/transcribe', { 'x-tipatask-project': root, 'content-type': 'application/octet-stream' }, Buffer.from('pcm-bytes'));
+      const res = await run(req, fakeRes(), backend);
+      assert.equal(res.statusCode, 200);
+      assert.doesNotMatch(fs.readFileSync(path.join(root, '.tipatask', 'config.json'), 'utf8'), /proj-key-moved|ASSEMBLYAI_API_KEY/);
+    }
+    assert.equal(sentKeys.length, 4);
+    assert.ok(sentKeys.every((key) => key === 'proj-key-moved'), 'every AssemblyAI request carries the stored key');
   } finally {
     global.fetch = originalFetch;
   }

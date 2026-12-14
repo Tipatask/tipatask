@@ -57,8 +57,8 @@ test('task-chat.js: the three widget renderers exist and every widget frame repa
   assert.match(taskChat, /WS_RECV_TYPES\.TASK_CHAT_SEGMENT,\n\]\);/, 'a segment frame is a turn frame');
 });
 
-test('task-chat.js: a dialog answer goes out as task-chat-answer with the model selection', () => {
-  assert.match(taskChat, /wsSend\(ws, WS_SEND_TYPES\.TASK_CHAT_ANSWER, \{ \.\.\.submission, model: selection \|\| undefined \}\)/);
+test('task-chat.js: a dialog answer goes out as task-chat-answer with the model selection and its effort', () => {
+  assert.match(taskChat, /wsSend\(ws, WS_SEND_TYPES\.TASK_CHAT_ANSWER, \{ \.\.\.submission, model: selection \|\| undefined, effort: sentEffort\(\) \}\)/);
   assert.equal(taskChat.split('WS_SEND_TYPES.TASK_CHAT_ANSWER').length - 1, 1, 'sent from one place');
 });
 
@@ -87,7 +87,7 @@ test('stacking: the chat marks the body, lifts the edit modal above itself and y
   assert.match(taskChat, /document\.body\.classList\.add\('task-chat-open'\)/);
   assert.match(taskChat, /document\.body\.classList\.remove\('task-chat-open'\)/);
   // (TPT9344) An Escape a higher layer (Settings) already handled never also closes the chat.
-  assert.match(taskChat, /e\.key === 'Escape' && !e\.defaultPrevented && focusHandle && focusHandle\.isTop\(\)/);
+  assert.match(taskChat, /e\.key !== 'Escape' \|\| e\.defaultPrevented \|\| !focusHandle \|\| !focusHandle\.isTop\(\)/);
   assert.match(taskChat, /document\.addEventListener\('keydown', keyHandler, true\)/);
   assert.match(taskChat, /document\.removeEventListener\('keydown', keyHandler, true\)/);
   assert.match(dialogFocus, /isTop: \(\) => top\(\) === layer/);
@@ -95,6 +95,33 @@ test('stacking: the chat marks the body, lifts the edit modal above itself and y
   const lifted = Number(/body\.task-chat-open \.task-edit-overlay \{ z-index: (\d+); \}/.exec(styles)[1]);
   assert.ok(lifted > chatZ, 'above the chat window');
   assert.ok(lifted < 3200, 'below the edit modal\'s portaled dropdowns');
+});
+
+// (TPT9551) The Model fields are the shared agent picker, sized like the New Objective field: a
+// pill in the composer. A narrow slot drops the effort's word, then the model's name, then the
+// agent's, and nothing paints past the trigger.
+test('styles.css: the chat Model picker keeps inside its slot, dropping parts in order when narrow', () => {
+  assert.doesNotMatch(styles, /\.chat-model-selector select/, 'no select rules left for the chat');
+  const rule = (selector) => {
+    const at = styles.indexOf(`${selector} {`);
+    assert.ok(at >= 0, `rule found: ${selector}`);
+    return styles.slice(at, styles.indexOf('}', at));
+  };
+  assert.match(rule('.task-chat-panel .task-chat-model-trigger'), /min-width: 0;[\s\S]*max-width: 100%;[\s\S]*border-radius: 8px;/);
+  assert.match(rule('.task-chat-panel .task-chat-selector-slot .task-chat-model-trigger'), /border-radius: 999px;/);
+  assert.match(styles, /\.task-chat-panel \.task-chat-model-trigger \{ overflow: hidden; \}/);
+  assert.match(styles, /\.task-chat-panel \.task-chat-model-trigger \.agent-picker-label \{ flex: 0 0 auto; \}/, 'the agent never shares the model\'s shrink');
+  assert.match(rule('  .task-chat-start-model'), /container: task-chat-model \/ inline-size;/, 'the gate slot is a container');
+  assert.equal((styles.match(/\.task-chat-selector-slot \{ flex: 1; container: task-chat-model \/ inline-size; \}/g) || []).length, 2,
+    'the composer slot is one where it fills the row: phone width and the slim column');
+  const steps = [...styles.matchAll(/@container task-chat-model \(max-width: ([\d.]+)rem\) \{([\s\S]*?)\n {2}\}/g)]
+    .map(([, width, body]) => [Number(width), body]);
+  assert.deepEqual(steps.map(([width]) => width), [19.5, 14, 9], 'three steps, widest first');
+  assert.match(steps[0][1], /\.task-chat-model-trigger \.agent-picker-effort-text,\s*\.task-chat-start-model \.chat-model-selector label \{[^}]*clip: rect\(0 0 0 0\)/);
+  assert.match(steps[1][1], /\.task-chat-model-trigger \.agent-picker-model-tag \{[^}]*clip: rect\(0 0 0 0\)/);
+  assert.match(steps[1][1], /\.agent-picker-label \{[^}]*flex: 0 1 auto;[^}]*text-overflow: ellipsis;/, 'then the agent may shorten');
+  assert.match(steps[2][1], /\.task-chat-model-trigger \.agent-picker-label \{[^}]*clip: rect\(0 0 0 0\)/);
+  for (const [, body] of steps) assert.doesNotMatch(body, /display: none/, 'hidden parts stay in the accessible name');
 });
 
 // (TPT9344) Settings opened with ⌘, over a standalone chat window paints above it, and the
@@ -153,8 +180,8 @@ test('task-chat.js: openProjectChat() reads this window\'s project id, never a t
   assert.doesNotMatch(fn, /wsSend|START_/, 'opening sends nothing');
 });
 
-test('task-chat.js: a follow-up turn carries `content` and the model selection', () => {
-  assert.match(taskChat, /wsSend\(ws, WS_SEND_TYPES\.TASK_CHAT_MESSAGE, \{ content: text, model: selection \|\| undefined \}\)/);
+test('task-chat.js: a follow-up turn carries `content`, the model selection and its effort', () => {
+  assert.match(taskChat, /wsSend\(ws, WS_SEND_TYPES\.TASK_CHAT_MESSAGE, \{ content: text, model: selection \|\| undefined, effort: sentEffort\(\) \}\)/);
   assert.doesNotMatch(taskChat, /TASK_CHAT_MESSAGE, \{ text\b/);
 });
 
@@ -186,11 +213,11 @@ test('task-chat.js: dialogs repaint on every socket state change, including the 
   assert.match(taskChat, /dialogState\(\{ messages, message: m, dialog, connected, running \}\)/);
 });
 
-test('task-chat.js: Start sends one start frame per socket, carrying the chosen model', () => {
+test('task-chat.js: Start sends one start frame per socket, carrying the chosen model and its effort', () => {
   const begin = taskChat.slice(taskChat.indexOf('function beginChat()'), taskChat.indexOf('function focusComposer()'));
   assert.match(begin, /if \(!awaitingStart \|\| starting \|\| !connected \|\| !ws \|\| noUsableModel\(\)\) return;\s*starting = true;\s*awaitingStart = false;/);
   assert.match(begin, /sendStartFrame\(\);/);
-  assert.match(taskChat, /const type = isProjectChat\(\) \? WS_SEND_TYPES\.START_PROJECT_CHAT : WS_SEND_TYPES\.START_TASK_CHAT;\s*wsSend\(ws, type, historyId \? \{ historyId \} : \{ model: selection \|\| undefined \}\);/);
+  assert.match(taskChat, /const type = isProjectChat\(\) \? WS_SEND_TYPES\.START_PROJECT_CHAT : WS_SEND_TYPES\.START_TASK_CHAT;\s*wsSend\(ws, type, historyId \? \{ historyId \} : \{ model: selection \|\| undefined, effort: sentEffort\(\) \}\);/);
   assert.equal(taskChat.split('WS_SEND_TYPES.START_TASK_CHAT').length - 1, 1, 'start-task-chat is sent from one place');
   assert.equal(taskChat.split('WS_SEND_TYPES.START_PROJECT_CHAT').length - 1, 1, 'start-project-chat is sent from one place');
   // Every new socket re-arms the gate; a reused one cannot start twice.
@@ -389,7 +416,7 @@ test('task-chat.js: every label is looked up when it is drawn, and a language sw
 // The composer reuses the objective chat's Embed control and upload helpers; nothing is copied.
 
 test('task-chat.js: Embed, paste and drop come from the shared helpers, with no upload code of its own', () => {
-  assert.match(taskChat, /import \{ attachImagePaste \} from '\.\/task-board\.js'/);
+  assert.match(taskChat, /import \{[^}]*\battachImagePaste\b[^}]*\} from '\.\/task-board\.js'/);
   assert.match(taskChat, /import \{[^}]*\battachEmbedMenu\b[^}]*\battachFileDrop\b[^}]*\} from '\.\/embed-menu\.js'/);
   for (const own of ['FileReader', 'api.files.upload', "'upload-image'", 'createObjectURL']) {
     assert.ok(!taskChat.includes(own), `task-chat.js does not implement uploads itself (${own})`);

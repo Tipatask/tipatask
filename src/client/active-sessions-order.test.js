@@ -58,7 +58,9 @@ async function withClient(run) {
       stdin: { contents: `export { default as state } from './src/client/state.js';
         export * as modal from './src/client/console-modal.js';
         export * as board from './src/client/task-board.js';
-        export * as attention from './src/client/attention-state.js';`, resolveDir: root },
+        export * as attention from './src/client/attention-state.js';
+        export * as attentionWs from './src/client/attention-ws.js';
+        export * as queueReason from './src/client/queue-reason.js';`, resolveDir: root },
       bundle: true, platform: 'node', format: 'esm', write: false, loader: { '.css': 'empty' },
       plugins: [{ name: 'terminal-double', setup(b) {
         b.onResolve({ filter: /^@xterm\/(xterm|addon-fit)$/ }, args => ({ path: args.path, namespace: 'terminal-double' }));
@@ -254,5 +256,104 @@ test('the local stand-in is never sent as the run identity on a reattach', async
     assert.equal(reattach.get('startedAt'), null, 'only a server stamp identifies the run');
     sockets[1].open();
     assert.deepEqual(rail(), ['TPT50', 'TPT1']);
+  });
+});
+
+// (TPT9597) A start waiting in the server's start queue (state.queuedSessions) has a row too:
+// .session-row--queued with an hourglass in place of the agent glyph, and its queue position and
+// reason as tooltip lines. GET /api/sessions lists it under `queued`, its sessionMeta row carrying
+// the run's createSession() stamp, so it sorts like any run; admitted, the same row turns normal.
+const slot = { taskId: 'TPT60', position: 1, reason: 'device-cap', running: 2, cap: 2 };
+
+test('a queued start gets an hourglass row in start order, and admission turns that row into a running one', async () => {
+  await withClient(async ({ state, modal, board, attention, attentionWs, queueReason, sessionFetches, task, rail, row, serve, until, window }) => {
+    window.TipTask.fetchActiveSessions = modal.fetchActiveSessions;
+    const t0 = Date.now() - 60000;
+    task('TPT50', 'Running first');
+    task('TPT60', 'Waiting for a slot');
+    task('TPT70', 'Running since later');
+    const running = { TPT50: terminal(t0 + 1000), TPT70: terminal(t0 + 3000) };
+    attention.mergeSessionsSnapshot(inventory(running));
+    board.syncActiveSessionsNav();
+    assert.deepEqual(rail(), ['TPT50', 'TPT70']);
+
+    // The queue frame alone paints the row at once; with no start stamp known yet it goes last.
+    assert.equal(attentionWs.handleAttentionMessage({ type: 'session-queue-state', queued: [slot], running: 2, cap: 2 }), true);
+    assert.deepEqual(rail(), ['TPT50', 'TPT70', 'TPT60']);
+    const queued = row('TPT60');
+    assert.ok(queued.classList.contains('session-row--queued'));
+    assert.equal(row('TPT50').classList.contains('session-row--queued'), false);
+    assert.equal(row('TPT50').querySelector('.session-queued-icon'), null, 'a running row keeps its agent glyph');
+    const icon = queued.querySelector('.active-session-icon.session-queued-icon');
+    assert.ok(icon && icon.querySelector('svg'), 'the hourglass in place of the agent glyph');
+    assert.equal(icon.getAttribute('role'), 'img');
+    const reason = queueReason.queueReasonText(slot);
+    assert.ok(reason, 'the queue reason has text');
+    assert.equal(icon.getAttribute('aria-label'), `Queued — position 1\n${reason}`);
+    assert.deepEqual(queued.dataset.tooltip.split('\n').slice(0, 3), ['TPT60 — Waiting for a slot', 'Queued — position 1', reason]);
+    assert.equal(queued.getAttribute('aria-label'), queued.dataset.tooltip);
+    assert.equal(queued.hasAttribute('title') || icon.hasAttribute('title'), false, 'no native title over the row tooltip');
+    assert.ok(queued.querySelector('.active-session-close[data-close-task-id="TPT60"]'), 'the row keeps its ✕');
+    assert.equal(state.lostSessions.has('TPT60'), false);
+
+    // GET /api/sessions brings the run's start stamp, and fetchActiveSessions() repaints the rail
+    // itself: the row moves to its start place, still queued.
+    serve({ ...inventory({ ...running, TPT60: terminal(t0 + 2000, { alive: false }) }, ['TPT50', 'TPT70']), queued: [slot] });
+    await modal.fetchActiveSessions();
+    assert.deepEqual(rail(), ['TPT50', 'TPT60', 'TPT70']);
+    assert.ok(row('TPT60').classList.contains('session-row--queued'));
+
+    // A slot frees: the next queue frame no longer lists TPT60, the client refetches, and the same
+    // row turns into a running one in place.
+    serve(inventory({ ...running, TPT60: terminal(t0 + 2000) }, ['TPT50', 'TPT60', 'TPT70']));
+    const fetches = sessionFetches.length;
+    attentionWs.handleAttentionMessage({ type: 'session-queue-state', queued: [], running: 3, cap: 3 });
+    await until(() => sessionFetches.length > fetches && row('TPT60') && !row('TPT60').classList.contains('session-row--queued'));
+    assert.deepEqual(rail(), ['TPT50', 'TPT60', 'TPT70']);
+    assert.equal(row('TPT60').querySelector('.session-queued-icon'), null);
+    assert.ok(row('TPT60').querySelector('.active-session-icon > svg'), 'the agent glyph is back');
+    assert.equal(row('TPT60').dataset.tooltip.includes('Queued'), false);
+    assert.equal(state.queuedSessions.has('TPT60'), false);
+  });
+});
+
+test('opening a queued row keeps its place, and its ✕ cancels the start without the running-session confirm', async () => {
+  await withClient(async ({ state, board, attention, sockets, task, rail, row, serve, until, window }) => {
+    let asked = 0;
+    window.TipTask.requestSessionClose = async () => { asked++; return true; };
+    const t0 = Date.now() - 60000;
+    task('TPT50', 'Running first');
+    task('TPT60', 'Waiting for a slot');
+    task('TPT70', 'Running since later');
+    const running = { TPT50: terminal(t0 + 1000), TPT70: terminal(t0 + 3000) };
+    attention.mergeSessionsSnapshot({ ...inventory({ ...running, TPT60: terminal(t0 + 2000, { alive: false }) }, ['TPT50', 'TPT70']), queued: [slot] });
+    board.syncActiveSessionsNav();
+    assert.deepEqual(rail(), ['TPT50', 'TPT60', 'TPT70']);
+
+    // The server reattaches the socket to the queued run (it has no agent to start yet), so the row
+    // keeps that run's start stamp, its place and its queued look while it is the open one.
+    row('TPT60').click();
+    await until(() => sockets.length === 1);
+    sockets[0].open();
+    assert.deepEqual(rail(), ['TPT50', 'TPT60', 'TPT70']);
+    sockets[0].frame({ ...slot, type: 'session-queued', tabId: 'TPT60' });
+    board.syncActiveSessionsNav();
+    assert.deepEqual(rail(), ['TPT50', 'TPT60', 'TPT70']);
+    assert.equal(state.sessionMeta.get('TPT60').startedAt, t0 + 2000);
+    assert.ok(row('TPT60').classList.contains('session-row--queued'));
+    assert.ok(row('TPT60').classList.contains('active'));
+
+    // ✕ cancels the queued start at once: a terminate socket, no confirm, and the row goes.
+    serve(inventory(running));
+    const before = sockets.length;
+    row('TPT60').querySelector('.active-session-close').click();
+    await until(() => sockets.length > before);
+    const cancel = sockets[sockets.length - 1];
+    assert.equal(new URL(cancel.url).searchParams.get('terminate'), '1');
+    cancel.open();
+    cancel.frame({ type: 'session-ended', taskId: 'TPT60' });
+    await until(() => !row('TPT60'));
+    assert.equal(asked, 0, 'a queued start has nothing running to confirm');
+    assert.deepEqual(rail(), ['TPT50', 'TPT70']);
   });
 });

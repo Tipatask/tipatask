@@ -173,6 +173,80 @@ test('reauth.accountSwitched keeps the {email} placeholder in every locale', () 
   }
 });
 
+// (TPT9579) project.policyFailedBody is the notification index.js shows when the creation wizard
+// could not save the creator's policy rules (res.policyError). It names where the owner sets them
+// again, Settings ▸ General ▸ Locked settings, in the locale's own words for settings.title,
+// settings.tabGeneral and policy.label, so renaming the tab or the row cannot leave the notice
+// pointing at a place the Settings modal does not have. The place comes before {msg}: a
+// notification card shows two lines of its body (notification-cards.css), and a long reason in
+// front of the place would push it out of view.
+test('project.policyFailedBody names Settings ▸ General ▸ Locked settings before {msg} in every locale', () => {
+  for (const [locale, table] of Object.entries(LOCALES)) {
+    const body = table['project.policyFailedBody'];
+    const place = [table['settings.title'], table['settings.tabGeneral'], table['policy.label']].join(' ▸ ');
+    assert.ok(body?.includes(place), `${locale}.project.policyFailedBody must name ${place}`);
+    assert.ok(body.includes('{msg}'), `${locale}.project.policyFailedBody must contain {msg}`);
+    assert.ok(body.indexOf(place) < body.indexOf('{msg}'), `${locale}.project.policyFailedBody must name the place before {msg}`);
+  }
+  // The Chinese and Spanish tables address the reader as 您 and usted.
+  const zh = LOCALES.zh['project.policyFailedBody'];
+  assert.ok(zh.includes('您') && !zh.includes('你'), 'zh.project.policyFailedBody must use 您');
+  assert.doesNotMatch(LOCALES.es['project.policyFailedBody'], /\b(definiste|vuelve)\b/i, 'es.project.policyFailedBody must use usted');
+  try {
+    for (const locale of Object.keys(LOCALES)) {
+      setLocale(locale);
+      const text = translate('project.policyFailedBody', { msg: 'HTTP 500' });
+      assert.ok(text.includes('HTTP 500') && !text.includes('{msg}'), `${locale}.project.policyFailedBody must render the reason`);
+    }
+    setLocale('en');
+    assert.equal(translate('project.policyFailedBody', { msg: 'HTTP 500' }),
+      'Set them again in Settings ▸ General ▸ Locked settings. The project was created, but the rules you set were not saved: HTTP 500.');
+  } finally { setLocale('en'); }
+});
+
+// (TPT9590) project.presetSeedFailedBody and project.presetSeedErrorBody are the notification
+// index.js shows when the creation wizard could not create every starter task
+// (preset-seed-report.js). Running setup again does not create them: the setup CLI seeds only a
+// project it creates, and the wizard links an existing project without seeding. So the body
+// sends the reader to the left menu's Create ▸ New Objective, in the locale's own words for
+// nav.create and nav.newObjective, as its opening sentence, and the counts or {msg} follow: a
+// notification card shows two lines of its body (notification-cards.css, about 80 Latin
+// characters in the 320 px page). The 64-character budget for the opening sentence, a CJK
+// character counting as two, leaves the second line room for the counts or the reason.
+test('the starter-task notice bodies open with Create ▸ New Objective, before the counts or {msg}, in every locale', () => {
+  const width = (text) => [...text].reduce((n, ch) => n + (/[⺀-鿿豈-﫿︰-﹏＀-｠￠-￦]/.test(ch) ? 2 : 1), 0);
+  for (const [locale, table] of Object.entries(LOCALES)) {
+    const place = [table['nav.create'], table['nav.newObjective']].join(' ▸ ');
+    for (const [key, vars] of [['project.presetSeedFailedBody', ['{failed}', '{total}']], ['project.presetSeedErrorBody', ['{msg}']]]) {
+      const body = table[key];
+      const opening = body?.slice(0, body.search(/[.。]/) + 1);
+      assert.ok(opening?.includes(place), `${locale}.${key} must open with a sentence naming ${place}`);
+      assert.doesNotMatch(opening, /\{/, `${locale}.${key} must name ${place} before any variable`);
+      assert.ok(width(opening) <= 64, `${locale}.${key} opening sentence is too long for the card's two body lines: ${opening}`);
+      for (const v of vars) assert.ok(body.includes(v), `${locale}.${key} must contain ${v}`);
+    }
+  }
+  // The Chinese and Spanish tables address the reader as 您 and usted.
+  for (const key of ['project.presetSeedFailedBody', 'project.presetSeedErrorBody']) {
+    assert.ok(LOCALES.zh[key].includes('您') && !LOCALES.zh[key].includes('你'), `zh.${key} must use 您`);
+    assert.doesNotMatch(LOCALES.es[key], /\b(planifica|elimina|vuelve)\b/i, `es.${key} must use usted`);
+  }
+  try {
+    for (const locale of Object.keys(LOCALES)) {
+      setLocale(locale);
+      const failed = translate('project.presetSeedFailedBody', { failed: 2, total: 5 });
+      assert.ok(failed.includes('2') && failed.includes('5') && !/\{(failed|total)\}/.test(failed), `${locale}.project.presetSeedFailedBody must render the counts`);
+      const error = translate('project.presetSeedErrorBody', { msg: 'HTTP 503' });
+      assert.ok(error.includes('HTTP 503') && !error.includes('{msg}'), `${locale}.project.presetSeedErrorBody must render the reason`);
+    }
+    setLocale('en');
+    assert.equal(translate('project.presetSeedFailedBody', { failed: 2, total: 5 }),
+      'Plan the missing tasks in Create ▸ New Objective. 2 of 5 could not be created.');
+    assert.equal(translate('project.presetSeedErrorBody', { msg: 'HTTP 503' }),
+      'Plan the missing tasks in Create ▸ New Objective. Reason: HTTP 503.');
+  } finally { setLocale('en'); }
+});
+
 // (TPT614) task-finish.js's toasts name the task and the server's reason — a translation that
 // dropped {key} or {msg} would ship a toast that doesn't say which task or why it failed.
 test('card.finishNothingToDo keeps {key} and card.finishFailed keeps {msg} in every locale', () => {
@@ -435,4 +509,92 @@ test('Chinese and Spanish use their own strings and count forms; unsupported loc
       assert.equal(translate('btn.createSubtasks'), 'Create Subtasks');
     }
   } finally { setLocale('en'); }
+});
+
+// (TPT9589) The Chinese and Spanish tables address the reader formally, as 您 and usted
+// (tt-i18n.md § Supported locales and translation contract). One string in 你 or tú among the
+// formal ones switches the register inside a dialog: the Locked settings dialog said "Cierra este
+// diálogo" in policy.stale next to "Vuelva a definirlas" in project.policyFailedBody.
+test('Chinese copy addresses the reader as 您, never 你', () => {
+  const informal = Object.keys(LOCALES.zh).filter((key) => LOCALES.zh[key].includes('你'));
+  assert.deepEqual(informal, [], 'these zh strings must say 您 instead of 你');
+});
+
+// tú pronouns and possessives, and tú verb forms that no third-person form shares: informal wherever
+// they occur.
+const ES_TU_WORDS = ['tú', 'tu', 'tus', 'te', 'ti', 'contigo', 'tuyo', 'tuya', 'tuyos', 'tuyas', 'eres', 'estás',
+  'has', 'puedes', 'podrás', 'verás', 'quieres', 'tienes', 'debes', 'deseas', 'necesitas', 'prefieres', 'sabes',
+  'eliges', 'confías', 'abriste', 'definiste', 'elegiste'];
+// A tú imperative is spelled like the third person singular ("Usa el nivel Alto" against "Esta
+// conexión usa una clave"), so these count only where a sentence or clause starts. The list is the
+// tú form of every verb the table already uses to tell the reader what to do (usted: Elija, Use,
+// Vuelva, Introduzca…), plus common irregular and pronoun-attached ones. Nouns spelled like one
+// ("Prueba", "Pregunta", "Copia sin conexión", "Descarga parcial") are left out.
+const ES_TU_IMPERATIVES = ['abre', 'acepta', 'activa', 'actualiza', 'añade', 'aplica', 'arrastra', 'asegúrate',
+  'cambia', 'cierra', 'comprueba', 'configura', 'conecta', 'consulta', 'continúa', 'crea', 'desbloquea', 'describe',
+  'detén', 'di', 'divide', 'edita', 'ejecuta', 'elige', 'elimina', 'encuentra', 'envía', 'escribe', 'espera',
+  'establece', 'expulsa', 'guarda', 'habilita', 'haz', 'inicia', 'instala', 'intenta', 'inténtalo', 'introduce',
+  'mantén', 'pega', 'planifica', 'pon', 'pulsa', 'reanuda', 'recuerda', 'reinicia', 'reintenta', 'reinténtalo',
+  'resuelve', 'revisa', 'sé', 'selecciona', 'suelta', 'ten', 'termina', 'usa', 've', 'vuelve'];
+// Strings that describe what a control, an agent or a task does, in the third person, with a
+// sentence or clause opening with one of those spellings ("Inicia sesiones para…" = "Starts sessions
+// for…", "…su intervención, termina o tiene…" = "…your input, finishes or gets…"): key → that word.
+const ES_THIRD_PERSON_OPENERS = {
+  'tooltip.createSubtasks': 'Abre',
+  'tooltip.designMode': 'Ejecuta',
+  'bulk.designModeHint': 'ejecuta',
+  'cowboyMode.hint': 'Inicia',
+  'settings.voiceShortcutHint': 'Inicia',
+  'settings.notifDesktopHint': 'termina',
+};
+
+// The prose of an es value: a placeholder becomes a neutral word, <br> a line break, other markup
+// a space.
+const esProse = (value) => value.replace(/\{\w+\}/g, 'X').replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]*>/g, ' ');
+// Only the first letter may be a capital, so the acronym "TI" is not the pronoun "ti".
+const esWords = (words) => words.map((word) => `[${word[0]}${word[0].toUpperCase()}]${word.slice(1)}`).join('|');
+const NOT_LETTER = String.raw`(?![\p{L}\p{N}_])`;
+const ES_TU_WORD = new RegExp(String.raw`(?<![\p{L}\p{N}_])(${esWords(ES_TU_WORDS)})${NOT_LETTER}`, 'gu');
+// A sentence or clause starts at the beginning, after . ! ? … : ; , or a spaced dash, after ¿ ¡ « ( •,
+// or on a new line. (TPT9598) The comma counts too: without it the check missed policy.gitRequired's
+// "Para activar una opción de Git, establece Git…", shown beside "Elimine la regla" (policy.conflict).
+const ES_CLAUSE_START = String.raw`(?:^\s*|[.!?…:;,]\s+|\s[—–]\s+|[¿¡«(•]\s*|\n\s*)`;
+const ES_TU_OPENER = new RegExp(`${ES_CLAUSE_START}(${esWords(ES_TU_IMPERATIVES)})${NOT_LETTER}`, 'gu');
+const esOpeners = (value) => [...esProse(value).matchAll(ES_TU_OPENER)].map((match) => match[1]);
+
+test('Spanish copy addresses the reader as usted: no tú pronoun, verb form or imperative', () => {
+  const tuWords = [];
+  const tuImperatives = [];
+  for (const [key, value] of Object.entries(LOCALES.es)) {
+    for (const match of esProse(value).matchAll(ES_TU_WORD)) tuWords.push(`${key}: ${match[1]}`);
+    for (const word of esOpeners(value)) {
+      if (ES_THIRD_PERSON_OPENERS[key] !== word) tuImperatives.push(`${key}: ${word}`);
+    }
+  }
+  assert.deepEqual({ tuWords, tuImperatives }, { tuWords: [], tuImperatives: [] },
+    'use su/sus, le and the usted verb forms (puede, verá, abrió) and imperatives (Elija, Use, Vuelva, Inténtelo); '
+    + 'a third-person description with a listed word at a sentence or clause start goes into ES_THIRD_PERSON_OPENERS');
+  for (const [key, word] of Object.entries(ES_THIRD_PERSON_OPENERS)) {
+    assert.ok(esOpeners(LOCALES.es[key]).includes(word), `es.${key} no longer opens with ${word}: drop its exemption`);
+  }
+});
+
+test('the Spanish register check catches tú forms and leaves third-person verbs alone', () => {
+  const flagged = (value) => [...[...esProse(value).matchAll(ES_TU_WORD)].map((match) => match[1]), ...esOpeners(value)];
+  for (const [value, words] of [
+    ['Las reglas cambiaron desde que las abriste. Cierra este diálogo y vuelve a abrirlo.', ['abriste', 'Cierra']],
+    ['La política de empresa rige {field}. Elimina la regla o usa el mismo valor.', ['Elimina']],
+    ['Para activar una opción de Git, establece Git en la regla de control de versiones.', ['establece']],
+    ['Tu elección se guarda como preferencia personal. Verás el mismo orden en la aplicación web.', ['Tu', 'Verás']],
+    ['¿Abrir este enlace?<br><br>{url}<br><br>Continúa solo si confías en este enlace.', ['confías', 'Continúa']],
+    ['El modelo «{model}» de Pi no está disponible; elige un modelo configurado.', ['elige']],
+    ['No se pudo abrir el enlace. Inténtalo de nuevo.', ['Inténtalo']],
+    ['Esta conexión usa una clave de API. La ventana usa los colores del tema.', []],
+    ['{agent} usa el modelo predeterminado. Use el nivel Alto. Inténtelo de nuevo.', []],
+    ['Para activar una opción de Git, establezca Git en la regla de control de versiones.', []],
+    ['Copia sin conexión. Puede editar el título. Descarga parcial.', []],
+    ['El equipo de TI revisa el acceso.', []],
+  ]) {
+    assert.deepEqual(flagged(value), words, value);
+  }
 });

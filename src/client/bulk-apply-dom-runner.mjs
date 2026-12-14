@@ -108,6 +108,7 @@ try {
     if (patch.claude_design_mode !== undefined) row.claudeDesignMode = patch.claude_design_mode;
     if (patch.agent_permission_mode !== undefined) row.agentPermissionMode = patch.agent_permission_mode;
     if (patch.cowboy_mode !== undefined) row.cowboyMode = patch.cowboy_mode;
+    if (patch.dependencies !== undefined) row.dependencies = patch.dependencies;
     return { ...row };
   };
   api.tasks.get = async id => structuredClone(tasks.get(id));
@@ -178,6 +179,82 @@ try {
   const permissionField = () => $('.bulk-permission-mode-select').closest('[data-bulk-field]');
   const cowboyField = () => $('.bulk-cowboy-select').closest('[data-bulk-field]');
   const disabledCowboyOptions = () => [...$('.bulk-cowboy-select').options].filter(option => option.disabled).map(option => option.value);
+  const depsButton = $('.btn-bulk-deps');
+  const depsInput = () => $('.bulk-deps-flyout .modal-dep-input');
+  const typeDependency = query => {
+    depsInput().value = query;
+    depsInput().dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  const depKey = key => depsInput().dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+  const depChips = () => [...bar.querySelectorAll('.bulk-deps-flyout .modal-dep-chip')].map(chip => chip.dataset.dep);
+
+  // Dependencies stage on their own. The typeahead explains the selection and cycle-causing
+  // candidates, and keyboard picks, Escape, and outside clicks leave the bar in control.
+  tasks.set('CYCLE', task('CYCLE', { title: 'Title Cycle', dependencies: ['A'] }));
+  select('A', 'B');
+  depsButton.click();
+  assert.equal(document.activeElement, depsInput());
+  assert.equal(depsButton.getAttribute('aria-expanded'), 'true');
+  assert.equal($('.btn-bulk-apply').disabled, true);
+  typeDependency('title');
+  await until(() => $('.bulk-deps-flyout [role="option"]'), 'dependency options');
+  const options = [...bar.querySelectorAll('.bulk-deps-flyout [role="option"]')];
+  const available = options.filter(row => row.getAttribute('aria-disabled') !== 'true');
+  assert.deepEqual(available.map(row => row.firstChild.textContent), ['C', 'D', 'F']);
+  depKey('ArrowUp');
+  const last = options.at(-1);
+  assert.equal(depsInput().getAttribute('aria-activedescendant'), last.id);
+  assert.match(last.textContent, /CYCLE → A/);
+  depKey('Enter');
+  assert.deepEqual(depChips(), []);
+  depKey('ArrowUp'); // G is closed.
+  depKey('ArrowUp'); // F is available.
+  depKey('Enter');
+  assert.deepEqual(depChips(), ['F']);
+  assert.equal(depsButton.textContent, 'Deps (1)');
+  assert.equal($('.btn-bulk-apply').disabled, false);
+  typeDependency('Title D');
+  await until(() => $('.bulk-deps-flyout [role="listbox"]'), 'another open option list');
+  depKey('Escape');
+  assert.equal($('.bulk-deps-flyout'), null);
+  assert.equal(document.activeElement, depsButton);
+  assert.equal(depsButton.getAttribute('aria-expanded'), 'false');
+  depsButton.click();
+  assert.deepEqual(depChips(), ['F']);
+  document.getElementById('app').click();
+  assert.equal($('.bulk-deps-flyout'), null);
+  assert.equal(depsButton.textContent, 'Deps (1)');
+  assert.deepEqual(writes, []);
+
+  // Adding a destination after a pick cannot turn it into a cross-dependency or a cycle.
+  select('A', 'B', 'F');
+  $('.btn-bulk-apply').click();
+  assert.deepEqual(writes, []);
+  assert.equal(depsButton.textContent, 'Deps (1)');
+  const conflictToast = document.querySelector('.tt-toast--error');
+  assert.equal(conflictToast.querySelector('.tt-saving-label').textContent, t('bulk.depsConflict', { ids: 'F' }));
+  conflictToast.querySelector('.toast-close').click();
+  select('A', 'B');
+  depsButton.click();
+  depKey('Backspace');
+  assert.equal($('.btn-bulk-apply').disabled, true, 'removing the last dependency unstages the field');
+  assert.equal(depsButton.textContent, 'Deps');
+  typeDependency('Title F');
+  await until(() => $('.bulk-deps-flyout [role="option"]'), 'the restaged dependency option');
+  depKey('Enter');
+  $('.btn-bulk-apply').click();
+  await until(() => bar.hidden, 'the dependency-only Apply');
+  assert.equal($('.bulk-deps-flyout, .modal-overlay'), null);
+  assert.deepEqual(writes, [
+    { id: 'A', patch: { dependencies: ['F'] } },
+    { id: 'B', patch: { dependencies: ['F'] } },
+  ]);
+  // Restore the fixture for the rest of the bulk scenarios.
+  tasks.get('A').dependencies = [];
+  tasks.get('B').dependencies = [];
+  tasks.delete('CYCLE');
+  writes.length = 0;
+  renders.length = 0;
 
   // At rest: nothing staged, Apply off, Reset and Design mode hidden, Start/Deps usable, and
   // Cowboy waiting for a staged Bypass.
@@ -211,7 +288,7 @@ try {
   assert.equal($('.btn-bulk-apply').disabled, false);
   assert.equal($('.btn-bulk-reset').hidden, false);
   assert.equal($('.btn-bulk-start').getAttribute('aria-disabled'), 'true');
-  assert.equal($('.btn-bulk-deps').getAttribute('aria-disabled'), 'true');
+  assert.equal(depsButton.disabled, false);
 
   // Design mode: shown only beside a staged Claude; another agent hides it and clears it.
   assert.equal(designMode().hidden, false);
@@ -240,12 +317,14 @@ try {
   assert.equal($('.bulk-cowboy-select').value, 'related');
   assert.equal(cowboyField().hidden, false);
 
-  // Start and Deps wait while edits are staged.
+  // Start waits while edits are staged. Deps adds to the same Apply.
   $('.btn-bulk-start').click();
-  $('.btn-bulk-deps').click();
-  await tick();
+  depsButton.click();
+  typeDependency('Title F');
+  await until(() => $('.bulk-deps-flyout [role="option"]'), 'the dependency alongside other edits');
+  $('.bulk-deps-flyout [role="option"]').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
   assert.deepEqual(starts, []);
-  assert.equal(document.querySelector('.bulk-deps-overlay'), null);
+  assert.equal(depsButton.textContent, 'Deps (1)');
   assert.equal(writes.length, 0);
 
   // Apply: C is in progress, so it keeps its agent (one confirm), every other staged field
@@ -257,15 +336,16 @@ try {
   await until(() => bar.hidden, 'the bar to close');
   // (TPT9212) The agent carries its model: no project CLAUDE_MODEL and no live registry here, so
   // Claude's default 'opusplan' from the static list.
-  const full = { priority: 4, status: 'on_fire', assignee: 7, agent_assignee: 'claude', claude_model: 'opusplan', claude_design_mode: true, agent_permission_mode: 'bypass', cowboy_mode: 'related' };
+  const full = { priority: 4, status: 'on_fire', assignee: 7, agent_assignee: 'claude', claude_model: 'opusplan', claude_design_mode: true, agent_permission_mode: 'bypass', cowboy_mode: 'related', dependencies: ['F'] };
   assert.deepEqual(writes, [
     { id: 'A', patch: full },
     { id: 'B', patch: full },
-    { id: 'C', patch: { priority: 4, status: 'on_fire', assignee: 7, agent_permission_mode: 'bypass', cowboy_mode: 'related' } },
+    { id: 'C', patch: { priority: 4, status: 'on_fire', assignee: 7, agent_permission_mode: 'bypass', cowboy_mode: 'related', dependencies: ['F'] } },
     { id: 'D', patch: full },
   ]);
   assert.equal(state.selectedCardIds.size, 0);
   assert.equal(renders.length, 1);
+  for (const id of ['A', 'B', 'C', 'D']) tasks.get(id).dependencies = [];
 
   // The Task Edit modal reads the applied Design mode back.
   const modal = () => document.getElementById('task-edit-modal');
@@ -469,6 +549,44 @@ try {
   paint();
   console.log('TPT9322_BULK_COWBOY_ON_BYPASS_PASS');
 
+  // (TPT9630) Four named groups in reading order. The fields sit in two row units and the two
+  // button groups in .bulk-commands, so a narrow bar moves whole rows and whole button groups,
+  // and every field starts with its label, right before its control. The bar sits in the dock
+  // whose width picks its layout, with no inline placement of its own.
+  {
+    const groupName = el => [...el.classList].find(name => name.startsWith('bulk-group--'));
+    assert.deepEqual([...bar.querySelectorAll('.bulk-group')].map(groupName),
+      ['bulk-group--selection', 'bulk-group--fields', 'bulk-group--apply', 'bulk-group--actions']);
+    assert.deepEqual([...bar.children].map(el => el.classList.item(el.classList.length - 1)),
+      ['bulk-group--selection', 'bulk-group--fields', 'bulk-commands']);
+    const fieldsGroup = $('.bulk-group--fields');
+    const rows = [...fieldsGroup.children];
+    assert.equal(rows.every(row => row.classList.contains('bulk-field-row')), true, 'every field sits in a row');
+    assert.deepEqual(rows.map(row => [...row.querySelectorAll('[data-bulk-field]')].map(field => field.dataset.bulkField)),
+      [['priority', 'status', 'agent'], ['assignee', 'permissionMode', 'cowboyScope']]);
+    const fields = [...bar.querySelectorAll('.bulk-field')];
+    assert.equal(fields.length, 6);
+    for (const field of fields) {
+      const name = field.dataset.bulkField;
+      assert.equal(field.firstElementChild.classList.contains('bulk-field-label'), true, `${name}: label first`);
+      assert.equal(field.children.length >= 2, true, `${name}: label and control in one unit`);
+      assert.equal(fieldsGroup.contains(field), true, `${name}: in the fields group`);
+    }
+    const commands = $('.bulk-commands');
+    assert.deepEqual([...commands.children].map(groupName), ['bulk-group--apply', 'bulk-group--actions']);
+    const buttons = group => [...$(group).querySelectorAll('button')].map(button => button.classList.item(0));
+    assert.deepEqual(buttons('.bulk-group--selection'), ['bulk-clear']);
+    assert.deepEqual(buttons('.bulk-group--apply'), ['btn-bulk-reset', 'btn-bulk-apply']);
+    assert.deepEqual(buttons('.bulk-group--actions'), ['btn-bulk-start', 'btn-bulk-deps', 'bulk-delete']);
+    const dock = bar.parentElement;
+    assert.equal(dock.classList.contains('bulk-action-dock'), true);
+    assert.equal(dock.parentElement === document.body, true);
+    assert.equal(dock.children.length, 1);
+    assert.equal(bar.getAttribute('style'), null, 'placement is CSS only');
+    assert.equal(dock.getAttribute('style'), null, 'placement is CSS only');
+    console.log('TPT9630_BULK_GROUPS_PASS');
+  }
+
   // Bypass staged over mixed saved modes writes Bypass and the scope to every selected task
   // with the other staged fields; nothing is refused.
   paint();
@@ -528,7 +646,7 @@ try {
   const settle = () => new Promise(resolve => setTimeout(resolve, 20));
   const liveIds = { codex: ['gpt-6.1-sol', 'gpt-6-luna', 'gpt-5.6-sol'], claude: ['opusplan', 'claude-opus-5-5', 'claude-sonnet-5-5'] };
   // The registry's label for an id the static list does not know, the static label for the rest.
-  const liveLabels = { codex: ['GPT-6.1-SOL', 'GPT-6-LUNA', 'gpt-5.6-sol (default)'], claude: ['opusplan (default)', 'CLAUDE-OPUS-5-5', 'CLAUDE-SONNET-5-5'] };
+  const liveLabels = { codex: ['GPT-6.1-SOL', 'GPT-6-LUNA', 'gpt-5.6-sol'], claude: ['opusplan (default)', 'CLAUDE-OPUS-5-5', 'CLAUDE-SONNET-5-5'] };
   stub.agentModels = { agents: Object.fromEntries(['codex', 'claude'].map(agent => [agent, {
     agent, source: 'probe', defaults: { effort: 'medium' }, models: liveIds[agent].map((id, i) => ({ id, label: id.toUpperCase(), isLatest: i === 0 })),
   }])) };

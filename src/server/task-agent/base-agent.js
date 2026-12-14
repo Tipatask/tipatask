@@ -41,6 +41,7 @@ const DETECT_DETAIL_OUTPUT_CHARS = 200;
 const CI_TEST_SUITE = Object.freeze({
   packageName: 'tipatask-app',
   runner: 'scripts/run-tests.js',
+  waitSeconds: 300,
   checkouts: Object.freeze(['', 'ai/todo/server']),
   doc: 'ai/architecture/tt-ci.md',
   section: 'Writing tests that pass on GitHub',
@@ -360,9 +361,8 @@ class BaseTaskAgent {
     ].join('\n');
   }
 
-  // Spawn-side half of the agent resource limits: states the same sub-agent cap the descendant
-  // watchdog enforces (process-group.js#resolveAgentLimits), so an agent stays inside it instead
-  // of being caught after the fact. `limits` is the resolved object terminal-session.js threads
+  // The prompt uses the scaled sub-agent/background allowance. The watchdog enforces
+  // separate process and memory thresholds. `limits` is the object terminal-session.js threads
   // through as opts.agentLimits; a missing or invalid maxSubagents falls back to the default, so
   // the directive is always present. Pure — no env or config read here.
   buildResourceLimitsDirective(limits, opts = {}) {
@@ -372,13 +372,14 @@ class BaseTaskAgent {
       return [
         'Resource limits:',
         `- Run at most ${cap} sub-agents or background commands in parallel, counted together; run test and build commands one at a time, never in parallel.`,
-        '- Stop all background work you started before finishing.',
+        '- Wait on the original job in its slot. Stop all background work you started before finishing.',
       ].join('\n');
     }
     return [
       'Resource limits:',
       `- Run at most ${cap} sub-agents or background commands in parallel, counted together. Wait for one to finish before starting another, and do the work in this session when it fits here instead of delegating it. Task App watches this session's process tree and may pause or stop a session that goes past its limits.`,
       '- Never run test or build commands in parallel — one at a time, each finished before the next starts, and never a second run of a suite that is still running.',
+      '- Wait on the original job in its slot. Collect its exit status directly. A separate monitor, sleep loop or shell following a PID or log would add work.',
       '- Before finishing, stop every background command and sub-agent you started (by the PID or process group you captured) and confirm nothing is left running.',
     ].join('\n');
   }
@@ -568,11 +569,11 @@ class BaseTaskAgent {
         ? `under ${suite.dir} (src, main, main.js, preload.js or a test)`
         : 'to src, main, main.js, preload.js or a test';
       const where = suite.dir ? 'from that directory' : 'from the project root';
-      const checklist = suite.doc ? `: follow ${suite.doc}, section ${section}` : '';
+      const checklist = suite.doc ? `: follow ${suite.doc} § ${section}` : '';
       return [
         'CI-compatible tests:',
-        `- After your last change ${changed} and before the commit, run the whole suite ${where} under its pinned Node: \`node ${CI_TEST_SUITE.runner}\`. Need \`# fail 0\` and no guard violation. A focused run is not a CI result: tests in other files read that source.`,
-        `- New or changed tests must pass on GitHub too (Linux, committed files only, no signed-in account, no real network, no fixed timing)${checklist}.`,
+        `- After your last change ${changed} and before the commit, run the whole suite ${where} under its pinned Node: \`node ${CI_TEST_SUITE.runner}\`. In one Bash call (timeout ${CI_TEST_SUITE.waitSeconds}s), append \`& wait "$!"\`. Need exit 0, \`# fail 0\` and no guard violation. A focused run is not a CI result: tests in other files read that source.`,
+        `- New or changed tests for GitHub (Linux, committed files only, no signed-in account, no real network, no fixed timing)${checklist}.`,
       ].join('\n');
     }
     const suiteLabel = suite.dir ? `The Task App unit suite in \`${suite.dir}\`` : 'This project\'s unit suite';
@@ -582,6 +583,7 @@ class BaseTaskAgent {
       'CI-compatible tests:',
       `- ${suiteLabel} also runs on GitHub, in the job "Task App test suite": a Linux runner, the committed public snapshot, no signed-in account, no Electron binary. Its tests read production source (source scans, vm harnesses that run a function cut out of a module, comparisons of a whole spawn prompt), so a change under \`${at('src')}\`, \`${at('main')}\`, \`${at('main.js')}\` or \`${at('preload.js')}\` (or to \`scripts/\`, \`templates/\` or \`package.json\`, which tests also read) can break a test file you never opened.`,
       `- After your last change to that source or to a test, and before the commit (before completion when this run does not commit), run the whole suite ${where} under the Node pinned in its \`.nvmrc\`: \`node ${CI_TEST_SUITE.runner}\`. Require \`# fail 0\` in the totals and no guard violation after them. A focused run of this task's own tests is not a CI result.`,
+      `- Start the suite once as a background job, save its handle and output, and wait once for that job's exit (timeout ${CI_TEST_SUITE.waitSeconds}s). Use the tool's completion notification or its wait on the same handle. Read the exit status and final output from that run. Require exit 0. If the wait expires, report the timeout and stop the captured job if still running before any retry.`,
       '- Fix every failure your change caused, in whichever test file it appears. A failure that was already red before your change is a caveat to report with that evidence, never one to leave unexamined.',
       `- When you add or change a test, keep it independent of this machine: no signed-in account, no file outside the committed tree, no macOS-only path or filename case, no real network or PTY, no fixed timing.${checklist}`,
     ].join('\n');

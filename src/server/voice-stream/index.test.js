@@ -5,6 +5,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+// (TPT9585) writeProjectConfig() keeps this file's Pi/AssemblyAI keys in the project key store
+// under TIPATASK_USER_DATA: own user-data root, the runner's shared one is rewritten concurrently.
+process.env.TIPATASK_USER_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'tt-voice-stream-data-'));
+test.after(() => fs.rmSync(process.env.TIPATASK_USER_DATA, { recursive: true, force: true }));
 const { writeProjectConfig } = require('../project-config');
 const { resolveVoicePreset } = require('./index');
 
@@ -39,6 +43,8 @@ test('resolveVoicePreset: a configured per-project ASSEMBLYAI_API_KEY is surface
   const result = await resolveVoicePreset({ apiBaseUrl: 'https://api.example', apiToken: 'tok', projectId: '2', projectPath: root });
   assert.equal(result.preset, 'assemblyai');
   assert.equal(result.assemblyaiApiKey, 'proj-key-123');
+  // (TPT9585) The key comes from the project key store: config.json holds none.
+  assert.doesNotMatch(fs.readFileSync(path.join(root, '.tipatask', 'config.json'), 'utf8'), /proj-key-123|ASSEMBLYAI_API_KEY/);
 });
 
 test('resolveVoicePreset: no API credentials -> "unavailable", never reads the config file', async () => {

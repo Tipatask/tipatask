@@ -12,7 +12,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 
-const { resolveRecipesDir, ensureRecipesDir, listRecipes, writeRecipe } = require('./recipes-store');
+const { resolveRecipesDir, ensureRecipesDir, listRecipes, writeRecipe, slugSourceText, SLUG_SOURCE_CHARS } = require('./recipes-store');
 const config = require('./config');
 
 // ── resolveRecipesDir ──
@@ -236,3 +236,51 @@ test('(C1346) ensureRecipesDir into an in-asar-shaped path throws the mkdir erro
   await fs.writeFile(blocker, 'i am a file');
   await assert.rejects(() => ensureRecipesDir(path.join(blocker, 'recipes')), /ENOTDIR/);
 }));
+
+// ── writeRecipe: attachment Markdown left out of the fallback slug (TPT9621) ──
+
+const IMAGE_REF = '![img](https://web.tipatask.com/api/projects/2/images/539)';
+
+test('(TPT9621) image-first prompt: the fallback slug is read from its text, not the image URL', () => withTmpDir(async (tmp) => {
+  const dir = path.join(tmp, 'recipes');
+  await ensureRecipesDir(dir);
+  const r = await writeRecipe(dir, `${IMAGE_REF} Let in-progress new objective chat button have same size`, { fallbackSlug: 'objective' });
+  assert.equal(r.filename, '0001_let_inprogress_new_objective.md');
+}));
+
+test('(TPT9621) file-first prompt: the file link reads as its label', () => withTmpDir(async (tmp) => {
+  const dir = path.join(tmp, 'recipes');
+  await ensureRecipesDir(dir);
+  const r = await writeRecipe(dir, '[invoice-spec.pdf](https://web.tipatask.com/api/projects/2/files/77) Build the export this spec describes', { fallbackSlug: 'objective' });
+  assert.equal(r.filename, '0001_invoicespec_pdf_build_the.md');
+}));
+
+test('(TPT9621) image-only prompt: no words left, the fallback slug names it; the file keeps the Markdown', () => withTmpDir(async (tmp) => {
+  const dir = path.join(tmp, 'recipes');
+  await ensureRecipesDir(dir);
+  const r = await writeRecipe(dir, IMAGE_REF, { fallbackSlug: 'objective' });
+  assert.equal(r.filename, '0001_objective.md');
+  assert.equal(await fs.readFile(path.join(dir, r.filename), 'utf8'), `${IMAGE_REF}\n`);
+}));
+
+test('(TPT9621) slugSourceText: images become a space, links their label, other brackets stay, linear time', () => {
+  assert.equal(slugSourceText(`Fix${IMAGE_REF}bar [x] y [z](u) w`), 'Fix bar [x] y z w');
+  assert.equal(slugSourceText('a'.repeat(SLUG_SOURCE_CHARS + 50)).length, SLUG_SOURCE_CHARS);
+  const started = process.hrtime.bigint();
+  slugSourceText('['.repeat(200_000));
+  slugSourceText('[a]'.repeat(100_000));
+  slugSourceText(`${IMAGE_REF} `.repeat(20_000) + 'tail');
+  const ms = Number(process.hrtime.bigint() - started) / 1e6;
+  assert.ok(ms < 2000, `took ${ms} ms`);
+});
+
+test('(TPT9621) slugSourceText is the API twin: same output as api/src/lib/recipe-filename.js', async (t) => {
+  // The twin lives in the root repo, outside this package's public snapshot (CI): compare only
+  // when the checkout holds it.
+  const apiPath = path.resolve(__dirname, '..', '..', '..', '..', '..', 'api', 'src', 'lib', 'recipe-filename.js');
+  try { await fs.access(apiPath); } catch { t.skip('api/ twin not in this checkout'); return; }
+  const api = require(apiPath);
+  for (const text of [`${IMAGE_REF} Let it be`, '[f.pdf](u) Build', `a${IMAGE_REF}b`, '[[x](y)', '![', 'plain', '[a](b', '']) {
+    assert.equal(slugSourceText(text), api.slugSourceText(text), JSON.stringify(text));
+  }
+});

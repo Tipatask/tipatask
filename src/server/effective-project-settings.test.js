@@ -14,7 +14,7 @@ process.env.TIPATASK_PROJECT_ROOT = path.join(temp, 'startup');
 test.after(() => fs.rmSync(temp, { recursive: true, force: true }));
 const { createApiBackend } = require('./api-backend');
 const { initializeProjectSettings } = require('../cli/setup');
-const { writeProjectConfig, readProjectConfig, readProjectLanguage, rendererProjectConfig, buildLanguageDirective } = require('./project-config');
+const { writeProjectConfig, readProjectConfig, readProjectLanguage, rendererProjectConfig, buildLanguageDirective, readVoiceSettings } = require('./project-config');
 const { saveAccountForServer, clearAccountToken } = require('./account-store');
 const { isSyncAsYouGoEnabled } = require('../cli/knowledge-sync');
 
@@ -110,7 +110,8 @@ test('setup uses creator defaults once, member edits persist across restart and 
   assert.equal(readProjectLanguage(f.root), 'en', 'another account cannot see the cached language');
   assert.equal((await restarted.getEffectiveProjectSettings()).settings.color_scheme, 'meadow');
   assert.equal(f.state.personal.get('10:2').color_scheme, 'slate');
-  assert.equal(readProjectConfig(f.root).ASSEMBLYAI_API_KEY, 'local-secret');
+  assert.equal(readVoiceSettings(f.root).assemblyaiApiKey, 'local-secret');
+  assert.doesNotMatch(fs.readFileSync(path.join(f.root, '.tipatask', 'config.json'), 'utf8'), /local-secret|provider-secret/);
   for (const file of fs.readdirSync(path.join(process.env.TIPATASK_USER_DATA, 'project-settings'))) {
     assert.doesNotMatch(fs.readFileSync(path.join(process.env.TIPATASK_USER_DATA, 'project-settings', file), 'utf8'), /local-secret|provider-secret|signature/);
   }

@@ -8,6 +8,7 @@ import { startName, inProgressName, completeName, canceledName, statusNames, act
 import { groupTitle, groupNewLabel } from './group-label.js';
 import { sanitizeMarkdownHtml } from './markdown-sanitize.js';
 import { attachmentFromUrl, escapeHtml, fileChipHtml, imageBlockHtml, tidyImageBlocks } from './attachment-markup.js';
+import { keepFocusOnPress } from './notification-center.js';
 
 const { describeProposalResult } = proposalResults;
 
@@ -116,26 +117,29 @@ export function upsertTaskEntry(tasks, task) {
   else tasks.push(task);
 }
 
-// ── HTML escaping for data attributes ──
+// ── HTML escaping for attribute values and text between tags ──
+// Both quote characters are escaped, so the value cannot close an attribute whichever quote
+// the markup wraps it in. Every caller writes the result into HTML, where the entities read
+// back as the original characters; never assign it through textContent, value or setAttribute().
 export function escapeAttr(str) {
   if (str == null) return '';
-  return String(str).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return String(str).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&#39;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-// (C1385) Decide whether the fixed-position card-title tooltip should stay left-anchored
-// at the hovered title (today's behavior) or flip to right-anchored so it doesn't run off
-// the viewport's right edge. Pure function — no DOM — so it's directly unit-testable;
-// task-card.js's title `mouseenter` handler is the only caller. Mirrors the horizontal
-// clamp idiom `_positionMentionDropdown()` already uses in task-board.js, but measures the
-// tooltip's real width instead of a hardcoded one, since the tooltip is already in the DOM
-// (appended to document.body) by the time it's positioned.
-//   titleRect: the hovered .card-title's getBoundingClientRect() (needs .left/.right)
+// (C1385) Decide whether a fixed-position card button tooltip should stay left-anchored at the
+// hovered button or flip to right-anchored so it doesn't run off the viewport's right edge.
+// Pure function — no DOM — so it's directly unit-testable; task-card.js's showBtnTip() calls
+// it. Mirrors the horizontal clamp idiom `_positionMentionDropdown()` already uses in
+// task-board.js, but measures the tooltip's real size instead of a hardcoded one, since the
+// tooltip is already in the DOM (appended to document.body) by the time it's positioned.
+//   titleRect: the hovered element's getBoundingClientRect() (needs .left/.right)
 //   tipWidth: the tooltip element's measured width (0/NaN → fails open to no-flip)
 //   viewportWidth: caller passes document.documentElement.clientWidth (excludes the
 //     always-on vertical scrollbar — see `html { overflow-y: scroll }` in styles.css)
-//   margin: minimum gutter kept from either viewport edge, default 8px
+//   options.margin: minimum gutter kept from the viewport edges, default 8px
 // Returns { flip, left, right } — exactly one of left/right is non-null.
-export function computeTooltipAnchor(titleRect, tipWidth, viewportWidth, margin = 8) {
+export function computeTooltipAnchor(titleRect, tipWidth, viewportWidth, options = {}) {
+  const { margin = 8 } = options;
   if (!Number.isFinite(tipWidth) || tipWidth <= 0) {
     return { flip: false, left: titleRect.left, right: null };
   }
@@ -149,6 +153,40 @@ export function computeTooltipAnchor(titleRect, tipWidth, viewportWidth, margin 
   const rightAnchored = viewportWidth - titleRect.right;
   const right = (titleRect.right - tipWidth < margin) ? margin : rightAnchored;
   return { flip: true, left: null, right };
+}
+
+// (TPT9624) Where the board card's full-title tooltip goes: on the truncated title itself, its
+// text over the title's text. The tooltip's box starts `insetX` / `insetY` (its padding + border)
+// left of and above the title's box, so its first line lies on the title line, and it wraps
+// downward over the card. When that box would pass the visible board's right edge (the last card
+// of a row), it is anchored to the title's right edge instead and protrudes to the left. Either
+// way it is kept `margin` inside the board's left and right edges, and lifted only as far as
+// needed to end `margin` above the board's bottom edge. Pure: rects in, numbers out.
+//   titleRect: the .card-title's getBoundingClientRect()
+//   tip: { width, height, insetX, insetY } — the tooltip's measured wrapped size, and the
+//     distance from its box edge to its text (padding + border); NaN or missing insets count as 0
+//   bounds: the visible board (#app's rect clipped to the window), { left, right, top, bottom }
+// Returns { left, top, flip } — flip: true when anchored to the title's right edge.
+export function inPlaceTooltipBox(titleRect, tip, bounds, options = {}) {
+  const { margin = 8 } = options;
+  const num = (v) => (Number.isFinite(v) ? v : 0);
+  const width = Math.max(0, num(tip.width));
+  const height = Math.max(0, num(tip.height));
+  const insetX = num(tip.insetX);
+  const insetY = num(tip.insetY);
+  const minLeft = bounds.left + margin;
+  const maxRight = bounds.right - margin;
+  let left = titleRect.left - insetX;
+  let flip = false;
+  if (left + width > maxRight) {
+    flip = true;
+    left = Math.min(titleRect.right + insetX, maxRight) - width;
+  }
+  left = Math.max(minLeft, left);
+  let top = titleRect.top - insetY;
+  const maxBottom = bounds.bottom - margin;
+  if (top + height > maxBottom) top = Math.max(bounds.top + margin, maxBottom - height);
+  return { left, top, flip };
 }
 
 // (TPT346) True when `inner` extends past `outer` by more than `tolerance` px on any side, i.e.
@@ -182,6 +220,57 @@ const _configuredMarkdownParsers = new WeakSet();
 // of the path: `see @a.js.` and `(see @a.js.)` chip `a.js` and keep the period as text. A period
 // followed by another path character continues the path, so `@a.js.map` is one reference.
 const FILE_REF_RE = /(^|[^\w.@/-])@([\w./-]+\.\w+)(?!\.?[\w/@-])/g;
+// (TPT9580) The Trello appendix: the card a Trello import keeps in a task description, between a
+// `<!-- trello:start -->` line and a `<!-- trello:end -->` line (buildTrelloAppendix() in the API's
+// routes/trello.js). renderMarkdown() shows it as a <div class="trello-appendix"> without the
+// marker lines.
+const TRELLO_APPENDIX_START = '<!-- trello:start -->';
+const TRELLO_APPENDIX_END = '<!-- trello:end -->';
+// The marker tokens of a parsed document that open and close an appendix, each with the markup it
+// renders as. Tokens are new objects on every parse, so the entries go with their document.
+const _trelloAppendixMarkup = new WeakMap();
+
+// A marker line: the marker with nothing but blanks around it, as a whole HTML block of a parsed
+// document or as one line of a text.
+function isTrelloMarkerLine(text, marker) {
+  return text.trim() === marker;
+}
+
+// (TPT9580) marked's processAllTokens hook, given the document's top-level blocks: a start marker
+// and the first end marker after it open and close the appendix's <div>, which then holds the
+// whole blocks between them. One pass over the blocks, so a description, which can be any
+// teammate's text, takes time linear in its length. Every other marker stays raw HTML that the
+// html renderer shows as text: a start marker with no end marker after it, an end marker with no
+// appendix open, a start marker inside an open appendix, and a marker inside a paragraph, a quote
+// or a list.
+function pairTrelloAppendixMarkers(tokens) {
+  let open = null;
+  for (const token of tokens) {
+    if (token.type !== 'html' || !token.block) continue;
+    if (!open) {
+      if (isTrelloMarkerLine(token.text, TRELLO_APPENDIX_START)) open = token;
+    } else if (isTrelloMarkerLine(token.text, TRELLO_APPENDIX_END)) {
+      _trelloAppendixMarkup.set(open, '<div class="trello-appendix">\n');
+      _trelloAppendixMarkup.set(token, '</div>\n');
+      open = null;
+    }
+  }
+  return tokens;
+}
+
+// (TPT9580) Whether `kept`, the start of a text, ends inside a Trello appendix that `rest`, the
+// text after it, closes. Marker lines pair the way pairTrelloAppendixMarkers() pairs marker blocks.
+// Line by line, so linear in the text.
+function trelloAppendixLeftOpen(kept, rest) {
+  if (!kept.includes(TRELLO_APPENDIX_START)) return false;
+  let open = false;
+  for (const line of kept.split('\n')) {
+    if (!open) open = isTrelloMarkerLine(line, TRELLO_APPENDIX_START);
+    else if (isTrelloMarkerLine(line, TRELLO_APPENDIX_END)) open = false;
+  }
+  return open && rest.split('\n').some(line => isTrelloMarkerLine(line, TRELLO_APPENDIX_END));
+}
+
 // marked's own URL cleaning, for the images its replaced image renderer still draws itself.
 function cleanMarkdownUrl(href) {
   try {
@@ -192,22 +281,41 @@ function cleanMarkdownUrl(href) {
 }
 function configureMarked() {
   if (typeof marked === 'undefined' || _configuredMarkdownParsers.has(marked)) return;
+  // The text tokens of link labels, which the text renderer below leaves without file chips.
   const linkTextTokens = new WeakSet();
-  function skipLinkText(tokens) {
-    for (const token of tokens || []) {
-      if (token.type === 'text') linkTextTokens.add(token);
-      if (token.tokens) skipLinkText(token.tokens);
+  // (TPT9580) Finds them in one walk over the parsed document, in time linear in its tokens.
+  // marked's own walkTokens option is not used for it: that walk gathers the callbacks' results
+  // with Array.concat once per token, so its time grows with the square of the token count, about
+  // two seconds for a 65,535-character description of short lines.
+  function markLinkText(tokens, inLink) {
+    for (const token of tokens) {
+      const linkText = inLink || token.type === 'link';
+      if (linkText && token.type === 'text') linkTextTokens.add(token);
+      if (token.type === 'table') {
+        for (const cell of token.header) markLinkText(cell.tokens, false);
+        for (const row of token.rows) {
+          for (const cell of row) markLinkText(cell.tokens, false);
+        }
+      } else if (token.type === 'list') {
+        markLinkText(token.items, false);
+      } else if (token.tokens) {
+        markLinkText(token.tokens, linkText);
+      }
     }
   }
   // Escape raw HTML in markdown source — task descriptions frequently mention
   // Vue/HTML tags as prose (e.g. "Add a <div class='main-input'> block"); without
-  // escaping, marked emits them as live HTML, breaking surrounding DOM.
+  // escaping, marked emits them as live HTML, breaking surrounding DOM. The one exception is a
+  // pair of Trello appendix markers, which open and close the appendix's <div> (TPT9580).
   marked.use({
-    walkTokens(token) {
-      if (token.type === 'link') skipLinkText(token.tokens);
+    hooks: {
+      processAllTokens(tokens) {
+        markLinkText(tokens, false);
+        return pairTrelloAppendixMarkers(tokens);
+      },
     },
     renderer: {
-      html({ text }) { return escapeAttr(text); },
+      html(token) { return _trelloAppendixMarkup.get(token) ?? escapeAttr(token.text); },
       // (TPT9411) Attachments read the same in every read-only view (attachment-markup.js): an
       // image is a block on lines of its own, an uploaded file or project artifact an inline chip
       // with its name, both at the same-origin address. The URL decides which one a reference is,
@@ -272,9 +380,13 @@ const _markdownCache = new Map();
 
 // `opts.cache === false` renders without reading or writing the memo — for text that changes
 // on every call (a reply still streaming), which would otherwise evict the entries that matter.
+// (TPT9605) `opts.breaks === false` renders a document: a single line break inside a paragraph
+// joins the lines, as a repository page shows a Markdown file. It never touches the memo, whose
+// entries keep every line break.
 export function renderMarkdown(text, opts) {
   if (!text) return '';
-  const useCache = !(opts && opts.cache === false);
+  const breaks = !(opts && opts.breaks === false);
+  const useCache = breaks && !(opts && opts.cache === false);
   const cached = useCache ? _markdownCache.get(text) : undefined;
   if (cached !== undefined) {
     // Refresh recency (Map preserves insertion order — delete+set moves this key to the end).
@@ -289,11 +401,7 @@ export function renderMarkdown(text, opts) {
     // `file-attachment-link` class, so the delegated click handler (file-attach.js
     // ensureFileLinkHandler) routes the click through electronAPI.openExternal instead of letting
     // an in-app anchor click navigate the Electron renderer away from the app (C1246).
-    let html = tidyImageBlocks(marked.parse(text, { breaks: true, gfm: true }));
-    html = html.replace(
-      /<!-- trello:start -->([\s\S]*?)<!-- trello:end -->/g,
-      '<div class="trello-appendix">$1</div>'
-    );
+    let html = tidyImageBlocks(marked.parse(text, { breaks, gfm: true }));
     // Keep this last: every prior HTML rewrite must pass through the same DOM and
     // URL policy before callers insert the result with innerHTML.
     html = sanitizeMarkdownHtml(html);
@@ -314,6 +422,9 @@ export function renderMarkdown(text, opts) {
 // Keep a card-sized markdown preview structurally valid by stopping before the last
 // complete blank-line-separated block. A single oversized block still gets a hard
 // character cut so malformed or paragraph-free input cannot bypass the limit.
+// (TPT9580) A cut inside a Trello appendix that the whole text closes ends with the appendix's
+// end marker line after the truncation note, so the preview shows the block, not a start marker
+// as text.
 export function truncateMarkdownAtParagraph(text, maxLength) {
   const raw = String(text || '');
   if (!Number.isFinite(maxLength) || maxLength < 1 || raw.length <= maxLength) return raw;
@@ -322,7 +433,12 @@ export function truncateMarkdownAtParagraph(text, maxLength) {
   let boundary = -1;
   for (const match of head.matchAll(/\n[ \t]*\n/g)) boundary = match.index;
   const complete = boundary > 0 ? head.slice(0, boundary).trimEnd() : head.trimEnd();
-  return `${complete}\n\n… (truncated)`;
+  const preview = `${complete}\n\n… (truncated)`;
+  // The rest starts at the first whole line after the kept text: a line the cut split is no
+  // marker line.
+  const restLine = raw.indexOf('\n', complete.length);
+  const rest = restLine === -1 ? '' : raw.slice(restLine);
+  return trelloAppendixLeftOpen(complete, rest) ? `${preview}\n${TRELLO_APPENDIX_END}` : preview;
 }
 
 // ── DOM: skip transitions for one painted frame ──
@@ -981,6 +1097,10 @@ export function renderTagBadge(name, descriptions) {
 // state: 'reconnecting' | 'disconnected' | 'connected'
 // (TPT9007) Copy is apiStatus.*, resolved per call; `message` (the api-status frame's raw transport
 // error) is shown verbatim and never parsed as HTML.
+// (TPT9534) Live over an open dialog (dialog-focus.js LIVE_SURFACES): its × takes the click, and a
+// press on it keeps the dialog's keyboard focus (keepFocusOnPress()).
+// (TPT9538) Every state's fill keeps the white 0.85rem text at 4.5:1 or more (WCAG AA): #444
+// reconnecting, #c53030 offline, #1a7f37 "Reconnected" (api-status-banner.test.js).
 export function showApiStatusBanner(apiState, message, pendingCount = 0) {
   // Inject keyframes once
   if (!document.getElementById('api-status-banner-style')) {
@@ -995,7 +1115,7 @@ export function showApiStatusBanner(apiState, message, pendingCount = 0) {
   if (apiState === 'connected') {
     if (!banner) return; // no prior offline banner → no-op
     clearTimeout(banner._dismissTimer);
-    banner.style.background = '#2ea043';
+    banner.style.background = '#1a7f37';
     banner.style.opacity = '1';
     banner.textContent = t('apiStatus.reconnected');
     banner._dismissTimer = setTimeout(() => {
@@ -1010,6 +1130,7 @@ export function showApiStatusBanner(apiState, message, pendingCount = 0) {
     banner = document.createElement('div');
     banner.id = 'api-status-banner';
     banner.style.cssText = 'position:fixed;bottom:2rem;right:1.5rem;color:#fff;padding:0.45rem 1rem;border-radius:6px;font-size:0.85rem;z-index:10000;display:flex;align-items:center;gap:0.5rem;transition:opacity 0.3s ease;';
+    banner.addEventListener('mousedown', keepFocusOnPress);
     document.body.appendChild(banner);
     requestAnimationFrame(() => { banner.style.opacity = '1'; });
   } else {
@@ -1261,23 +1382,48 @@ export function showProgressToast(initialText) {
   };
 }
 
-// ── Action banner (bottom-left, z-index 10001 — above api-status-banner) ──
+// ── Action banners (bottom-left stack, z-index 10001 — above api-status-banner) ──
 // (C1388) Generic form extracted from the old reauth-only showReauthBanner() so the
 // C1352 "project setup required" case (see § Setup-required banner below) can show its
 // own persistent action banner without fighting the reauth banner for the same
 // singleton #id and slot — each caller gets its own id, so a real 401 and a stale
 // setup wizard can be flagged at the same time without either clobbering the other.
+// (TPT9534) Every action banner carries .tt-action-banner, one of dialog-focus.js's
+// LIVE_SURFACES: it stays clickable over an open dialog, and a press on its button keeps
+// the dialog's keyboard focus (keepFocusOnPress()) while the click still runs the action.
+// (TPT9535) The banners share one body-level column, #tt-action-banner-stack (styles.css),
+// instead of each drawing itself on the same fixed spot, where the last one shown covered
+// the others. Each banner is a row of that column: the first one shown keeps the bottom
+// spot, each later one stacks above it, and one that goes closes its gap. The newest banner
+// is the column's first child, so the reading and Tab order follow the rows top to bottom.
+// The column comes with its first banner and goes with its last; dialog-focus.js keeps it
+// live over an open dialog (LIVE_SURFACES).
+const ACTION_BANNER_STACK_ID = 'tt-action-banner-stack';
+
+function actionBannerStack() {
+  let stack = document.getElementById(ACTION_BANNER_STACK_ID);
+  if (!stack) {
+    stack = document.createElement('div');
+    stack.id = ACTION_BANNER_STACK_ID;
+    document.body.appendChild(stack);
+  }
+  return stack;
+}
+
 export function showActionBanner({ id, label, actionLabel, busyLabel, onAction } = {}) {
   let banner = document.getElementById(id);
-  if (banner) return; // already shown
+  if (banner) return; // already shown — it keeps its row
   banner = document.createElement('div');
   banner.id = id;
-  banner.style.cssText = 'position:fixed;bottom:2rem;left:1.5rem;background:#7f1d1d;color:#fff;padding:0.5rem 0.75rem 0.5rem 1rem;border-radius:6px;font-size:0.85rem;z-index:10001;display:flex;align-items:center;gap:0.75rem;box-shadow:0 2px 8px rgba(0,0,0,0.4);';
+  banner.className = 'tt-action-banner';
+  banner.addEventListener('mousedown', keepFocusOnPress);
   const labelEl = document.createElement('span');
+  labelEl.className = 'tt-action-banner-label';
   labelEl.textContent = label;
   const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'tt-action-banner-btn';
   btn.textContent = actionLabel;
-  btn.style.cssText = 'background:#ef4444;border:none;color:#fff;padding:0.3rem 0.75rem;border-radius:4px;cursor:pointer;font-size:0.82rem;white-space:nowrap;';
   btn.addEventListener('click', async () => {
     if (btn.disabled) return;
     btn.disabled = true;
@@ -1291,12 +1437,15 @@ export function showActionBanner({ id, label, actionLabel, busyLabel, onAction }
   });
   banner.appendChild(labelEl);
   banner.appendChild(btn);
-  document.body.appendChild(banner);
+  actionBannerStack().prepend(banner);
 }
 
 export function hideActionBanner(id) {
   const b = document.getElementById(id);
-  if (b) b.remove();
+  if (!b) return;
+  const stack = b.parentElement;
+  b.remove();
+  if (stack?.id === ACTION_BANNER_STACK_ID && !stack.firstElementChild) stack.remove();
 }
 
 // ── Re-auth banner — thin wrapper over showActionBanner, id/copy unchanged so no

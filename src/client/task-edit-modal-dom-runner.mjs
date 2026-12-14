@@ -1,6 +1,7 @@
 // Runs the real client modules in a DOM process isolated from node:test globals.
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { mock } from 'node:test';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -31,6 +32,7 @@ class TestIntersectionObserver {
 }
 globalThis.IntersectionObserver = TestIntersectionObserver;
 window.IntersectionObserver = TestIntersectionObserver;
+globalThis.requestAnimationFrame = window.requestAnimationFrame.bind(window);
 
 document.body.innerHTML = '<div id="task-edit-modal" hidden></div>';
 globalThis.fetch = async url => ({
@@ -50,6 +52,7 @@ try {
       contents: `export * as board from './src/client/task-board.js';
         export * as cards from './src/client/task-card.js';
         export * as editor from './src/client/task-edit-modal.js';
+        export { forwardTaskStateMessage } from './src/client/attention-ws.js';
         export { default as state } from './src/client/state.js';
         export { api } from './src/client/api-client.js';
         export { AGENT_PERMISSION_MODES } from './src/client/permission-mode.js';
@@ -64,7 +67,7 @@ try {
     loader: { '.css': 'empty' },
   });
   writeFileSync(bundlePath, bundled.outputFiles[0].contents);
-  const { board, cards, state, api, AGENT_PERMISSION_MODES, setProjectPermissionMode, setLocale } = await import(pathToFileURL(bundlePath).href);
+  const { board, cards, state, api, forwardTaskStateMessage, AGENT_PERMISSION_MODES, setProjectPermissionMode, setLocale } = await import(pathToFileURL(bundlePath).href);
   const tick = () => new Promise(resolve => setTimeout(resolve, 0));
   const modal = () => document.getElementById('task-edit-modal');
   const task = (id, overrides = {}) => ({
@@ -434,10 +437,15 @@ try {
     taskChat: {
       mount(host, id, opts) {
         const handle = {
-          id, host, opts, shown: 0, hidden: 0, disposed: 0, edited: [], launches: [],
+          id, host, opts, shown: 0, hidden: 0, disposed: 0, edited: [], launches: [], closeRequests: [], closed: [],
           show() { this.shown++; }, hide() { this.hidden++; }, dispose() { this.disposed++; },
           taskEdited(key) { this.edited.push(key); },
           launch(pick) { this.launches.push(pick); },
+          // (TPT9583) The workspace ✕ on the Chat pane: what the chat was asked, and the closer's answer.
+          async requestClose(collapse, opts) {
+            this.closeRequests.push(opts);
+            this.closed.push(await collapse());
+          },
         };
         host.insertAdjacentHTML('beforeend', '<textarea class="fake-chat-input"></textarea>');
         mounts.chat.push(handle);
@@ -666,6 +674,45 @@ try {
   globalThis.fetch = realFetch;
   navHost.remove();
 
+  // (TPT9583) ✕ on the Chat pane is the chat's own close control: the mounted chat gets the
+  // request with the workspace's closer (Alt held: ask again), and the session ends only when the
+  // closer did close. The other panes' ✕ closes without the chat's dialog.
+  const closeX = (init = {}) => modal().querySelector('.btn-modal-close')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true, ...init }));
+  await board.openTaskWorkspace('TPT1', { pane: 'chat' });
+  await tick();
+  let chatPane = mounts.chat.at(-1);
+  closeX();
+  await tick();
+  assert.deepEqual(chatPane.closeRequests, [{ askAgain: false }], 'the chat is asked');
+  assert.deepEqual(chatPane.closed, [true], 'its closer closed the workspace');
+  assert.equal(modal().dataset.pane, undefined);
+  await board.openTaskWorkspace('TPT1', { pane: 'chat' });
+  await tick();
+  chatPane = mounts.chat.at(-1);
+  tab('edit').click();
+  const keptTitle = modal().querySelector('.modal-title-input');
+  keptTitle.value = 'Kept while closing';
+  keptTitle.dispatchEvent(new Event('input', { bubbles: true }));
+  tab('chat').click();
+  closeX({ altKey: true });
+  await tick();
+  document.querySelector('.modal-overlay--over-modal .btn-cancel').click();
+  await tick();
+  await tick();
+  assert.deepEqual(chatPane.closeRequests, [{ askAgain: true }], 'Alt asks again');
+  assert.deepEqual(chatPane.closed, [false], 'a kept draft keeps the workspace, and the chat with it');
+  assert.equal(modal().dataset.pane, 'chat');
+  tab('edit').click();
+  closeX();
+  await tick();
+  document.querySelector('.modal-overlay--over-modal .btn-confirm').click();
+  await tick();
+  await tick();
+  assert.equal(chatPane.closeRequests.length, 1, 'the Edit pane\'s ✕ never asks the chat');
+  assert.equal(chatPane.disposed, 1, 'it closes the workspace, detaching the chat');
+  assert.equal(modal().dataset.pane, undefined);
+
   // Proposal, diff and stacked (hideActions) modals stay edit-only.
   await board.openTaskEditModal('new-2', { preloadedTask: task('new-2'), onSavePreview: async () => {} });
   assert.equal(modal().querySelector('.task-modal-tabs'), null);
@@ -673,8 +720,127 @@ try {
   await board.openTaskEditModal('TPT1', { hideActions: true });
   assert.equal(modal().querySelector('.task-modal-tabs'), null);
   board.closeTaskEditModal(true);
-  delete window.TipTask;
   console.log('TPT337_DOM_PASS');
+
+  // Drive the production task-state handler through the Electron attention socket's
+  // dispatcher. Keep the board itself unmounted to exercise the editor independently.
+  {
+    const shell = readFileSync(new URL('./template.html', import.meta.url), 'utf8');
+    const reconciler = shell.match(/^function handleObjectiveTaskStateEvent\(msg\) \{[\s\S]*?^}/m)[0];
+    const handleTaskState = new Function('state', `
+      const isDropInProgress = () => false;
+      const isTasksSectionTab = () => false;
+      const syncObjectiveTabsState = () => false;
+      function invalidateLoadAndRender() {}
+      function patchCachedBoardTasks() {}
+      ${reconciler}
+      return handleObjectiveTaskStateEvent;
+    `)({ ...state, activeTab: 'new_task' });
+    const onTaskState = e => handleTaskState(e.detail);
+    document.addEventListener('tiptask:task-state-update', onTaskState);
+    window.TipTask.completionNotifications = { observeTaskStatusForCompletion() {} };
+    window.TipTask.taskBoard = { refreshTaskEditSnapshot: board.refreshTaskEditSnapshot };
+
+    const id = 'TPT9631';
+    let savedTask = task(id, { status: 'in_progress', agentAssignee: 'codex' });
+    let reads = 0;
+    let delayedRead;
+    const getTask = api.tasks.get;
+    api.tasks.get = key => {
+      if (key !== id) return getTask(key);
+      reads += 1;
+      return delayedRead || Promise.resolve({ ...savedTask });
+    };
+    const sendTask = update => forwardTaskStateMessage({ type: 'task:updated', task: update });
+    await board.openTaskEditModal(id);
+    await tick();
+    state.activeSessions.add(id);
+    board.updateClaudeButtons();
+    const select = modal().querySelector('.modal-status-select');
+    const save = modal().querySelector('.btn-modal-save');
+    const titleInput = modal().querySelector('.modal-title-input');
+    const mode = () => modal().querySelector('[data-action="start"]').dataset.sessionMode;
+    const stop = () => modal().querySelector('[data-action="stop"]');
+    assert.equal(select.value, 'in_progress');
+    assert.equal(mode(), 'running');
+    assert.ok(stop());
+    tab('terminal').click();
+    sendTask({ id: 'TPT2', status: 'completed' });
+    assert.equal(select.value, 'in_progress', 'another task cannot change the open form');
+    assert.equal(reads, 1);
+
+    savedTask = { ...savedTask, status: 'completed', title: 'Renamed during the run' };
+    sendTask(savedTask);
+    assert.equal(select.value, 'completed', 'a status frame updates even while Edit is hidden');
+    assert.equal(modal().querySelector('.modal-head-title').textContent, savedTask.title);
+    assert.equal(titleInput.value, savedTask.title);
+    assert.equal(titleInput.readOnly, false);
+    assert.equal(mode(), 'resume');
+    assert.ok(stop(), 'the process can stay live after the task is completed');
+    assert.equal(save.disabled, true);
+    assert.equal(reads, 1, 'a status frame needs no GET');
+    tab('edit').click();
+    await tick();
+    assert.equal(reads, 2);
+    assert.equal(modal().querySelector('.modal-status-select'), select, 'the editor stayed mounted');
+
+    savedTask = { ...savedTask, status: 'in_progress' };
+    sendTask({ id });
+    await tick();
+    assert.equal(reads, 3, 'a partial frame rereads the task');
+    assert.equal(select.value, 'in_progress');
+    tab('terminal').click();
+    savedTask = { ...savedTask, status: 'completed' };
+    window.TipTask.fetchActiveSessions = async () => { state.activeSessions.delete(id); };
+    tab('edit').click();
+    await tick();
+    assert.equal(select.value, 'completed', 'return catches a completion whose frame was missed');
+    assert.equal(mode(), 'start');
+    assert.equal(stop(), null);
+    assert.equal(save.disabled, true);
+
+    titleInput.value = 'Unsaved title';
+    titleInput.dispatchEvent(new Event('input', { bubbles: true }));
+    select.value = 'on_fire';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    let finishRead;
+    delayedRead = new Promise(resolve => { finishRead = resolve; });
+    sendTask({ id });
+    savedTask = { ...savedTask, title: 'New saved title', status: 'pending' };
+    sendTask(savedTask);
+    finishRead({ ...savedTask, status: 'in_progress', title: 'Stale read' });
+    await tick();
+    assert.equal(select.value, 'on_fire');
+    assert.equal(titleInput.value, 'Unsaved title');
+    assert.equal(save.disabled, false);
+    modal().querySelector('.btn-modal-reset').click();
+    assert.equal(modal().querySelector('.modal-status-select').value, 'pending');
+    assert.equal(modal().querySelector('.modal-title-input').value, 'New saved title');
+    assert.equal(modal().querySelector('.btn-modal-save').disabled, true);
+
+    const updateTask = api.tasks.update;
+    let finishSave;
+    api.tasks.update = (key, patch) => {
+      assert.equal(key, id);
+      assert.deepEqual(patch, { title: 'Saved after the update' });
+      return new Promise(resolve => { finishSave = resolve; });
+    };
+    const nextTitle = modal().querySelector('.modal-title-input');
+    nextTitle.value = 'Saved after the update';
+    nextTitle.dispatchEvent(new Event('input', { bubbles: true }));
+    modal().querySelector('.btn-modal-save').click();
+    sendTask({ ...savedTask, status: 'completed' });
+    finishSave({});
+    await tick();
+    assert.equal(modal().querySelector('.modal-status-select').value, 'completed');
+    assert.equal(modal().querySelector('.btn-modal-save').disabled, true, 'a concurrent save keeps the live status baseline');
+    api.tasks.update = updateTask;
+    api.tasks.get = getTask;
+    document.removeEventListener('tiptask:task-state-update', onTaskState);
+    board.closeTaskEditModal(true);
+    delete window.TipTask;
+    console.log('LIVE_TASK_EDIT_STATUS_PASS');
+  }
 
   // (TPT568) Saving an agent assignee adds or removes Start without reopening the modal.
   const startBtn = () => modal().querySelector('.modal-actions-run [data-action="start"]');
@@ -711,7 +877,7 @@ try {
   const launches = [], selections = [], confirmations = [];
   cards.registerCardCallbacks({
     onOpenTerminal: (...args) => launches.push(args),
-    onOpenAgentSelectorModal: (...args) => selections.push(args),
+    onOpenAgentSelectorModal: (...args) => { selections.push(args); },
     onShowClaudeConfirmModal: (...args) => confirmations.push(args),
   });
   window.TipTask = { taskCard: cards };
@@ -738,6 +904,7 @@ try {
   };
   await openBoardModal('TPT1');
   await tick();
+  const editorBeforeStart = modal().querySelector('.task-edit-panel');
   pickPi();
   startBtn().click();
   await tick();
@@ -745,7 +912,8 @@ try {
   assert.equal(launches.length, 0, 'Start waits for the selection save');
   releasePiSave();
   await tick();
-  assert.equal(modal().hidden, true);
+  assert.equal(modal().hidden, false, 'the task workspace stays open for the terminal');
+  assert.equal(modal().querySelector('.task-edit-panel'), editorBeforeStart);
   assert.equal(launches.length, 1);
   assert.deepEqual(launches.at(-1)[4], { agent: 'pi', model: kimi });
   assert.equal(selections.length, 0, 'saved Pi selection bypasses the agent picker');
@@ -811,7 +979,6 @@ try {
     registrySize: 1,
     note: 'Automatic registration could not describe these tags (tt-* tags always need create_system_tag).',
   }).message;
-  globalThis.requestAnimationFrame ??= callback => setTimeout(callback, 0); // toasts fade in on a frame
   const lastErrorToast = () => [...document.querySelectorAll('.tt-toast--error .tt-saving-label')].at(-1)?.textContent;
   const fetchBeforeSaveErrors = globalThis.fetch;
   const patches = [];
@@ -1044,6 +1211,225 @@ try {
   api.tasks.listAll = listAllBeforeDeps;
   api.tasks.update = updateBeforeDeps;
   console.log('TPT9512_READONLY_DEPS_PASS');
+
+  // The project list puts title-only matches ahead of the chain in storage order.
+  // KLS27 is also outside the viewer's board scope.
+  for (let i = 100; i < 140; i++) {
+    tasks.set(`KLS${i}`, task(`KLS${i}`, { title: 'Release 27' }));
+  }
+  for (const row of [
+    task('KLS66', { priority: 26, dependencies: ['KLS11'] }),
+    task('KLS11'), task('KLS52'), task('KLS27', { assignee: 2, dependencies: ['KLS26'] }),
+    task('KLS28', { priority: 26, dependencies: ['KLS27'] }),
+    task('KLS26', { dependencies: ['KLS25'] }), task('KLS25', { dependencies: ['KLS66'] }),
+    task('KLS7', { status: 'completed' }),
+  ]) tasks.set(row.id, row);
+  await board.openTaskEditModal('KLS66');
+  const search = modal().querySelector('.modal-dep-input');
+  const lookup = async query => {
+    search.value = query;
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    await tick();
+    return [...document.querySelectorAll('.dep-typeahead-option')];
+  };
+  const press = key => search.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true }));
+  const matches = await lookup('2');
+  for (const [key, path] of [
+    ['KLS27', 'KLS27 → KLS26 → KLS25 → KLS66'],
+    ['KLS28', 'KLS28 → KLS27 → KLS26 → KLS25 → KLS66'],
+  ]) {
+    const row = matches.find(option => option.firstChild.textContent === key);
+    assert.equal(row?.getAttribute('aria-disabled'), 'true', key);
+    assert.ok(row.textContent.includes(path), key);
+    row.querySelector('small').click();
+    assert.deepEqual(depKeys(), ['KLS11']);
+  }
+  const [firstMatch] = await lookup('27');
+  assert.equal(firstMatch.firstChild.textContent, 'KLS27');
+  assert.equal(search.getAttribute('aria-activedescendant'), firstMatch.id);
+  press('Enter');
+  assert.deepEqual(depKeys(), ['KLS11']);
+  press('ArrowDown'); // the partial key KLS127 is available
+  press('Enter');
+  assert.deepEqual(depKeys(), ['KLS11', 'KLS127']);
+  (await lookup('52'))[0].click();
+  assert.deepEqual(depKeys(), ['KLS11', 'KLS127', 'KLS52']);
+  assert.ok((await lookup('KLS11')).every(row => row.firstChild.textContent !== 'KLS11'));
+  assert.match((await lookup('KLS7'))[0].textContent, /closed/);
+  assert.match((await lookup('KLS66'))[0].textContent, /itself/);
+  const page = await lookup('Release 27');
+  assert.equal(page.length, 32);
+  page[0].parentElement.dispatchEvent(new Event('scroll'));
+  assert.equal(document.querySelectorAll('.dep-typeahead-option').length, 39);
+  board.closeTaskEditModal(true);
+  console.log('DEPENDENCY_CYCLE_PICKER_PASS');
+
+  // (TPT9611) A modified proposal's compare view lists removed and added tags and dependencies as
+  // chips in its meta row. Each chip's text, as a screen reader gets it, names its state in the
+  // project language; the drawn chip keeps its classes and shows the bare name, as before.
+  // A screen reader reads an element's text in document order, skipping what is hidden from
+  // assistive technology (aria-hidden, the hidden attribute, display: none, visibility: hidden).
+  const spokenText = (node) => {
+    if (node.nodeType === Node.TEXT_NODE) return node.textContent;
+    if (node.nodeType !== Node.ELEMENT_NODE) return '';
+    if (node.getAttribute('aria-hidden') === 'true' || node.hidden) return '';
+    if (node.style.display === 'none' || node.style.visibility === 'hidden') return '';
+    return [...node.childNodes].map(spokenText).join('');
+  };
+  // What a sighted user reads: the same text without the visually hidden parts.
+  const drawnText = (node) => {
+    if (node.nodeType === Node.TEXT_NODE) return node.textContent;
+    if (node.nodeType !== Node.ELEMENT_NODE || node.classList.contains('visually-hidden')) return '';
+    return [...node.childNodes].map(drawnText).join('');
+  };
+  const squash = (text) => text.replace(/\s+/g, ' ').trim();
+  const metaRow = () => [...modal().querySelectorAll('.diff-meta-row .diff-meta-item')].map((item) => ({
+    label: item.querySelector('.diff-meta-label')?.textContent,
+    chips: [...item.querySelectorAll('.tag-chip')].map((chip) => ({
+      className: chip.className,
+      spoken: squash(spokenText(chip)),
+      drawn: drawnText(chip),
+      hidden: [...chip.querySelectorAll('.visually-hidden')].map((el) => el.parentElement === chip
+        && el === chip.firstChild && el.getAttribute('aria-hidden') === null && !el.hidden),
+    })),
+  }));
+  const openChipDiff = (id) => board.openTaskEditModal(id, {
+    preloadedTask: task(id, { tags: ['bugfix', 'invoice-pdf', 'pdf-export'], dependencies: ['TPT3', 'TPT4'] }),
+    compareTask: task(id, { tags: ['bugfix', 'billing', 'csv-export'], dependencies: ['TPT2', 'TPT4'] }),
+    onSavePreview: async () => {},
+  });
+  // Per meta row item: each chip's class, its text as a screen reader gets it, its drawn text.
+  const expectChips = (removedWord, addedWord) => [
+    [
+      ['tag-chip tag-diff-removed', `${removedWord} billing`, 'billing'],
+      ['tag-chip tag-diff-removed', `${removedWord} csv-export`, 'csv-export'],
+      ['tag-chip tag-diff-added', `${addedWord} invoice-pdf`, 'invoice-pdf'],
+      ['tag-chip tag-diff-added', `${addedWord} pdf-export`, 'pdf-export'],
+    ],
+    [
+      ['tag-chip tag-diff-removed', `${removedWord} TPT2`, 'TPT2'],
+      ['tag-chip tag-diff-added', `${addedWord} TPT3`, 'TPT3'],
+    ],
+  ];
+  const checkChips = (locale, labels, removedWord, addedWord) => {
+    const row = metaRow();
+    assert.deepEqual(row.map(({ label }) => label), labels, `${locale}: meta row items`);
+    const want = expectChips(removedWord, addedWord);
+    for (const [i, item] of row.entries()) {
+      assert.deepEqual(item.chips.map(({ className, spoken, drawn }) => [className, spoken, drawn]), want[i],
+        `${locale}: ${item.label} chips (class, screen reader text, drawn text)`);
+      for (const chip of item.chips) assert.deepEqual(chip.hidden, [true], `${locale}: ${chip.spoken} opens with one visually hidden state`);
+    }
+  };
+  try {
+    await openChipDiff('TPT1');
+    checkChips('en', ['Tags', 'Dependencies'], 'Removed:', 'Added:');
+    // Leaving the proposed title re-renders both columns and the row (_applyModalDiffHighlights());
+    // the state text is rendered again with them.
+    const rowBefore = modal().querySelector('.diff-meta-row .tag-chip');
+    modal().querySelector('.modal-title-input').dispatchEvent(new Event('blur'));
+    assert.equal(modal().querySelector('.diff-meta-row .tag-chip') === rowBefore, false, 'the meta row was rendered again');
+    checkChips('en after a recompute', ['Tags', 'Dependencies'], 'Removed:', 'Added:');
+    board.closeTaskEditModal(true);
+    setLocale('uk');
+    await openChipDiff('TPT1');
+    checkChips('uk', ['Теги', 'Залежності'], 'Вилучено:', 'Додано:');
+    board.closeTaskEditModal(true);
+    setLocale('zh');
+    await openChipDiff('TPT1');
+    assert.deepEqual(metaRow().flatMap(({ chips }) => chips.map(({ spoken }) => spoken)),
+      ['已移除： billing', '已移除： csv-export', '已添加： invoice-pdf', '已添加： pdf-export', '已移除： TPT2', '已添加： TPT3']);
+    board.closeTaskEditModal(true);
+    setLocale('es');
+    await openChipDiff('TPT1');
+    assert.deepEqual(metaRow().flatMap(({ chips }) => chips.map(({ spoken }) => spoken)),
+      ['Quitado: billing', 'Quitado: csv-export', 'Añadido: invoice-pdf', 'Añadido: pdf-export', 'Quitado: TPT2', 'Añadido: TPT3']);
+    board.closeTaskEditModal(true);
+  } finally {
+    setLocale('en');
+  }
+  console.log('TPT9611_DIFF_CHIP_STATE_PASS');
+
+  // (TPT9612) The compare view marks a changed word by element as well as by look: a <del> on the
+  // CURRENT side, an <ins> on the PROPOSED side, which browsers expose to assistive technology as a
+  // deletion and an insertion. That holds for both titles, for the CURRENT title's refresh while the
+  // PROPOSED one is typed, and for the CURRENT description's raw text while the PROPOSED one is
+  // edited, as it already did for the rendered descriptions. An unchanged word is plain text, and
+  // each run keeps the class that draws it.
+  const OLD_TITLE = 'Export invoices as PDF for every customer';
+  const OLD_DESC = 'The invoice export breaks when a customer name is longer than 40 characters.';
+  // Each child of an element: [tag.class, text], or ['#text', text] for plain text.
+  const runsOf = (el) => [...el.childNodes].map((node) => (node.nodeType === Node.TEXT_NODE
+    ? ['#text', node.textContent] : [`${node.tagName.toLowerCase()}.${node.className}`, node.textContent]));
+  // Every changed run inside an element, however deep.
+  const marksOf = (el) => [...el.querySelectorAll('.diff-removed, .diff-added')]
+    .map((run) => [`${run.tagName.toLowerCase()}.${run.className}`, run.textContent]);
+  const titleOf = (side) => modal().querySelector(`.diff-title-display[data-diff-side="${side}"]`);
+  const descOf = (side) => modal().querySelector(`.modal-desc-display[data-diff-side="${side}"]`);
+  const OLD_TITLE_RUNS = [['#text', 'Export invoices as PDF for '], ['del.diff-removed', 'every'], ['#text', ' customer']];
+  const OLD_DESC_RUNS = [['#text', 'The invoice export '], ['del.diff-removed', 'breaks'],
+    ['#text', ' when a customer name is longer than '], ['del.diff-removed', '40'], ['#text', ' characters.']];
+  // editDescription() tells a pointer click by `evt instanceof MouseEvent`, a page global.
+  const pageMouseEvent = Object.getOwnPropertyDescriptor(globalThis, 'MouseEvent');
+  Object.defineProperty(globalThis, 'MouseEvent', { value: window.MouseEvent, configurable: true, writable: true });
+  try {
+    await board.openTaskEditModal('TPT1', {
+      preloadedTask: task('TPT1', {
+        title: 'Export invoices as PDF and CSV for each customer',
+        description: 'The invoice export fails when a customer name is longer than 60 characters.',
+      }),
+      compareTask: task('TPT1', { title: OLD_TITLE, description: OLD_DESC }),
+      onSavePreview: async () => {},
+    });
+    assert.deepEqual(runsOf(titleOf('old')), OLD_TITLE_RUNS, 'CURRENT title: the removed word is a <del>, the rest plain text');
+    assert.deepEqual(runsOf(titleOf('new')), [['#text', 'Export invoices as PDF '], ['ins.diff-added', 'and CSV '],
+      ['#text', 'for '], ['ins.diff-added', 'each'], ['#text', ' customer']], 'PROPOSED title: the added words are <ins>, the rest plain text');
+    // The rendered descriptions mark theirs the same way, as before.
+    assert.deepEqual(marksOf(descOf('old')), [['del.diff-removed', 'breaks'], ['del.diff-removed', '40']]);
+    assert.deepEqual(marksOf(descOf('new')), [['ins.diff-added', 'fails'], ['ins.diff-added', '60']]);
+
+    // Typing the PROPOSED title refreshes the CURRENT one 200 ms after the last key.
+    const titleInput = modal().querySelector('.modal-title-input');
+    mock.timers.enable({ apis: ['setTimeout'] });
+    try {
+      titleInput.value = 'Export invoices for each customer';
+      titleInput.dispatchEvent(new Event('input', { bubbles: true }));
+      mock.timers.tick(199);
+      assert.deepEqual(runsOf(titleOf('old')), OLD_TITLE_RUNS, 'the CURRENT title waits for the typing to pause');
+      mock.timers.tick(1);
+      assert.deepEqual(runsOf(titleOf('old')), [['#text', 'Export invoices '], ['del.diff-removed', 'as PDF '],
+        ['#text', 'for '], ['del.diff-removed', 'every'], ['#text', ' customer']], 'the refreshed CURRENT title marks its removed words <del>');
+    } finally {
+      mock.timers.reset();
+    }
+    // Leaving the title renders both titles again.
+    titleInput.dispatchEvent(new Event('blur'));
+    assert.deepEqual(runsOf(titleOf('new')), [['#text', 'Export invoices for '], ['ins.diff-added', 'each'], ['#text', ' customer']]);
+    assert.deepEqual(runsOf(titleOf('old')).filter(([tag]) => tag !== '#text'), [['del.diff-removed', 'as PDF '], ['del.diff-removed', 'every']]);
+
+    // Editing the PROPOSED description shows the CURRENT one as raw text, removed words <del>.
+    descOf('new').dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+    const textarea = modal().querySelector('.modal-desc-textarea');
+    assert.equal(textarea !== null, true, 'the PROPOSED description editor is open');
+    assert.equal(descOf('old').classList.contains('diff-raw-mode'), true);
+    assert.deepEqual(runsOf(descOf('old')), OLD_DESC_RUNS, 'raw mode: the removed words are <del>, the rest plain text');
+    mock.timers.enable({ apis: ['setTimeout'] });
+    try {
+      textarea.value = 'The invoice export fails when a client name is longer than 40 characters.';
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      mock.timers.tick(200);
+      assert.deepEqual(runsOf(descOf('old')), [['#text', 'The invoice export '], ['del.diff-removed', 'breaks'],
+        ['#text', ' when a '], ['del.diff-removed', 'customer'], ['#text', ' name is longer than 40 characters.']],
+      'raw mode follows the typing, its removed words still <del>');
+    } finally {
+      mock.timers.reset();
+    }
+    board.closeTaskEditModal(true);
+  } finally {
+    if (pageMouseEvent) Object.defineProperty(globalThis, 'MouseEvent', pageMouseEvent);
+    else delete globalThis.MouseEvent;
+  }
+  console.log('TPT9612_DIFF_TITLE_SEMANTICS_PASS');
 } catch (err) {
   console.error(err);
   exitCode = 1;

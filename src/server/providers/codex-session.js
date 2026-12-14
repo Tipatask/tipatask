@@ -8,7 +8,7 @@ const { spawn: cpSpawn } = require('node:child_process');
 const config = require('../config');
 const { cliSpawnSpec } = require('../spawn-utils');
 const { killWindowsChildTree } = require('../process-group');
-const { buildCodexEnv, codexEffortArgs, servedCodexModelOverride, toCodexEffort } = require('../codex-env');
+const { buildCodexEnv, codexEffortArgs, servedCodexModelOverride } = require('../codex-env');
 const { normalizeProposals } = require('../claude-session');
 const { buildTurnPrompt, buildNudgeMessage } = require('./transcript');
 const { localizeAttachments } = require('../task-agent/attachments');
@@ -18,6 +18,7 @@ const { toolProfileFor, codexProfileConfigArgs, CODEX_OBJECTIVE_PROFILE } = requ
 const { CODEX_TASK_CHAT_FENCE } = require('../task-chat');
 const { buildScopedCodexMcpOverride } = require('../../codex-mcp-config');
 const taskChatWidgets = require('../task-chat-widgets');
+const { objectiveTurnLimits } = require('./registry');
 
 // The text fence explains the objective contract; the scoped MCP map and tool
 // allow/deny configuration enforce it independently on every fresh/resumed turn.
@@ -41,7 +42,9 @@ const CODEX_TOOL_FENCE =
   'Other MCP servers are disabled. Source files and real task content must remain unchanged.';
 
 const MAX_IMAGE_ATTACH = 8;
-const IMAGE_ATTACH_RE = /@(\S+\.(?:png|jpe?g|gif|webp|svg))/gi;
+// Image extensions in the order the pattern /@(\S+\.(?:png|jpe?g|gif|webp|svg))/gi tries them.
+const IMAGE_EXTENSIONS = ['png', 'jpeg', 'jpg', 'gif', 'webp', 'svg'];
+const NON_SPACE_RUN = /\S*/y;
 // How long an exited CLI may keep its stdio pipes open before the exit alone ends the turn.
 const CODEX_EXIT_GRACE_MS = 2000;
 
@@ -51,35 +54,76 @@ function resolveCodexModel(session) {
   return session.selectedModel || config.CODEX_MODEL;
 }
 
+// The `model_reasoning_effort` of a Codex objective/chat turn, in Codex's own vocabulary: the
+// effort picked with the model mapped like a task terminal's (codex-env.js toCodexEffort():
+// `max` → `xhigh`), else OBJECTIVE_EFFORT mapped the same way (registry.js
+// resolveProviderEffort()). null — no override, Codex's own default — only for a picked
+// 'inherit' whose CLI default level is unknown.
+function resolveCodexEffort(session) {
+  return objectiveTurnLimits(session, 'codex', config).effort;
+}
+
 // Pull the local file paths localizeAttachments() already rewrote into the prompt as
 // "@<abspath>" refs, so they can ALSO be passed as native `-i` attachments — the prose
 // ref alone doesn't guarantee Codex actually looks at the image, native attachment does.
 // Image extensions only, by design — C1247's task-attachment localizer (file-attach.js)
 // always forces the on-disk extension from the verified Content-Type, so a task_files
 // attachment can never spoof an image extension and get swept into -i here.
+// A ref is "@" and the longest run of non-space characters after it that ends in an image
+// extension, any letter case: the matches of /@(\S+\.(?:png|jpe?g|gif|webp|svg))/gi, found in
+// time linear in the prompt. The prompt carries teammates' task descriptions and imported text,
+// and that pattern read a run of non-space characters again from every "@" in it. One run gives
+// at most one ref: the one from its first "@" to its last image extension.
 function extractLocalImagePaths(text, max = MAX_IMAGE_ATTACH) {
   if (!text) return [];
   const out = [];
   const seen = new Set();
-  IMAGE_ATTACH_RE.lastIndex = 0;
-  let m;
-  while ((m = IMAGE_ATTACH_RE.exec(text)) !== null) {
-    if (!seen.has(m[1])) {
-      seen.add(m[1]);
-      out.push(m[1]);
+  let from = 0;
+  for (;;) {
+    const at = text.indexOf('@', from);
+    if (at === -1) break;
+    NON_SPACE_RUN.lastIndex = at + 1;
+    NON_SPACE_RUN.test(text);
+    const runEnd = NON_SPACE_RUN.lastIndex;
+    from = runEnd + 1;
+    let pathEnd = -1;
+    for (let dot = runEnd - 1; dot >= at + 2 && pathEnd === -1; dot -= 1) {
+      if (text.charCodeAt(dot) === 46) pathEnd = imageExtensionEnd(text, dot);
+    }
+    if (pathEnd === -1) continue;
+    const path = text.slice(at + 1, pathEnd);
+    if (!seen.has(path)) {
+      seen.add(path);
+      out.push(path);
       if (out.length >= max) break;
     }
   }
   return out;
 }
 
+// The end of the image extension after the "." at `dot` (letters compared without case), or -1.
+function imageExtensionEnd(text, dot) {
+  for (const ext of IMAGE_EXTENSIONS) {
+    let k = 0;
+    while (k < ext.length) {
+      let code = text.charCodeAt(dot + 1 + k);
+      if (code >= 65 && code <= 90) code += 32;
+      if (code !== ext.charCodeAt(k)) break;
+      k += 1;
+    }
+    if (k === ext.length) return dot + 1 + ext.length;
+  }
+  return -1;
+}
+
 // Every fresh/resumed chat applies its MCP filters and app/plugin exclusions.
 // `otherMcpServers` supports legacy bare-key callers; real spawns scope the refreshed map.
-function buildCodexArgs(session, { cwd, model, imagePaths, otherMcpServers = [] }) {
+function buildCodexArgs(session, { cwd, model, imagePaths, otherMcpServers = [], effort = resolveCodexEffort(session) }) {
   const imgFlags = imagePaths.flatMap(p => ['-i', p]);
   // Headless exec has its own process per turn. These overrides are intentional:
   // effort and the chat tool fence must never become mutable terminal defaults.
-  const effortFlags = codexEffortArgs(toCodexEffort(config.OBJECTIVE_EFFORT));
+  // A resumed turn re-states the effort too, so an effort-only change keeps the thread.
+  const effortFlags = effort ? codexEffortArgs(effort) : [];
   const profile = toolProfileFor(session, 'codex') || CODEX_OBJECTIVE_PROFILE;
   if (session.codexSessionId) {
     return [
@@ -148,8 +192,8 @@ function extractCards(session, emit) {
 function armTurnDeadline(session, taskId, proc, emit, turn) {
   clearTurnDeadline(session);
   session._turnDeadlineTimer = setTimeout(() => {
-    emitCodexError(session, taskId, proc, emit, 'turn-deadline', session._retryAttempt || 0, turn);
-  }, config.OBJECTIVE_TURN_MAX_MS);
+    emitCodexError(session, taskId, proc, emit, 'turn-deadline', session._retryAttempt || 0, turn, turn.limits.deadlineMs);
+  }, turn.limits.deadlineMs);
 }
 
 // Codex can go quiet between turn.started and the final item.completed for minutes
@@ -158,8 +202,8 @@ function armTurnDeadline(session, taskId, proc, emit, turn) {
 function armIdleWatchdog(session, taskId, proc, emit, turn) {
   clearIdleWatchdog(session);
   session._idleWatchdogTimer = setTimeout(() => {
-    emitCodexError(session, taskId, proc, emit, 'stream-idle-timeout', session._retryAttempt || 0, turn);
-  }, config.OBJECTIVE_CODEX_STREAM_IDLE_MS);
+    emitCodexError(session, taskId, proc, emit, 'stream-idle-timeout', session._retryAttempt || 0, turn, turn.limits.idleMs);
+  }, turn.limits.idleMs);
 }
 
 function clearTurnDeadline(session) {
@@ -213,7 +257,7 @@ function finishFailedTaskChatTurn(session, turn, emit, errorFrame) {
   return true;
 }
 
-function emitCodexError(session, taskId, proc, emit, reason, attempts, turn) {
+function emitCodexError(session, taskId, proc, emit, reason, attempts, turn, limitMs) {
   if (session.type === 'taskChat' && !ownsTaskChatTurn(session, turn)) return;
   if (session.type !== 'taskChat') throttle.recordTimeout(taskId, reason);
   clearCodexTimers(session);
@@ -234,6 +278,7 @@ function emitCodexError(session, taskId, proc, emit, reason, attempts, turn) {
     }
   }
   const errorFrame = { type: 'objective-error', reason, attempts, provider: 'codex' };
+  if (limitMs != null) Object.assign(errorFrame, { effort: turn.limits.effort, limitMs });
   if (session.type === 'taskChat') {
     finishFailedTaskChatTurn(session, turn, emit, errorFrame);
     return;
@@ -454,7 +499,8 @@ function spawnCodexTurn(session, taskId) {
     // Read after buildCodexEnv(): it has just refreshed the project's .codex/config.toml.
     // (TPT9215) A blank model would run that config's (possibly no longer served) model.
     const turnModel = model || servedCodexModelOverride(env.CODEX_HOME).model;
-    const args = buildCodexArgs(session, { cwd, model: turnModel, imagePaths });
+    turn.limits = objectiveTurnLimits(session, 'codex', config);
+    const args = buildCodexArgs(session, { cwd, model: turnModel, imagePaths, effort: turn.limits.effort });
     args.splice(-1, 0, '-c', mcpOverride);
     let proc;
     try {
@@ -480,7 +526,7 @@ function spawnCodexTurn(session, taskId) {
 
     if (config.OBJECTIVE_TIMING_ENABLED) session.timingMilestones.procSpawnedAt = Date.now();
     emit({ type: 'objective-progress', stage: 'spawned' });
-    console.log(`[codex] Spawn task=${taskId} model=${turnModel || '(default)'} first=${!hasProviderSession} images=${imagePaths.length} mode=exec reason=per-turn-effort-and-tool-policy`);
+    console.log(`[codex] Spawn task=${taskId} model=${turnModel || '(default)'} effort=${turn.limits.effort || '(default)'} first=${!hasProviderSession} images=${imagePaths.length} mode=exec reason=per-turn-effort-and-tool-policy`);
 
     try {
       proc.stdin.write(finalPrompt);
@@ -660,4 +706,4 @@ function codexOneShotSpec({ projectRoot, model, toolless = false, cwd } = {}) {
   return { command: config.CODEX_BIN, args: buildCodexOneShotArgs({ projectRoot: root, model: runModel, toolless, cwd: runCwd }), env, cwd: runCwd };
 }
 
-module.exports = { spawnCodexTurn, finishFailedTaskChatTurn, resolveCodexModel, buildCodexArgs, extractLocalImagePaths, codexOneShotSpec, buildCodexOneShotArgs };
+module.exports = { spawnCodexTurn, finishFailedTaskChatTurn, resolveCodexModel, resolveCodexEffort, buildCodexArgs, extractLocalImagePaths, codexOneShotSpec, buildCodexOneShotArgs };

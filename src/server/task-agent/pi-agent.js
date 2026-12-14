@@ -13,6 +13,18 @@ const { LEGACY_STATUSES, LEGACY_ROLE_NAMES, sanitizeStatusName } = require('../s
 const { buildVcsDirective } = require('../vcs-settings');
 const { buildTagDescriptionDirective } = require('../tag-descriptions');
 const { resolvePiMcpBridge } = require('../providers/pi-task-tools');
+const { versionAtLeast } = require('../permission-policy');
+
+// (TPT9574) Pi 1.x opens a fullscreen TUI by default: an alternate screen with no scrollback.
+// The task terminal keeps the transcript in xterm's scrollback, and attention and plan-approval
+// detection read Pi's output as lines, so a task run asks for the regular inline TUI. Pi takes
+// the flag since 0.84.0; an older Pi would read `regular` as the first message. A version that
+// cannot be read gets the flag, since the bundled Pi has it.
+const PI_TUI_MODE_VERSION = Object.freeze([0, 84, 0]);
+function piTuiModeArgs(version) {
+  const known = /\d+\.\d+\.\d+/.test(String(version || ''));
+  return known && !versionAtLeast(version, PI_TUI_MODE_VERSION) ? [] : ['--tui-mode', 'regular'];
+}
 
 // Fallback for a spawn without the MCP bridge (see buildPiMcpToolMap() below): Pi has no
 // built-in MCP; this single fenced REST recipe keeps URL, auth, and body
@@ -393,6 +405,7 @@ class PiAgent extends BaseTaskAgent {
       '--model', piModel,
       '--approve',
       '--thinking', effort,
+      ...piTuiModeArgs(opts.cliVersion),
     ];
     // No --tools allowlist on purpose: the terminal keeps Pi's default built-ins (read, bash,
     // edit, write) and every tool the bridge registers in session_start. Pi activates a
@@ -604,8 +617,8 @@ class PiAgent extends BaseTaskAgent {
       params, detail: BaseTaskAgent.buildDetectDetail(launch?.command, probe),
     });
     if (!launch) return unavailable('cli_not_found');
-    // (TPT9047) A packaged Windows launch verified by resolvePiLaunchAsync() already ran
-    // `cli.js --version` (a full import of Pi's dist tree, seconds on a cold cache) and carries the
+    // (TPT9047) A packaged Windows launch verified by resolvePiLaunchAsync() already ran the CLI's
+    // `--version` (a Node start plus the CLI load, slow on a cold file cache) and carries the
     // version it printed — a second probe here would only repeat that cost on every start.
     if (launch.piVersion) {
       return { id: this.id, label: this.label, available: true, detail: { bin: launch.command, version: launch.piVersion } };
@@ -627,3 +640,4 @@ class PiAgent extends BaseTaskAgent {
 }
 
 module.exports = PiAgent;
+module.exports.piTuiModeArgs = piTuiModeArgs;

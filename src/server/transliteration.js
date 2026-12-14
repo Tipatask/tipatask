@@ -66,18 +66,31 @@ function ukrainianPass(s) {
 //   6. Post-pass: lowercase before the charset filter (so package output like "Grüße" ->
 //      "Grusse" folds to "grusse"), collapse repeated hyphens before collapsing
 //      whitespace (an em dash comes out of the package as "--"), trim.
+//
+// Every step takes time linear in the text, which a caller may write at any length (a recipe
+// body reaches here whole). The trim is two index scans: a pattern such as
+// /[-\s]+$/ looks for the end of the text again from every hyphen or space of a run, which
+// holds the process for minutes on a few hundred thousand of them.
+function trimHyphensAndSpaces(s) {
+  let start = 0;
+  let end = s.length;
+  while (start < end && (s[start] === '-' || s[start] === ' ')) start += 1;
+  while (end > start && (s[end - 1] === '-' || s[end - 1] === ' ')) end -= 1;
+  return s.slice(start, end);
+}
+
 function transliterate(text) {
   let s = String(text == null ? '' : text).normalize('NFKC');
   s = s.replace(/['’ʼ`]/g, '');
   s = s.replace(/ẞ/g, 'ss');
   if (CYRILLIC_RE.test(s)) s = ukrainianPass(s.toLowerCase());
   s = unidecode(s);
-  return s
+  // Only [a-z0-9- ] is left once the whitespace is collapsed, so the trim needs no pattern.
+  return trimHyphensAndSpaces(s
     .toLowerCase()
     .replace(/[^a-z0-9-]+/g, ' ')
     .replace(/-{2,}/g, '-')
-    .replace(/\s+/g, ' ')
-    .replace(/^[-\s]+|[-\s]+$/g, '');
+    .replace(/\s+/g, ' '));
 }
 
 module.exports = { transliterate };

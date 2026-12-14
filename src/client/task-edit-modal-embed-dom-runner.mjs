@@ -311,11 +311,14 @@ try {
   assert.equal(document.activeElement === trigger(), true, 'the picked row hands the focus back');
   embedRow().querySelector('.embed-file-input').dispatchEvent(new Event('cancel'));
 
-  // 10. Comments hides the row (the compact description's toggle sits there); General shows it.
+  // 10. Comments hides File (the compact description's toggle sits above the row); General shows
+  // it. (TPT9613) Edit description stays on both: the keyboard way into the editor.
+  const fileWrap = () => embedRow().querySelector('.embed-menu-wrap');
+  const editDesc = () => embedRow().querySelector('.modal-edit-btn[data-edit-field="description"]');
   click(modal().querySelector('.modal-tab-btn[data-tab="comments"]'));
-  assert.equal(embedRow().hidden, true);
+  assert.deepEqual([embedRow().hidden, fileWrap().hidden, editDesc().hidden], [false, true, false]);
   click(modal().querySelector('.modal-tab-btn[data-tab="general"]'));
-  assert.equal(embedRow().hidden, false);
+  assert.deepEqual([embedRow().hidden, fileWrap().hidden, editDesc().hidden], [false, false, false]);
 
   // 11. Closing the modal with the menu open takes the menu with it.
   openMenu();
@@ -486,7 +489,9 @@ try {
   key(stripRemove, 'Escape');
   assert.equal(editor() === null, true);
   assert.equal(descStrip() === null, true, 'the strip leaves with the editor');
-  assert.equal(document.activeElement === display(), true, 'Escape gives the focus back to the description');
+  // (TPT9613) To the Edit description button: the description itself is text, not a tab stop.
+  assert.equal(document.activeElement === modal().querySelector('.modal-edit-btn[data-edit-field="description"]'), true,
+    'Escape gives the focus back to Edit description');
   assert.equal(modal().hidden, false, 'only the editor closed');
   click(display());
   tilesOf(descStrip())[0].querySelector('.attachment-tile-remove').focus();
@@ -595,7 +600,7 @@ try {
   assert.equal(tilesOf(descStrip())[1].querySelector('.attachment-tile-preview') === null, true, 'the file tile has no preview');
   key(tileButton, 'Escape');
   assert.equal(editor(), null, 'Escape on the tile closes the editor as before');
-  assert.equal(document.activeElement === display(), true);
+  assert.equal(document.activeElement === modal().querySelector('.modal-edit-btn[data-edit-field="description"]'), true); // (TPT9613)
   // The comment composer's strip.
   click(modal().querySelector('.modal-tab-btn[data-tab="comments"]'));
   const composer = modal().querySelector('.comment-compose .comment-input');

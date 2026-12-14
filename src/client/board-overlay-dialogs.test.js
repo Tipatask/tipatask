@@ -88,7 +88,7 @@ after(async () => {
 });
 
 const OVERLAY_SELECTOR = ['.split-modal-overlay', '.reiterate-modal-overlay', '.trello-import-modal-overlay',
-  '.agent-assign-overlay', '.bulk-agent-start-overlay', '.bulk-deps-overlay'].join(', ');
+  '.agent-assign-overlay', '.bulk-agent-start-overlay'].join(', ');
 
 const keydown = (el, key, init = {}) => {
   const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init });
@@ -175,14 +175,6 @@ const OVERLAYS = {
     desc: () => api.tc('modal.tasksNeedAgent', 2),
     first: () => $('.bulk-agent-start-overlay .agent-picker-trigger'),
     last: () => $('.bulk-agent-start-cancel'), // Start stays off until an agent is picked
-  },
-  'bulk dependencies': {
-    overlay: '.bulk-deps-overlay',
-    open: (cb = {}) => api.board.showBulkDepsModal(['TPT1', 'TPT2'], cb.onConfirm || (() => {}), { onCancel: cb.onCancel }),
-    name: () => api.tc('bulk.depsTitle', 2),
-    desc: () => api.t('bulk.depsHint'),
-    first: () => $('.bulk-deps-overlay .modal-dep-input'),
-    last: () => $('.bulk-deps-confirm'),
   },
 };
 
@@ -295,12 +287,6 @@ const WAYS_OUT = {
       $('.bulk-agent-start-confirm').click();
     },
   },
-  'bulk dependencies': {
-    Cancel: () => $('.bulk-deps-cancel').click(),
-    backdrop: () => backdropMousedown('.bulk-deps-overlay'),
-    Escape: escape,
-    Apply: () => $('.bulk-deps-confirm').click(),
-  },
 };
 
 test('every way out of a board overlay hands focus back to the control that opened it', async () => {
@@ -353,51 +339,6 @@ test('single-card Trello import: its URL field is named by the hint above it, an
   assert.equal(focused($('.btn-trello-import-close')), true, 'and wraps to ×');
   escape();
   assert.equal($('.trello-import-modal-overlay'), null);
-});
-
-test('bulk dependencies: the typeahead list stays live, the first Escape closes only the list, and nothing under the dialog sees it', async () => {
-  const opener = openerOnBoard();
-  routes['/api/project/tasks'] = () => reply({ tasks: [
-    { id: 'TPT7', title: 'Seven', status: 'pending', dependencies: [] },
-    { id: 'TPT8', title: 'Eight', status: 'pending', dependencies: [] },
-  ] });
-  const under = [];
-  const surfaceUnder = (e) => { if (e.key === 'Escape') under.push(e.target); };
-  document.addEventListener('keydown', surfaceUnder);
-  let confirmed = null;
-  try {
-    OVERLAYS['bulk dependencies'].open({ onConfirm: (picked) => { confirmed = picked; } });
-    const input = $('.bulk-deps-overlay .modal-dep-input');
-    assert.equal(focused(input), true);
-    input.value = 'TPT';
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    await flush();
-    const list = $('.dep-typeahead-dropdown');
-    assert.ok(list, 'the typeahead list is open');
-    assert.equal(list.parentElement === document.body, true, 'the list sits on <body>');
-    assert.notEqual(list.inert, true, 'the list is one of the dialog\'s portals, not inert behind it');
-    assert.equal($('#board').inert, true);
-
-    assert.equal(keydown(input, 'Escape').defaultPrevented, true);
-    assert.equal($('.dep-typeahead-dropdown'), null, 'the first Escape closes the list');
-    assert.ok($('.bulk-deps-overlay'), 'and leaves the dialog open');
-    assert.equal(focused(input), true);
-    assert.equal(under.length, 0, 'no surface under the dialog sees the Escape the list took');
-
-    input.value = 'Eight';
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    await flush();
-    $('.dep-typeahead-option').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-    assert.deepEqual($$('.bulk-deps-overlay .modal-dep-chip').map((chip) => chip.dataset.dep), ['TPT8'], 'a pick from the list adds its chip');
-
-    keydown(input, 'Escape');
-    assert.equal($('.bulk-deps-overlay'), null, 'the next Escape closes the dialog');
-    assert.equal(under.length, 0);
-    assert.equal(confirmed, null, 'Escape applies nothing');
-    assert.equal(focused(opener), true);
-  } finally {
-    document.removeEventListener('keydown', surfaceUnder);
-  }
 });
 
 test('bulk agent start: the picker list stays live, Escape closes it first, and a closing dialog takes the list with it', async () => {

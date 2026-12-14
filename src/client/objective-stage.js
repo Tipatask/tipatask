@@ -157,7 +157,9 @@ export function applyObjectiveExample(current, index) {
     if (trimmed === objectiveExampleText(i)) return example;
   }
   if (trimmed.includes(example)) return text;
-  return `${text.replace(/\s+$/, '')}\n\n${example}`;
+  // trimEnd(), not /\s+$/: that pattern reads a run of blanks again from each of its characters,
+  // and the composer may hold an imported e-mail.
+  return `${text.trimEnd()}\n\n${example}`;
 }
 
 /**

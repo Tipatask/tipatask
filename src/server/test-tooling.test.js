@@ -224,6 +224,27 @@ test('runner fails when a test or its helper writes the shared account store, no
   assert.doesNotMatch(isolated.stderr, /shared account store/);
 });
 
+// (TPT9585) The project key store is the same kind of shared read-modify-write file.
+test('runner fails when a test writes the shared project key store, not a private one', t => {
+  const fixture = runnerFixture(t);
+  const keyStore = JSON.stringify(require.resolve('./project-key-store'));
+  const write = `require(${keyStore}).updateProjectKeys((projects) => { projects['root:/fixture'] = { pi: {}, assemblyai: 'fixture-key' }; });`;
+  fixture.write(write);
+  const shared = fixture.run();
+  assert.equal(shared.status, 1, shared.stdout + shared.stderr);
+  assert.match(shared.stderr, /fs\.renameSync into the runner's shared project key store from src\/nested\/behavior\.test\.cjs\. .*tt-ci\.md/);
+
+  fixture.write(`
+    const fs = require('node:fs');
+    const dir = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'tt-fixture-keys-'));
+    process.env.TIPATASK_USER_DATA = dir;
+    try { ${write} } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  `);
+  const isolated = fixture.run();
+  assert.equal(isolated.status, 0, isolated.stdout + isolated.stderr);
+  assert.doesNotMatch(isolated.stderr, /shared project key store/);
+});
+
 test('test discovery includes root and deeply nested tests, ignores helpers and symlinks', t => {
   const dir = scratch(t);
   fs.mkdirSync(path.join(dir, 'a', 'b'), { recursive: true });
@@ -325,9 +346,10 @@ function packagedFixture(t) {
       { name: `sherpa-onnx-${platform}`, version: lockVersion('sherpa-onnx-node') });
   }
   const piModules = path.join(resources, 'pi', 'node_modules');
-  writeJson(path.join(piModules, afterPack.PI_PACKAGE, 'package.json'),
-    { name: afterPack.PI_PACKAGE, version: pkg.devDependencies[afterPack.PI_PACKAGE].replace(/^[\^~]/, '') });
-  writeJson(path.join(piModules, afterPack.PI_PACKAGE, 'node_modules', 'ws', 'package.json'), { name: 'ws', version: lockVersion('ws') });
+  writeJson(path.join(piModules, afterPack.PI_PACKAGE, 'package.json'), { name: afterPack.PI_PACKAGE,
+    version: pkg.devDependencies[afterPack.PI_PACKAGE].replace(/^[\^~]/, ''), bin: { pi: 'dist/bundle/cli.js' } });
+  fs.mkdirSync(path.join(piModules, afterPack.PI_PACKAGE, 'dist', 'bundle'), { recursive: true });
+  fs.writeFileSync(path.join(piModules, afterPack.PI_PACKAGE, 'dist', 'bundle', 'cli.js'), '');
   // @electron/asar caches each archive's header by path, so a rebuilt archive must be dropped from it.
   const repack = async () => {
     const archive = path.join(resources, 'app.asar');
@@ -494,10 +516,14 @@ test('packaged versions pass when consistent and each mismatch is reported by na
   rejects(() => f.check(), /sherpa-onnx-linux-arm64: found nothing, expected /);
 
   const piPkg = path.join(f.piModules, afterPack.PI_PACKAGE, 'package.json');
-  writeJson(piPkg, { version: '9.9.9' });
+  const piManifest = JSON.parse(fs.readFileSync(piPkg, 'utf8'));
+  writeJson(piPkg, { ...piManifest, version: '9.9.9' });
   rejects(() => f.check(), /Pi bundle @earendil-works\/pi-coding-agent: found 9\.9\.9, expected /);
-  writeJson(path.join(f.piModules, afterPack.PI_PACKAGE, 'node_modules', 'ws', 'package.json'), { version: '0.0.1' });
-  rejects(() => f.check(), /Pi bundle ws: found 0\.0\.1, expected /);
+  writeJson(piPkg, piManifest);
+  fs.rmSync(path.join(f.piModules, afterPack.PI_PACKAGE, 'dist', 'bundle', 'cli.js'));
+  rejects(() => f.check(), /Pi bundle CLI: dist\/bundle\/cli\.js is missing/);
+  writeJson(piPkg, { ...piManifest, bin: undefined });
+  rejects(() => f.check(), /Pi bundle CLI: package\.json names no bin\.pi/);
 
   rejects(() => f.check({ electronVersion: '1.0.0' }), /Electron runtime: found 1\.0\.0, expected /);
 });

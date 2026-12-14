@@ -454,3 +454,14 @@ test('the field\'s own pointer events drive the hover; an edit under a still poi
   ta.dispatchEvent(new MouseEvent('mouseleave'));
   assert.equal(tiles(strip)[0].classList.contains('attachment-tile--hover'), false, 'leaving clears it at once');
 });
+
+test('attachmentRefs: a description built to stall the reference search is read in linear time', () => {
+  // The pattern this search replaced read the rest of the text again from every "[": about two
+  // and a half minutes on this description, on every keystroke in the field. The search takes a
+  // few milliseconds. The budget sits far from both.
+  // The "](" is what lets the text past the search's quick exit for text without a link.
+  const started = process.hrtime.bigint();
+  assert.deepEqual(attachmentRefs(`${'['.repeat(450000)}](x`, { origin: ORIGIN }), []);
+  const elapsed = Number(process.hrtime.bigint() - started) / 1e6;
+  assert.ok(elapsed < 3000, `searching the description took ${elapsed.toFixed(0)} ms`);
+});

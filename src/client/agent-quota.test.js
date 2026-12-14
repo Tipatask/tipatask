@@ -220,7 +220,8 @@ test('a failed read replaces the bars with a short message and never keeps old v
   await h.fail(1);
   assert.ok(!h.has('loading') && !h.has('loaded'));
   assert.match(h.body.innerHTML, /role="alert"/);
-  assert.match(h.body.innerHTML, /Couldn't load usage/);
+  // Markup, not text: escapeAttr() writes the apostrophe as &#39;, which the page shows as '.
+  assert.match(h.body.innerHTML, /Couldn&#39;t load usage/);
   assert.match(h.body.innerHTML, /Could not load subscription usage/);
   assert.doesNotMatch(h.body.innerHTML, /role="progressbar"|64/);
   assert.doesNotMatch(h.body.innerHTML, /secret|boom/);
@@ -277,7 +278,7 @@ test('placeholder and failure tracks are inert: no caption, no hover growth, no 
     assert.doesNotMatch(html, /role="progressbar"|tabindex|agent-quota-sidebar-text/);
     assert.match(html, /agent-quota-sidebar-row--inert/);
   }
-  assert.match(renderAgentQuotaSidebarBody({ error: 'request_failed' }), /role="alert"[^>]*>[\s\S]*Couldn't load usage/);
+  assert.match(renderAgentQuotaSidebarBody({ error: 'request_failed' }), /role="alert"[^>]*>[\s\S]*Couldn&#39;t load usage/);
 });
 
 // The state a user sees at rest must tell "loading", "loaded 0%", "loaded value", "unavailable" and

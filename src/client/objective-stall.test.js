@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
-import { t, tc, setLocale } from './i18n.js';
+import { getLocale, t, tc, setLocale } from './i18n.js';
 
 // Execute the production error branch without chat-ui's boot-time network/DOM
 // imports. Browser verification covers the rendered Retry control and spinner.
@@ -16,12 +16,12 @@ function client() {
   thinkingPreview: 'Thinking', processExited: false, pendingCardsUpdate: true };
   const tab = { chatState: cs, status: 'streaming' };
   const progressLog = [];
-  const env = { cs, tab, state: { chatState: other }, t, tc, progressLog,
+  const env = { cs, tab, state: { chatState: other }, getLocale, t, tc, progressLog, EFFORT_LEVELS: ['low', 'medium', 'high', 'max'],
     appendProgressLog(_cs, entry) { progressLog.push(entry); }, notifyObjectiveStatusChanged() {},
   };
   vm.createContext(env);
   for (const name of ['objectiveIsStreaming', 'computeTabStatus', 'providerLabelFor',
-    'objectiveErrorCategory', 'objectiveErrorMessage', 'objectiveRetryBannerText']) {
+    'objectiveErrorCategory', 'objectiveErrorMessage', 'latestObjectiveMessage', 'objectiveRetryBannerText']) {
     const start = source.indexOf(`function ${name}(`);
     assert.notEqual(start, -1);
     vm.runInContext(source.slice(start, source.indexOf('\n}', start) + 2), env);
@@ -53,6 +53,26 @@ test('stall error replaces empty typing bubble and stops only the owning tab', (
   h.state.chatState = h.cs;
   assert.equal(h.objectiveIsStreaming(), false, 'returning to failed tab enables Retry');
 });
+
+for (const [locale, level, duration, hint] of [
+  ['en', 'Max', '40 minutes', 'lower effort'],
+  ['uk', 'Максимальний', '40 хвилин', 'нижчий рівень зусиль'],
+  ['zh', '最高', '40分钟', '较低的推理强度'],
+  ['es', 'Máximo', '40 minutos', 'esfuerzo menor'],
+]) {
+  test(`the failed chat shows the actual effort, limit and retry hint in ${locale}`, t => {
+    setLocale(locale);
+    t.after(() => setLocale('en'));
+    for (const reason of ['turn-deadline', 'stream-stalled', 'stream-idle-timeout']) {
+      const h = client();
+      h.handleError({ reason, provider: 'claude', effort: 'max', limitMs: 2400000 });
+      const message = h.cs.messages.at(-1);
+      assert.equal(message.role, 'system');
+      for (const part of [level, duration, hint]) assert.ok(message.content.includes(part), message.content);
+      assert.equal(h.cs.retryable, true);
+    }
+  });
+}
 
 test('error preserves partial text and proposal cards while ending their streaming state', () => {
   const h = client();

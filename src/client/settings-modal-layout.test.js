@@ -34,6 +34,16 @@ test('the title and the tab strip are fixed rows of the panel', () => {
   assert.match(ruleBody(/\n\s*#settings-modal \.modal-tabs/), /flex:\s*none/);
 });
 
+// (TPT9539) Eight tabs do not fit one line in a narrow window or in Ukrainian or Spanish: the
+// strip wraps whole tab names onto another line, never one name over two lines, and never runs
+// past the panel edge (the panel clips).
+test('the tab strip wraps whole tab names instead of overflowing the panel', () => {
+  const strip = ruleBody(/\n\s*#settings-modal \.modal-tabs/);
+  assert.match(strip, /flex-wrap:\s*wrap/);
+  assert.doesNotMatch(strip, /overflow/);
+  assert.match(ruleBody(/\n\s*#settings-modal \.modal-tab-btn/), /white-space:\s*nowrap/);
+});
+
 test('each tab pane fills the rest of the panel and is the scroll region', () => {
   const body = ruleBody(/\n\s*\.settings-body/);
   assert.match(body, /flex:\s*1 1 auto/);
@@ -65,7 +75,7 @@ test('every Settings tab pane is a direct child of the panel, after the tab stri
     const tabs = children.findIndex(el => el.classList.contains('modal-tabs'));
     assert.ok(tabs > children.findIndex(el => el.classList.contains('settings-title')), 'title precedes the tab strip');
     const panes = children.filter(el => el.classList.contains('modal-tab-panel'));
-    assert.deepEqual(panes.map(el => el.dataset.tab), ['general', 'voice', 'workflow', 'memory', 'vcs']);
+    assert.deepEqual(panes.map(el => el.dataset.tab), ['general', 'agents', 'presets', 'voice', 'notifications', 'workflow', 'memory', 'vcs']);
     for (const pane of panes) {
       assert.ok(pane.classList.contains('settings-body'), `${pane.dataset.tab} pane carries .settings-body`);
       assert.ok(children.indexOf(pane) > tabs, `${pane.dataset.tab} pane follows the tab strip`);

@@ -234,3 +234,21 @@ test('buildAttachmentRefsBlock: round-trips through stripSpecCommentHeader when 
   const body = buildSpecCommentBody(spec, 'en') + buildAttachmentRefsBlock([], [], 'en');
   assert.strictEqual(stripSpecCommentHeader(body), spec);
 });
+
+test('missingSourceRefsBlock: an objective or description built to stall the source search is read in linear time', () => {
+  // The patterns these readers replaced searched the rest of the text again from every "![",
+  // "](" or "(", or trimmed a long run of trailing punctuation from every one of its characters:
+  // about two and a half minutes on each of these. The readers take a few milliseconds. The
+  // budget sits far from both.
+  const dots = `https://a${'.'.repeat(600000)}b`;
+  const titled = `![a](x${' "](y)'.repeat(250000)})`;
+  const started = process.hrtime.bigint();
+  assert.strictEqual(missingSourceRefsBlock('!['.repeat(350000), [], 'en'), '');
+  assert.strictEqual(missingSourceRefsBlock('', [']('.repeat(450000)], 'en'), '');
+  assert.strictEqual(missingSourceRefsBlock(dots, [], 'en'), `\n\n### Source material\n\n- ${dots}`);
+  assert.strictEqual(missingSourceRefsBlock(`https://a${')'.repeat(200000)}`, [], 'en'), '\n\n### Source material\n\n- https://a');
+  assert.strictEqual(missingSourceRefsBlock(titled, [], 'en'), `\n\n### Source material\n\n- ${titled}`);
+  assert.strictEqual(missingSourceRefsBlock(titled, [titled], 'en'), '');
+  const elapsed = Number(process.hrtime.bigint() - started) / 1e6;
+  assert.ok(elapsed < 3000, `reading the texts took ${elapsed.toFixed(0)} ms`);
+});

@@ -18,6 +18,7 @@ import { FILE_ACCEPT, uploadAttachmentFile } from './file-attach.js';
 import { escapeAttr, insertAtCursor, showToast } from './utils.js';
 import { api } from './api-client.js';
 import { fileRefFromHref } from './task-chat-model.js';
+import { findAttachmentLinks } from './attachment-markup.js';
 import { openImageLightbox } from './image-lightbox.js';
 
 // (TPT280) Shared 12px chevron caret for the composer's File and Import dropdown triggers —
@@ -79,12 +80,13 @@ export function closeOpenEmbedMenu({ detachedOnly = false } = {}) {
   cleanup();
 }
 
-// (TPT9484) The composer's Import… menu (import-menu.js) holds this same slot: one of the two menus
-// is open at a time — opening either closes the other — and every close above reaches it too.
-// `cleanup` closes that menu and drops its listeners; closeOpenEmbedMenu() runs it once.
+// File, Import and the Objective model picker share one open menu. The returned release
+// function clears the slot when a menu closes itself through its own controls.
 export function holdOpenMenu(trigger, cleanup) {
   closeOpenEmbedMenu();
-  openMenuState = { trigger, cleanup };
+  const entry = { trigger, cleanup };
+  openMenuState = entry;
+  return () => { if (openMenuState === entry) openMenuState = null; };
 }
 
 // (TPT9346) Where a reference goes in. A host passes the textarea, or a function returning it when
@@ -395,9 +397,6 @@ export function attachFileDrop(zone, target, { imageOpts = {}, fileOpts = {}, on
 // thumbnail is a button: a click, Enter or Space shows the image full size in the image preview,
 // with the text left as it is.
 
-// A Markdown link or image, `[label](url)` / `![label](url)`. The label may carry `\]` escapes (the
-// artifact rows escape brackets in file names); a link title is allowed and ignored.
-const STRIP_REF_RE = /(!?)\[((?:\\.|[^\]\\\n])*)\]\(\s*<?([^()\s<>]+)>?(?:\s+"[^"\n]*")?\s*\)/g;
 // A Trello card's image loaded into the objective composer (task-board.js trelloImageProxyUrl()).
 const TRELLO_IMAGE_RE = /^\/api\/trello\/image-proxy\?url=[^\s#]+$/;
 // The artifact picker's label: `<file name> · r<revision>`.
@@ -417,14 +416,18 @@ function isOwnBlobUrl(url, origin) {
 // `revision` read from the picker's label). `key` is the attachment's address, the same-origin one
 // for an upload, so every reference to one attachment is one entry; `ranges` holds the
 // [start, end) offsets of each. `name` is the label as written (none for a pasted image's `img`).
-// Other links — web pages, project paths — are not attachments.
+// Other links — web pages, project paths — are not attachments. The references are Markdown links
+// and images, `[label](url)` / `![label](url)`, read by findAttachmentLinks() (attachment-markup.js)
+// in time linear in the text: the strip reads a teammate's description on every edit and pointer
+// move. The label may carry `\]` escapes (the artifact rows escape brackets in file names); a link
+// title is allowed and ignored.
 export function attachmentRefs(text, { origin = globalThis.location?.origin } = {}) {
   const source = typeof text === 'string' ? text : '';
   if (!source.includes('](')) return [];
   const byKey = new Map();
-  for (const match of source.matchAll(STRIP_REF_RE)) {
-    const [whole, bang, rawLabel, url] = match;
-    const label = rawLabel.replace(/\\(.)/g, '$1').trim();
+  for (const link of findAttachmentLinks(source)) {
+    const { image: bang, url } = link;
+    const label = link.label.replace(/\\(.)/g, '$1').trim();
     let entry = null;
     if (bang && isOwnBlobUrl(url, origin)) {
       entry = { key: url, kind: 'image', src: url, pending: true };
@@ -444,7 +447,7 @@ export function attachmentRefs(text, { origin = globalThis.location?.origin } = 
       }
     }
     if (!entry) continue;
-    const range = [match.index, match.index + whole.length];
+    const range = [link.index, link.end];
     const known = byKey.get(entry.key);
     if (known) {
       known.ranges.push(range);
@@ -515,11 +518,11 @@ const STRIP_IMAGE_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentCol
 // without an `input` event (clearing it after a send) calls this again. Hidden while the text
 // references nothing; the × buttons go while the field is disabled or read-only, an image tile
 // still opens its preview.
-export function renderAttachmentStrip(textarea, { container = null } = {}) {
+export function renderAttachmentStrip(textarea, { container = null, onOpenFile = null } = {}) {
   if (!textarea?.ownerDocument) return null;
   let st = _strips.get(textarea);
   if (!st) {
-    st = createStrip(textarea);
+    st = createStrip(textarea, onOpenFile);
     _strips.set(textarea, st);
   }
   if (container) {
@@ -533,12 +536,12 @@ export function renderAttachmentStrip(textarea, { container = null } = {}) {
   return st.strip;
 }
 
-function createStrip(textarea) {
+function createStrip(textarea, onOpenFile) {
   const strip = textarea.ownerDocument.createElement('div');
   strip.className = 'attachment-strip';
   strip.setAttribute('role', 'list');
   strip.hidden = true;
-  const st = { textarea, strip, tiles: new Map(), entries: [], value: null, hoverKey: null, pointer: null, frame: 0, layout: null };
+  const st = { textarea, strip, onOpenFile, tiles: new Map(), entries: [], value: null, hoverKey: null, pointer: null, frame: 0, layout: null };
   textarea.addEventListener('input', () => reconcileStrip(st));
   textarea.addEventListener('focus', () => { if (textarea.value !== st.value) reconcileStrip(st); });
   textarea.addEventListener('mousemove', (e) => {
@@ -631,7 +634,8 @@ function createTile(st, entry) {
     const icon = doc.createElement('span');
     icon.className = 'attachment-tile-icon';
     icon.innerHTML = entry.artifact ? STRIP_ARTIFACT_SVG : STRIP_FILE_SVG;
-    const text = doc.createElement('span');
+    const text = doc.createElement(st.onOpenFile ? 'button' : 'span');
+    if (st.onOpenFile) text.type = 'button';
     text.className = 'attachment-tile-text';
     const name = doc.createElement('span');
     name.className = 'attachment-tile-name';
@@ -649,6 +653,7 @@ function createTile(st, entry) {
   // A click anywhere on an image tile but its × — or Enter or Space on its button — previews it.
   tile.addEventListener('click', () => {
     if (image) previewStripImage(st, tile.dataset.key, preview);
+    else if (st.onOpenFile) st.onOpenFile(tile.dataset.key, tile.title);
     else selectStripAttachment(st, tile.dataset.key);
   });
   return tile;

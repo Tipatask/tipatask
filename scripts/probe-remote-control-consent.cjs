@@ -37,12 +37,16 @@ Module._load = function (request, parent, isMain) {
 require('../main/ipc/api-router').registerApiHandlers();
 Module._load = load;
 const template = fs.readFileSync(path.join(root, 'src/client/template.html'), 'utf8');
-const start = template.lastIndexOf('<section', template.indexOf('id="settings-remote-control-title"'));
-const row = template.slice(start, template.indexOf('</section>', start) + 10);
+// The remote-control row alone (it shares General ▸ This device with the performance-log
+// row), under that section's title.
+const rowStart = template.lastIndexOf('<div', template.indexOf('id="settings-remote-control-row"'));
+const noticeEnd = template.indexOf('</div>', template.indexOf('id="settings-remote-control-notice"')) + '</div>'.length;
+const row = '<section class="settings-section"><h3 class="settings-section-title" id="settings-device-title"></h3>'
+  + template.slice(rowStart, template.indexOf('</div>', noticeEnd) + '</div>'.length) + '</section>';
 const entry = `import { initRemoteControlSettings, populateRemoteControlSettings } from ${JSON.stringify(path.join(root, 'src/client/remote-control-settings.js'))};
 import { t, setLocale } from ${JSON.stringify(path.join(root, 'src/client/i18n.js'))};
 import ${JSON.stringify(path.join(root, 'src/client/styles.css'))};
-window.probe = { populate: populateRemoteControlSettings, locale: value => { setLocale(value); for (const name of ['title','label','scope','hint']) document.getElementById('settings-remote-control-' + name).textContent = t('settings.remoteControl.' + name); } };
+window.probe = { populate: populateRemoteControlSettings, locale: value => { setLocale(value); document.getElementById('settings-device-title').textContent = t('settings.sectionDevice'); for (const name of ['label','hint']) document.getElementById('settings-remote-control-' + name).textContent = t('settings.remoteControl.' + name); } };
 window.probe.locale('en'); initRemoteControlSettings(); populateRemoteControlSettings();`;
 require('esbuild').buildSync({ stdin: { contents: entry, resolveDir: root }, outfile: path.join(scratch, 'ui.js'), bundle: true, platform: 'browser' });
 fs.writeFileSync(path.join(scratch, 'index.html'), `<!doctype html><html lang="en"><head><link rel="stylesheet" href="ui.css"></head><body style="padding:40px"><main style="max-width:680px;margin:auto"><h1>Project settings</h1><p>Isolated local consent verification</p>${row}</main><script src="ui.js"></script></body></html>`);

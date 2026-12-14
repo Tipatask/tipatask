@@ -12,7 +12,10 @@ const { execFileSync } = require('node:child_process');
 process.env.TIPATASK_USER_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'tipatask-pc-userdata-'));
 const { readAccount } = require('./account-store');
 
-const { migrateFromLegacy, readProjectConfig, writeProjectConfig, writeProjectMcpConfig, writeProjectClaudeMcpApproval, PI_MAX_MODELS, PI_PROVIDERS, PI_DEFAULT_PROVIDER, PI_CUSTOM_PROVIDER, PI_CUSTOM_APIS, PI_CUSTOM_DEFAULT_API, normalizePiProvider, normalizePiBaseUrl, normalizePiApi, isPiCustomEntry, piProviderEnv, piKeyEnvVars, piConfiguredModelIds, sanitizePiModels, readPiEntries, piDefaultEntry, piEntryForModel, recordLastUsedAgent, buildAgentsConfigPatch, summarizeAgents, rendererProjectConfig, rendererPiModels, mergeRendererProjectConfig } = require('./project-config');
+const { migrateFromLegacy, readProjectConfig, writeProjectConfig, writeProjectMcpConfig, writeProjectClaudeMcpApproval, PI_MAX_MODELS, PI_PROVIDERS, PI_DEFAULT_PROVIDER, PI_CUSTOM_PROVIDER, PI_CUSTOM_APIS, PI_CUSTOM_DEFAULT_API, normalizePiProvider, normalizePiBaseUrl, normalizePiApi, isPiCustomEntry, piProviderEnv, piKeyEnvVars, piConfiguredModelIds, sanitizePiModels, readPiEntries, piDefaultEntry, piEntryForModel, recordLastUsedAgent, buildAgentsConfigPatch, summarizeAgents, rendererProjectConfig, rendererPiModels, mergeRendererProjectConfig, readLegacyPiKey, readAssemblyaiKey, piRowApiKey, readVoiceSettings, migrateLegacyApiToken } = require('./project-config');
+
+// (TPT9585) config.json rows carry no `apiKey`: writeProjectConfig() keeps keys in the project key store.
+const withoutKeys = (rows) => rows.map(({ apiKey, ...rest }) => rest);
 
 test('plain Node project config import never loads the Electron package', () => {
   const modulePath = require.resolve('./project-config');
@@ -274,11 +277,13 @@ test('recordLastUsedAgent: pi moves the matching row to index 0, preserving ever
   });
 
   recordLastUsedAgent(root, 'pi', 'm2');
-  assert.deepStrictEqual(readProjectConfig(root).PI_MODELS, [
+  const reordered = [
     { model: 'm2', apiKey: 'k2' },
     { model: 'm0', apiKey: 'k0' },
     { model: 'm1', apiKey: 'k1' },
-  ]);
+  ];
+  assert.deepStrictEqual(readProjectConfig(root).PI_MODELS, withoutKeys(reordered));
+  assert.deepStrictEqual(readPiEntries(readProjectConfig(root)), reordered, 'every key stays with its row');
 });
 
 test('recordLastUsedAgent: pi row already at index 0 is a no-op write', (t) => {
@@ -301,7 +306,8 @@ test('recordLastUsedAgent: pi model absent from PI_MODELS leaves PI_MODELS byte-
   assert.strictEqual(recordLastUsedAgent(root, 'pi', 'unknown-model'), true);
   const cfg = readProjectConfig(root);
   assert.strictEqual(cfg.LAST_AGENT, 'pi');
-  assert.deepStrictEqual(cfg.PI_MODELS, rows, 'unknown model id must never fabricate or reorder a row');
+  assert.deepStrictEqual(cfg.PI_MODELS, withoutKeys(rows), 'unknown model id must never fabricate or reorder a row');
+  assert.deepStrictEqual(readPiEntries(cfg), rows);
   assert.strictEqual(cfg.PI_MODEL, undefined, 'must not create a legacy flat key alongside a real PI_MODELS array');
 });
 
@@ -318,9 +324,10 @@ test('recordLastUsedAgent: pi reorder survives a malformed row (blank apiKey) in
 
   recordLastUsedAgent(root, 'pi', 'm1');
   assert.deepStrictEqual(readProjectConfig(root).PI_MODELS, [
-    { model: 'm1', apiKey: '' },
-    { model: 'm0', apiKey: 'k0' },
+    { model: 'm1' },
+    { model: 'm0' },
   ], 'raw reorder must not run the malformed row through the sanitizer');
+  assert.deepStrictEqual(readPiEntries(readProjectConfig(root)), [{ model: 'm0', apiKey: 'k0' }]);
 });
 
 test('recordLastUsedAgent: legacy flat-PI_MODEL project (no PI_MODELS array) updates the flat field', (t) => {
@@ -331,7 +338,8 @@ test('recordLastUsedAgent: legacy flat-PI_MODEL project (no PI_MODELS array) upd
   recordLastUsedAgent(root, 'pi', 'new-model');
   const cfg = readProjectConfig(root);
   assert.strictEqual(cfg.PI_MODEL, 'new-model');
-  assert.strictEqual(cfg.OPENROUTER_API_KEY, 'sk-only-key', 'the single legacy key is left alone');
+  assert.strictEqual(cfg.OPENROUTER_API_KEY, undefined, 'the key never stays in config.json');
+  assert.strictEqual(readLegacyPiKey(cfg), 'sk-only-key', 'the single legacy key is left alone');
   assert.strictEqual(cfg.PI_MODELS, undefined, 'must not fabricate an array for a legacy project');
 });
 
@@ -720,7 +728,7 @@ test('a deepseek row round-trips through a real config.json write and read', (t)
   initConfig(root, { PI_MODELS: rows });
 
   const onDisk = JSON.parse(fs.readFileSync(configPath(root), 'utf8'));
-  assert.deepEqual(onDisk.PI_MODELS, rows, 'provider is written to disk only on the deepseek row');
+  assert.deepEqual(onDisk.PI_MODELS, withoutKeys(rows), 'provider is written to disk only on the deepseek row');
 
   const cfg = readProjectConfig(root);
   assert.deepEqual(readPiEntries(cfg), rows);
@@ -747,10 +755,12 @@ test('recordLastUsedAgent moves a deepseek row to index 0 without dropping its p
 
   assert.strictEqual(recordLastUsedAgent(root, 'pi', 'deepseek-v4-flash'), true);
   const cfg = readProjectConfig(root);
-  assert.deepEqual(cfg.PI_MODELS, [
+  const reordered = [
     { model: 'deepseek-v4-flash', apiKey: 'sk-ds', provider: 'deepseek' },
     { model: 'openrouter/anthropic/claude-sonnet-4.5', apiKey: 'sk-or' },
-  ]);
+  ];
+  assert.deepEqual(cfg.PI_MODELS, withoutKeys(reordered));
+  assert.deepEqual(readPiEntries(cfg), reordered);
   assert.equal(piProviderEnv(piDefaultEntry(cfg)).provider, 'deepseek');
 });
 
@@ -811,7 +821,7 @@ test('a row for every provider round-trips through the save path, config.json an
     writeProjectConfig(root, buildAgentsConfigPatch({}, { taskAgent: 'pi', availableAgents: ['pi'], piModels: [row] }));
 
     const onDisk = JSON.parse(fs.readFileSync(configPath(root), 'utf8'));
-    assert.deepEqual(onDisk.PI_MODELS, [row], `${id}: on-disk row (provider written only when non-default)`);
+    assert.deepEqual(onDisk.PI_MODELS, withoutKeys([row]), `${id}: on-disk row (provider written only when non-default)`);
     const entry = piEntryForModel(readProjectConfig(root), `${id}-MODEL`);
     assert.deepEqual(entry, row, `${id}: read-side row`);
     assert.deepEqual(piProviderEnv(entry), { provider: id, envKey: meta.envKey, keyRequired: meta.keyRequired }, `${id}: provider env`);
@@ -829,6 +839,23 @@ test('sanitizePiModels normalizes a new provider id and still falls back to open
     [{ model: 'x/y', apiKey: 'k' }],
     'an unknown id becomes an OpenRouter row (no stored provider)',
   );
+});
+
+// (TPT9574) Pi 1.0.3 renamed azure-openai-responses to azure; a row saved before keeps its provider.
+test('a row saved under a provider id Pi renamed reads and saves under the new id', (t) => {
+  assert.equal(normalizePiProvider('azure-openai-responses'), 'azure');
+  assert.equal(normalizePiProvider(' Azure-OpenAI-Responses '), 'azure');
+  assert.equal(Object.prototype.hasOwnProperty.call(PI_PROVIDERS, 'azure-openai-responses'), false);
+  for (const name of ['constructor', '__proto__', 'toString']) assert.equal(normalizePiProvider(name), PI_DEFAULT_PROVIDER, name);
+  const legacy = { model: 'gpt-6.2-sol', apiKey: 'az-key', provider: 'azure-openai-responses' };
+  assert.deepEqual(sanitizePiModels([legacy]), [{ ...legacy, provider: 'azure' }]);
+  const root = makeRoot();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.dirname(configPath(root)), { recursive: true });
+  fs.writeFileSync(configPath(root), JSON.stringify({ TASK_AGENT: 'pi', PI_MODELS: [legacy] }));
+  const entry = piEntryForModel(readProjectConfig(root), 'gpt-6.2-sol');
+  assert.deepEqual(piProviderEnv(entry), { provider: 'azure', envKey: 'AZURE_OPENAI_API_KEY', keyRequired: true });
+  assert.deepEqual(piKeyEnvVars(entry), { AZURE_OPENAI_API_KEY: 'az-key' });
 });
 
 test('a key-optional provider row persists without a key; a key-required one is still dropped', () => {
@@ -854,7 +881,7 @@ test('a keyless Bedrock row round-trips through config.json, counts as configure
   writeProjectConfig(root, buildAgentsConfigPatch({}, { taskAgent: 'pi', availableAgents: ['pi'], piModels: [row] }));
 
   const cfg = readProjectConfig(root);
-  assert.deepEqual(cfg.PI_MODELS, [row]);
+  assert.deepEqual(cfg.PI_MODELS, withoutKeys([row]));
   assert.deepEqual(readPiEntries(cfg), [row]);
   assert.deepEqual(piConfiguredModelIds(cfg), ['us.anthropic.claude-sonnet-4']);
   assert.deepEqual(piKeyEnvVars(piDefaultEntry(cfg)), {}, 'an empty key must never be exported');
@@ -957,7 +984,7 @@ test('a custom row round-trips through config.json with and without a key', (t) 
   writeProjectConfig(root, buildAgentsConfigPatch({}, { taskAgent: 'pi', availableAgents: ['pi'], piModels: [keyed, keyless] }));
 
   const cfg = readProjectConfig(root);
-  assert.deepEqual(cfg.PI_MODELS, [keyed, keyless]);
+  assert.deepEqual(cfg.PI_MODELS, withoutKeys([keyed, keyless]));
   assert.deepEqual(readPiEntries(cfg), [keyed, keyless]);
   // piEntryForModel hands back the whole row, baseUrl/api included — spawn code needs them.
   assert.deepEqual(piEntryForModel(cfg, ' GPT-4O-MINI '), keyed);
@@ -981,7 +1008,8 @@ test('recordLastUsedAgent moves a custom row to index 0 without dropping its bas
   const custom = { model: 'qwen3-coder', apiKey: '', provider: 'custom', baseUrl: OLLAMA, api: 'openai-responses' };
   initConfig(root, { PI_MODELS: [{ model: 'a/b', apiKey: 'k' }, custom] });
   assert.equal(recordLastUsedAgent(root, 'pi', 'qwen3-coder'), true);
-  assert.deepEqual(readProjectConfig(root).PI_MODELS, [custom, { model: 'a/b', apiKey: 'k' }]);
+  assert.deepEqual(readProjectConfig(root).PI_MODELS, withoutKeys([custom, { model: 'a/b', apiKey: 'k' }]));
+  assert.deepEqual(readPiEntries(readProjectConfig(root)), [custom, { model: 'a/b', apiKey: 'k' }]);
 });
 
 test('model-id de-dupe is id-only across providers, custom included', () => {
@@ -1040,7 +1068,8 @@ test('tools:false reaches the renderer DTO and survives a Settings save through 
   assert.strictEqual(Object.hasOwn(safe[1], 'tools'), false);
   writeProjectConfig(root, buildAgentsConfigPatch(cfg, { taskAgent: 'pi', availableAgents: ['pi'], piModels: safe }));
   const back = readProjectConfig(root);
-  assert.deepEqual(back.PI_MODELS, cfg.PI_MODELS, 'the saved key is kept and tools:false is not dropped');
+  assert.deepEqual(back.PI_MODELS, withoutKeys(cfg.PI_MODELS), 'tools:false is not dropped');
+  assert.deepEqual(readPiEntries(back), cfg.PI_MODELS, 'the saved key is kept');
   assert.deepEqual(piEntryForModel(back, 'recraft-v3'), row);
 });
 
@@ -1078,4 +1107,269 @@ test('rendererProjectConfig reports hasApiToken from the account store', (t) => 
   const safe = rendererProjectConfig(readProjectConfig(root));
   assert.strictEqual(safe.hasApiToken, true);
   assert.ok(!Object.hasOwn(safe, 'API_TOKEN'));
+});
+
+// ── (TPT9585) API keys live in the project key store, never in config.json ──────────
+
+const keyStoreFile = () => path.join(process.env.TIPATASK_USER_DATA, '.tipatask-project-keys.json');
+
+function assertNoKeys(text, keys, where) {
+  for (const key of keys) assert.ok(!text.includes(key), `${where} must not contain ${key}`);
+}
+
+test('writeProjectConfig keeps every API key out of config.json; the readers return them from the key store', (t) => {
+  const root = makeRoot();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const rows = [
+    { model: 'openrouter/a/b', apiKey: 'sk-or-store-1' },
+    { model: 'deepseek-v4', apiKey: 'sk-ds-store-1', provider: 'deepseek' },
+  ];
+  const written = writeProjectConfig(root, {
+    API_BASE_URL: 'https://keys.example.test', API_PROJECT_ID: '41', voicePreset: 'assemblyai',
+    PI_MODELS: rows, ASSEMBLYAI_API_KEY: 'aai-store-1',
+  });
+
+  const text = fs.readFileSync(configPath(root), 'utf8');
+  assertNoKeys(text, ['sk-or-store-1', 'sk-ds-store-1', 'aai-store-1', 'apiKey', 'ASSEMBLYAI_API_KEY'], 'config.json');
+  assert.deepEqual(JSON.parse(text), written, 'writeProjectConfig returns the config it wrote');
+  const store = fs.readFileSync(keyStoreFile(), 'utf8');
+  for (const key of ['sk-or-store-1', 'sk-ds-store-1', 'aai-store-1']) assert.ok(store.includes(key), key);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(keyStoreFile()).mode & 0o777, 0o600);
+
+  const cfg = readProjectConfig(root);
+  assert.deepEqual(readPiEntries(cfg), rows);
+  assert.equal(piDefaultEntry(cfg).apiKey, 'sk-or-store-1');
+  assert.deepEqual(piKeyEnvVars(piEntryForModel(cfg, ' DEEPSEEK-V4 ')), { DEEPSEEK_API_KEY: 'sk-ds-store-1' });
+  assert.equal(piRowApiKey(cfg, cfg.PI_MODELS[1]), 'sk-ds-store-1');
+  assert.equal(readAssemblyaiKey(cfg), 'aai-store-1');
+  assert.equal(readVoiceSettings(root).assemblyaiApiKey, 'aai-store-1');
+  const safe = rendererProjectConfig(cfg);
+  assert.equal(safe.hasAssemblyaiKey, true);
+  assert.deepEqual(safe.PI_MODELS.map((row) => row.hasApiKey), [true, true]);
+  assertNoKeys(JSON.stringify(safe), ['sk-or-store-1', 'sk-ds-store-1', 'aai-store-1'], 'the renderer DTO');
+});
+
+test('a config.json that still holds keys hands them to the store on first read and keeps working', (t) => {
+  const root = makeRoot();
+  const legacyRoot = makeRoot();
+  t.after(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(legacyRoot, { recursive: true, force: true });
+  });
+  fs.mkdirSync(path.dirname(configPath(root)), { recursive: true });
+  fs.writeFileSync(configPath(root), JSON.stringify({
+    API_BASE_URL: 'https://moved.example.test', API_PROJECT_ID: '45', theme: 'dusk', TASK_AGENT: 'pi',
+    PI_MODELS: [{ model: 'openrouter/x/y', apiKey: 'sk-inline-or' }, { model: 'gpt-5', apiKey: 'sk-inline-oa', provider: 'openai' }],
+    ASSEMBLYAI_API_KEY: 'aai-inline',
+  }, null, 2));
+
+  const cfg = readProjectConfig(root);
+  const text = fs.readFileSync(configPath(root), 'utf8');
+  assertNoKeys(text, ['sk-inline-or', 'sk-inline-oa', 'aai-inline', 'apiKey', 'ASSEMBLYAI_API_KEY'], 'the rewritten config.json');
+  assert.deepEqual(JSON.parse(text), {
+    API_BASE_URL: 'https://moved.example.test', API_PROJECT_ID: '45', theme: 'dusk', TASK_AGENT: 'pi',
+    PI_MODELS: [{ model: 'openrouter/x/y' }, { model: 'gpt-5', provider: 'openai' }],
+  }, 'everything but the keys is kept');
+  assert.equal(Object.hasOwn(cfg, 'ASSEMBLYAI_API_KEY'), false);
+  // A Pi start and a transcription still authenticate.
+  assert.deepEqual(piKeyEnvVars(piDefaultEntry(cfg)), { OPENROUTER_API_KEY: 'sk-inline-or' });
+  assert.deepEqual(piKeyEnvVars(piEntryForModel(cfg, 'gpt-5')), { OPENAI_API_KEY: 'sk-inline-oa' });
+  assert.equal(readVoiceSettings(root).assemblyaiApiKey, 'aai-inline');
+
+  // The pre-C1121 flat pair moves the same way.
+  fs.mkdirSync(path.dirname(configPath(legacyRoot)), { recursive: true });
+  fs.writeFileSync(configPath(legacyRoot), JSON.stringify({ PI_MODEL: 'old/model', OPENROUTER_API_KEY: 'sk-flat' }));
+  const legacy = readProjectConfig(legacyRoot);
+  assertNoKeys(fs.readFileSync(configPath(legacyRoot), 'utf8'), ['sk-flat', 'OPENROUTER_API_KEY'], 'the rewritten legacy config.json');
+  assert.equal(legacy.PI_MODEL, 'old/model');
+  assert.equal(readLegacyPiKey(legacy), 'sk-flat');
+  assert.deepEqual(piConfiguredModelIds(legacy), ['old/model']);
+  assert.equal(rendererPiModels(legacy)[0].hasApiKey, true);
+});
+
+test('when the key store cannot take the keys, config.json is left unchanged and its keys stay in use', (t) => {
+  const root = makeRoot();
+  const previous = process.env.TIPATASK_USER_DATA;
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'tipatask-pc-broken-store-'));
+  process.env.TIPATASK_USER_DATA = userData;
+  t.after(() => {
+    process.env.TIPATASK_USER_DATA = previous;
+    fs.rmSync(userData, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  // A directory where the store file belongs: unreadable, so it is never replaced.
+  fs.mkdirSync(path.join(userData, '.tipatask-project-keys.json'));
+  t.mock.method(console, 'warn', () => {});
+  const raw = JSON.stringify({
+    API_BASE_URL: 'https://stuck.example.test', API_PROJECT_ID: '46',
+    PI_MODELS: [{ model: 'a/b', apiKey: 'sk-stuck' }], ASSEMBLYAI_API_KEY: 'aai-stuck',
+  }, null, 2) + '\n';
+  fs.mkdirSync(path.dirname(configPath(root)), { recursive: true });
+  fs.writeFileSync(configPath(root), raw);
+
+  const cfg = readProjectConfig(root);
+  assert.equal(fs.readFileSync(configPath(root), 'utf8'), raw, 'config.json keeps its keys');
+  assert.equal(piDefaultEntry(cfg).apiKey, 'sk-stuck');
+  assert.equal(readVoiceSettings(root).assemblyaiApiKey, 'aai-stuck');
+
+  assert.throws(() => writeProjectConfig(root, { ...cfg, ASSEMBLYAI_API_KEY: 'aai-new' }), { code: 'KEY_STORE_WRITE_FAILED' });
+  assert.equal(fs.readFileSync(configPath(root), 'utf8'), raw, 'a write naming a key it cannot store never reaches config.json');
+});
+
+test('Settings saves keep keys in the store: preserve, replace, drop a row and clear', (t) => {
+  const root = makeRoot();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  writeProjectConfig(root, {
+    API_BASE_URL: 'https://settings.example.test', API_PROJECT_ID: '47',
+    PI_MODELS: [{ model: 'a/b', apiKey: 'sk-1' }, { model: 'c/d', apiKey: 'sk-2' }],
+  });
+
+  // The renderer only ever sees credentialRefs; the save resolves them from the store.
+  let existing = readProjectConfig(root);
+  let dto = rendererProjectConfig(existing);
+  writeProjectConfig(root, mergeRendererProjectConfig(existing, {
+    PI_MODELS: [dto.PI_MODELS[0], { ...dto.PI_MODELS[1], apiKeyAction: 'replace', apiKey: 'sk-2b' }],
+    assemblyaiKey: { action: 'replace', value: 'aai-1' },
+  }));
+  assertNoKeys(fs.readFileSync(configPath(root), 'utf8'), ['sk-1', 'sk-2b', 'aai-1'], 'config.json');
+  existing = readProjectConfig(root);
+  assert.deepEqual(readPiEntries(existing), [{ model: 'a/b', apiKey: 'sk-1' }, { model: 'c/d', apiKey: 'sk-2b' }]);
+  assert.equal(readVoiceSettings(root).assemblyaiApiKey, 'aai-1');
+  assertNoKeys(fs.readFileSync(keyStoreFile(), 'utf8'), ['sk-2"'], 'the store after a replace');
+
+  // Dropping a row drops its key; clearing the AssemblyAI key removes it.
+  dto = rendererProjectConfig(existing);
+  writeProjectConfig(root, mergeRendererProjectConfig(existing, {
+    PI_MODELS: [dto.PI_MODELS[0]], assemblyaiKey: { action: 'clear' },
+  }));
+  existing = readProjectConfig(root);
+  assert.deepEqual(readPiEntries(existing), [{ model: 'a/b', apiKey: 'sk-1' }]);
+  assert.equal(readVoiceSettings(root).assemblyaiApiKey, null);
+  assert.equal(rendererProjectConfig(existing).hasAssemblyaiKey, false);
+  assertNoKeys(fs.readFileSync(keyStoreFile(), 'utf8'), ['sk-2b', 'aai-1'], 'the store after a drop and a clear');
+
+  // Turning Pi off with clearPiModels removes the rest.
+  writeProjectConfig(root, buildAgentsConfigPatch(existing, { taskAgent: 'claude', availableAgents: ['claude'], clearPiModels: true }));
+  assert.deepEqual(readPiEntries(readProjectConfig(root)), []);
+  assertNoKeys(fs.readFileSync(keyStoreFile(), 'utf8'), ['sk-1'], 'the store after Pi is turned off');
+});
+
+test('keys follow a project to its new API address and stay apart from other projects', (t) => {
+  const root = makeRoot();
+  const sameProject = makeRoot();
+  const otherProject = makeRoot();
+  t.after(() => {
+    for (const dir of [root, sameProject, otherProject]) fs.rmSync(dir, { recursive: true, force: true });
+  });
+  writeProjectConfig(root, {
+    API_BASE_URL: 'https://old.example.test', API_PROJECT_ID: '48',
+    PI_MODELS: [{ model: 'a/b', apiKey: 'sk-move' }], ASSEMBLYAI_API_KEY: 'aai-move',
+  });
+  writeProjectConfig(root, { ...readProjectConfig(root), API_BASE_URL: 'https://new.example.test' });
+  const moved = readProjectConfig(root);
+  assert.equal(piDefaultEntry(moved).apiKey, 'sk-move');
+  assert.equal(readVoiceSettings(root).assemblyaiApiKey, 'aai-move');
+
+  // Another checkout of the same API project shares them; another project never sees them.
+  writeProjectConfig(sameProject, { API_BASE_URL: 'https://new.example.test/', API_PROJECT_ID: '48', PI_MODELS: [{ model: 'a/b' }] });
+  assert.equal(piDefaultEntry(readProjectConfig(sameProject)).apiKey, 'sk-move');
+  writeProjectConfig(otherProject, { API_BASE_URL: 'https://new.example.test', API_PROJECT_ID: '49', PI_MODELS: [{ model: 'a/b' }] });
+  assert.deepEqual(readPiEntries(readProjectConfig(otherProject)), []);
+  assert.equal(readVoiceSettings(otherProject).assemblyaiApiKey, null);
+});
+
+test('migrating a legacy API token also moves the keys of the same config.json', (t) => {
+  const root = makeRoot();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.dirname(configPath(root)), { recursive: true });
+  fs.writeFileSync(configPath(root), JSON.stringify({
+    API_BASE_URL: 'https://token-and-keys.example.test', API_PROJECT_ID: '50', API_TOKEN: 'legacy-token',
+    ASSEMBLYAI_API_KEY: 'aai-with-token',
+  }));
+  assert.equal(migrateLegacyApiToken(root), true);
+  const text = fs.readFileSync(configPath(root), 'utf8');
+  assertNoKeys(text, ['legacy-token', 'aai-with-token'], 'config.json');
+  assert.equal(readVoiceSettings(root).assemblyaiApiKey, 'aai-with-token');
+});
+
+// config.js seeds most startup config.json fields into process.env. A project's API keys must never
+// become process-wide: with a working store they move out of config.json at startup, and when the
+// store cannot take them they still stay out of process.env while that project keeps using them.
+test('startup never seeds a project API key into process.env, whether or not the store can take it', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tt-key-seed-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const storeWorks of [true, false]) {
+    const root = path.join(dir, `project-${storeWorks}`);
+    const userData = path.join(dir, `user-data-${storeWorks}`);
+    fs.mkdirSync(path.join(root, '.tipatask'), { recursive: true });
+    if (!storeWorks) fs.mkdirSync(path.join(userData, '.tipatask-project-keys.json'), { recursive: true });
+    const raw = JSON.stringify({
+      TASK_BACKEND: 'api', PI_MODEL: 'old/model', OPENROUTER_API_KEY: 'sk-seed-flat', ASSEMBLYAI_API_KEY: 'aai-seed',
+      TT_SEED_PROBE: 'seeded',
+    });
+    fs.writeFileSync(path.join(root, '.tipatask', 'config.json'), raw);
+    const script = [
+      `require(${JSON.stringify(path.join(__dirname, 'config.js'))});`,
+      `const { projectEnvExtras } = require(${JSON.stringify(path.join(__dirname, 'spawn-utils.js'))});`,
+      `const { readVoiceSettings } = require(${JSON.stringify(path.join(__dirname, 'project-config.js'))});`,
+      `const root = ${JSON.stringify(root)};`,
+      `process.stdout.write(JSON.stringify({`,
+      `  probe: process.env.TT_SEED_PROBE ?? null,`,
+      `  openrouterEnv: process.env.OPENROUTER_API_KEY ?? null, assemblyaiEnv: process.env.ASSEMBLYAI_API_KEY ?? null,`,
+      `  spawnKey: projectEnvExtras(root).OPENROUTER_API_KEY ?? null, voiceKey: readVoiceSettings(root).assemblyaiApiKey,`,
+      `}));`,
+    ].join('\n');
+    const env = { ...process.env, TIPATASK_PROJECT_ROOT: root, TIPATASK_USER_DATA: userData };
+    for (const key of ['OPENROUTER_API_KEY', 'ASSEMBLYAI_API_KEY', 'TT_SEED_PROBE']) delete env[key];
+    const out = JSON.parse(execFileSync(process.execPath, ['-e', script], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'] }));
+    assert.deepEqual(out, { probe: 'seeded', openrouterEnv: null, assemblyaiEnv: null, spawnKey: 'sk-seed-flat', voiceKey: 'aai-seed' }, `store works: ${storeWorks}`);
+    const text = fs.readFileSync(path.join(root, '.tipatask', 'config.json'), 'utf8');
+    if (storeWorks) assertNoKeys(text, ['sk-seed-flat', 'aai-seed', '_API_KEY'], 'the startup project config.json');
+    else assert.equal(text, raw, 'config.json is left unchanged when the store cannot take the keys');
+  }
+});
+
+// A config.json committed from another checkout holds rows this machine has no key for. Settings
+// lists each of them, in place, as needing a key; runnable reads leave them out; and a save that
+// gives one a key keeps every row instead of dropping the rows it could not see.
+test('rows config.json holds without a key on this machine are listed for Settings, never run, and kept by a save', async (t) => {
+  const root = makeRoot();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  writeProjectConfig(root, { PI_MODELS: [{ model: 'openrouter/a/one', apiKey: 'sk-local-one' }] });
+  fs.writeFileSync(configPath(root), JSON.stringify({
+    PI_MODELS: [
+      { model: 'openrouter/a/one' },
+      { model: 'deepseek-flash', provider: 'deepseek' },
+      { model: 'us.anthropic.claude', provider: 'amazon-bedrock' },
+    ],
+  }));
+  const cfg = readProjectConfig(root);
+  assert.deepStrictEqual(readPiEntries(cfg).map((row) => row.model), ['openrouter/a/one', 'us.anthropic.claude']);
+  const dto = rendererPiModels(cfg);
+  assert.deepStrictEqual(dto.map(({ model, hasApiKey, apiKeyAction }) => ({ model, hasApiKey, apiKeyAction })), [
+    { model: 'openrouter/a/one', hasApiKey: true, apiKeyAction: 'preserve' },
+    { model: 'deepseek-flash', hasApiKey: false, apiKeyAction: 'clear' },
+    { model: 'us.anthropic.claude', hasApiKey: false, apiKeyAction: 'clear' },
+  ]);
+  assert.ok(dto.every((row) => !Object.hasOwn(row, 'apiKey')), 'the Settings rows never carry a key');
+
+  const client = await import(pathToFileURL(path.join(__dirname, '../client/agent-select.js')));
+  const { normalizePiModels, computePiSaveRows, piCredentialsMissing } = client;
+  // The provider registry Settings loads from the server (keyRequired per provider).
+  client.setPiProviders(Object.entries(PI_PROVIDERS).map(([id, meta]) => ({ id, label: meta.label, keyRequired: meta.keyRequired, supportsBaseUrl: id === PI_CUSTOM_PROVIDER })));
+  t.after(() => client.resetPiProviders());
+  assert.strictEqual(piCredentialsMissing({ availableAgents: ['pi'], piModels: dto }), true, 'Settings asks for the missing key');
+  const draft = normalizePiModels({ piModels: dto });
+  draft[1] = { ...draft[1], apiKey: 'sk-ds-entered', apiKeyAction: 'replace' };
+  assert.strictEqual(piCredentialsMissing({ availableAgents: ['pi'], piModels: draft }), false);
+
+  const merged = mergeRendererProjectConfig(cfg, { PI_MODELS: computePiSaveRows(draft) });
+  writeProjectConfig(root, merged);
+  const text = fs.readFileSync(configPath(root), 'utf8');
+  assertNoKeys(text, ['sk-local-one', 'sk-ds-entered', 'apiKey'], 'config.json');
+  assert.deepStrictEqual(readPiEntries(readProjectConfig(root)).map(({ model, apiKey }) => [model, apiKey]), [
+    ['openrouter/a/one', 'sk-local-one'],
+    ['deepseek-flash', 'sk-ds-entered'],
+    ['us.anthropic.claude', ''],
+  ]);
 });

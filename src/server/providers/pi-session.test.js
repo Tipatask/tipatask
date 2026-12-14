@@ -5,6 +5,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+// (TPT9585) writeProjectConfig() keeps this file's Pi/AssemblyAI keys in the project key store
+// under TIPATASK_USER_DATA: own user-data root, the runner's shared one is rewritten concurrently.
+process.env.TIPATASK_USER_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'tt-pi-session-data-'));
+test.after(() => fs.rmSync(process.env.TIPATASK_USER_DATA, { recursive: true, force: true }));
 const { EventEmitter } = require('node:events');
 
 const config = require('../config');
@@ -51,10 +55,10 @@ function makeFakeProc() {
   return proc;
 }
 
-function startTurn(t) {
+function startTurn(t, fields = {}) {
   const dir = makeProjectDir();
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const session = makeSession(dir);
+  const session = Object.assign(makeSession(dir), fields);
   const proc = makeFakeProc();
   const frames = [];
   let spawnCall = null;
@@ -116,6 +120,17 @@ test('spawnPiTurn: a proc that never writes stdout still hits the idle watchdog,
   assert.match(error.detail, /No API key for openrouter/);
   // stderr must not have pushed the idle window out
   assert.ok(config.OBJECTIVE_STREAM_IDLE_MS < config.OBJECTIVE_TURN_MAX_MS);
+});
+
+test('a High Pi objective gets twice its normal idle window', t => {
+  enableTimers(t);
+  const turn = startTurn(t, { type: 'objective', providerType: 'pi', selectedEffort: 'high' });
+  const limitMs = config.OBJECTIVE_STREAM_IDLE_MS * 2;
+  t.mock.timers.tick(limitMs - 1);
+  assert.equal(turn.ofType('objective-error').length, 0);
+  t.mock.timers.tick(1);
+  const [error] = turn.ofType('objective-error');
+  assert.deepEqual([error.reason, error.effort, error.limitMs], ['stream-idle-timeout', 'high', limitMs]);
 });
 
 test('spawnPiTurn: silence after the session event ends in an idle-timeout error within the window', (t) => {
@@ -269,6 +284,28 @@ test('spawnPiTurn: a deepseek row spawns with --provider deepseek and DEEPSEEK_A
   assert.deepStrictEqual(spawnCall.args.slice(-9, -5), ['--mode', 'json', '--provider', 'deepseek']);
   assert.strictEqual(spawnCall.opts.env.DEEPSEEK_API_KEY, 'sk-ds-test');
   assert.notStrictEqual(spawnCall.opts.env.OPENROUTER_API_KEY, 'sk-ds-test');
+});
+
+// (TPT9585) Keys held only in the project key store (config.json carries none) reach the turn.
+test('spawnPiTurn: row keys held only in the project key store reach the spawn env', (t) => {
+  enableTimers(t);
+  const { writeProjectConfig } = require('../project-config');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tt-pi-session-store-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  writeProjectConfig(dir, {
+    PI_MODELS: [
+      { model: MODEL, apiKey: 'sk-or-store' },
+      { model: 'deepseek-flash', apiKey: 'sk-ds-store', provider: 'deepseek' },
+    ],
+  });
+  assert.doesNotMatch(fs.readFileSync(path.join(dir, '.tipatask', 'config.json'), 'utf8'), /sk-or-store|sk-ds-store|apiKey/);
+  for (const [selectedModel, envKey, key] of [[MODEL, 'OPENROUTER_API_KEY', 'sk-or-store'], ['deepseek-flash', 'DEEPSEEK_API_KEY', 'sk-ds-store']]) {
+    let spawnCall = null;
+    spawnPiTurn({ ...makeSession(dir), selectedModel }, 'T1', () => {}, {
+      spawn: (command, args, opts) => { spawnCall = { command, args, opts }; return makeFakeProc(); },
+    });
+    assert.strictEqual(spawnCall.opts.env[envKey], key, selectedModel);
+  }
 });
 
 // (TPT188) Any registry provider works the same way: a google row drives --provider google and

@@ -57,3 +57,32 @@ test('formatPromptSizeLine carries every field on one line', () => {
   assert.equal(line.split('\n').length, 1);
   assert.match(line, /^\[objective:prompt-size\] task=T2 turn=3 mode=resume systemPrompt\.chars=0 stdin\.chars=16 stdin\.bytes=16 mentions=0 attachmentRefs=0 sections=\(preamble\):6,###_a:10$/);
 });
+
+test('countAttachmentRefs counts images with a target and links into the image or file store', () => {
+  assert.equal(countAttachmentRefs('![a](/x) [f](/api/projects/1/files/2) [n](https://e.com) ![e]() [g](/images/)'), 2);
+  assert.equal(countAttachmentRefs('[i](https://h/api/projects/1/images/9)![j](k)'), 2);
+  assert.equal(countAttachmentRefs('no refs'), 0);
+});
+
+test('describePromptSections takes a line as a section marker exactly when the marker rule holds', () => {
+  const text = ['intro', '# Title  ', 'a', '#### four', '#x', '##  two spaces', '<objective>  ', '<Objective>', '<a-b>',
+    '<a>x', '## x\r', '###  ', '#', '<b->\t', 'end'].join('\n');
+  assert.deepEqual(describePromptSections(text).map(s => [s.name, s.chars]), [
+    ['(preamble)', 6], ['# Title', 25], ['##  two spaces', 15], ['<objective>', 26], ['<a-b>', 11], ['## x', 14], ['<b->', 9],
+  ]);
+});
+
+test('a prompt built to stall the reference count or the section split is read in linear time', () => {
+  // The patterns these readers replaced searched the rest of the prompt again from every "[" or
+  // "![", or from every blank of a heading line that a carriage return breaks: about two and a
+  // half minutes on each of these. The readers take a few milliseconds. The budget sits far from
+  // both.
+  const started = process.hrtime.bigint();
+  for (const text of ['['.repeat(600000), `${'[a]('.repeat(200000)})`, '!['.repeat(400000)]) {
+    assert.equal(countAttachmentRefs(text), 0);
+  }
+  const heading = `# ${' '.repeat(600000)}\rx\n<objective>\nhello`;
+  assert.deepEqual(describePromptSections(heading).map(s => s.name), ['(preamble)', '<objective>']);
+  const elapsed = Number(process.hrtime.bigint() - started) / 1e6;
+  assert.ok(elapsed < 3000, `reading the prompts took ${elapsed.toFixed(0)} ms`);
+});

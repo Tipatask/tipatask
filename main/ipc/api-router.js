@@ -446,17 +446,21 @@ function registerApiHandlers() {
   });
 
   // C1182 — Workflow tab CRUD (add/rename/recolor/delete/reorder + move a role).
-  ipcMain.handle('api:statuses.create', async (event, fields) => {
+  // (TPT9564) create and update take { fields, opts } / { id, fields, opts }: under
+  // opts.errorAsValue a refusal comes back as { _ipcError } with the API's rule `code`
+  // (status_name_characters, …), which a thrown Error would lose on the way to the renderer.
+  // create still takes bare fields from an older caller.
+  ipcMain.handle('api:statuses.create', withErrorEnvelope(async (event, arg) => {
     const backend = b(event);
     if (!backend) throw new Error('No project loaded');
-    return backend.createStatus(fields);
-  });
+    return backend.createStatus(arg?.opts ? arg.fields : arg);
+  }));
 
-  ipcMain.handle('api:statuses.update', async (event, { id, fields }) => {
+  ipcMain.handle('api:statuses.update', withErrorEnvelope(async (event, { id, fields }) => {
     const backend = b(event);
     if (!backend) throw new Error('No project loaded');
     return backend.updateStatus(id, fields);
-  });
+  }));
 
   ipcMain.handle('api:statuses.remove', async (event, id) => {
     const backend = b(event);
@@ -601,8 +605,8 @@ function registerApiHandlers() {
       delete merged.language;
       delete merged.theme;
     }
-    writeProjectConfig(st.projectPath, merged);
-    st.config = merged;
+    // The written config holds no API key (TPT9585): keep that copy, never the merged one.
+    st.config = writeProjectConfig(st.projectPath, merged);
     // (C1202) This IS the packaged app's voice-settings save path (Settings > Voice writes
     // here, not through ws-handlers.js's POST /api/project-config — that route only serves
     // browser-mode). Fire-and-forget ping the forked server so switching TO local pre-warms
@@ -674,8 +678,7 @@ function registerApiHandlers() {
     try {
       const existing = readProjectConfig(st.projectPath) || st.config || {};
       const merged = buildAgentsConfigPatch(existing, selection);
-      writeProjectConfig(st.projectPath, merged);
-      st.config = merged;
+      st.config = writeProjectConfig(st.projectPath, merged);
       return { ok: true, agents: summarizeAgents(merged, _agentLabels()) };
     } catch (err) {
       return { ok: false, error: err.message };

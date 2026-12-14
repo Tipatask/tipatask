@@ -6,7 +6,8 @@
 setlocal
 
 set "SCRIPT_DIR=%~dp0"
-set "CLI=%SCRIPT_DIR%..\node_modules\@earendil-works\pi-coding-agent\dist\cli.js"
+:: The package's bin.pi (Pi 1.x: one bundled entry). spawn-utils.js PI_CLI_PATH names the same file.
+set "CLI=%SCRIPT_DIR%..\node_modules\@earendil-works\pi-coding-agent\dist\bundle\cli.js"
 
 if not exist "%CLI%" (
   echo tipatask: bundled pi missing — run 'npm install' in the Task App checkout 1>&2

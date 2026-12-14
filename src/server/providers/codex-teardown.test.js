@@ -72,6 +72,23 @@ function taskChat(h) {
 
 const output = (proc, ...events) => proc.stdout.emit('data', Buffer.from(events.map(event => JSON.stringify(event)).join('\n') + '\n'));
 
+test('a Max Codex objective gets the native xhigh idle window', async t => {
+  const h = harness(t);
+  const frames = [];
+  Object.assign(h.session, { selectedModel: 'gpt', selectedEffort: 'max',
+    ws: { OPEN: 1, readyState: 1, send: raw => frames.push(JSON.parse(raw)) } });
+  h.codex.spawnCodexTurn(h.session, 'obj-codex');
+  h.releaseLocalize();
+  await settle();
+  assert.ok(h.spawned[0].spawnArgs.args.includes('model_reasoning_effort="xhigh"'));
+  const limitMs = require('../config').OBJECTIVE_CODEX_STREAM_IDLE_MS * 3;
+  t.mock.timers.tick(limitMs - 1);
+  assert.ok(!frames.some(f => f.type === 'objective-error'));
+  t.mock.timers.tick(1);
+  const error = frames.find(f => f.type === 'objective-error');
+  assert.deepEqual([error.reason, error.effort, error.limitMs], ['stream-idle-timeout', 'xhigh', limitMs]);
+});
+
 for (const failure of ['capacity', 'process-error', 'exit', 'signal', 'deadline', 'idle']) {
   test(`Codex task chat ${failure} settles once and a retry owns its process`, async t => {
     const h = harness(t);

@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import { parseObjectiveResult, stripAnsi, stripJsonFromDisplay, escapeAttr } from './utils.js';
-import { t, tc, setLocale } from './i18n.js';
+import { parseObjectiveResult, renderMarkdown, stripAnsi, stripJsonFromDisplay, escapeAttr } from './utils.js';
+import { getLocale, t, tc, setLocale } from './i18n.js';
 
 const source = fs.readFileSync(new URL('./chat-ui.js', import.meta.url), 'utf8');
 const recordings = JSON.parse(fs.readFileSync(new URL('../../fixtures/objective-missing-cards.json', import.meta.url)));
@@ -15,7 +15,7 @@ function client() {
     clientBuffer: '', autoRetryCount: 0, allChanges: [], originalUserText: 'Windows Pi screenshot report' };
   const tab = { tabId: 'objective', chatState: cs };
   const state = { tabsState: [tab], activeTabId: 'objective', chatState: cs };
-  const env = { state, t, tc, parseObjectiveResult, stripAnsi, escapeAttr,
+  const env = { state, getLocale, t, tc, parseObjectiveResult, stripAnsi, escapeAttr, renderMarkdown, stripJsonFromDisplay,
     console: { error() {}, warn() {} }, Date, setTimeout() {}, clearTimeout() {},
     WebSocket: class {
       static OPEN = 1;
@@ -30,10 +30,15 @@ function client() {
     _getConfirmedTaskIds: () => new Set(), rehashPayload: () => ({}),
     normalizeChatMessages: rows => rows, ensureStreamingAssistant() {},
     errorFrameText: msg => msg.message,
+    // (TPT9543) A restart frame carries the tab's model and the effort picked with it.
+    EFFORT_LEVELS: ['low', 'medium', 'high', 'max'], AGENT_PICK_EFFORT_AGENTS: ['claude', 'codex', 'pi'],
+    lastAgentPick: () => ({ model: undefined, effort: 'max' }),
   };
   vm.createContext(env);
   for (const name of ['computeTabStatus', 'providerLabelFor', 'objectiveErrorCategory',
-    'objectiveErrorMessage', 'objectiveRetryBannerText', 'objectiveProposalNotice', 'connectObjectiveWS']) {
+    'latestObjectiveMessage', 'objectiveTurnNeedsRetry',
+    'objectiveErrorMessage', 'objectiveRetryBannerText', 'objectiveProposalNotice', 'objectiveProseHtml', 'connectObjectiveWS',
+    'objectiveEffortFor', 'objectiveSelectionFields']) {
     const start = source.indexOf(`function ${name}(`);
     assert.notEqual(start, -1, name);
     vm.runInContext(source.slice(start, source.indexOf('\n}', start) + 2), env);
@@ -80,9 +85,16 @@ test('objectiveMissingCards: empty and unreadable output expose Retry even after
 
 test('objectiveMissingCards: malformed output retries once; repeated exit cannot restart it twice', () => {
   const h = client();
+  h.cs.objectiveModel = 'codex:gpt-a';
+  h.cs.objectiveEffort = 'high';
   h.result('No JSON this time');
   assert.equal(h.cs.autoRetryCount, 1);
   assert.equal(h.sent.length, 1);
+  // (TPT9543) The automatic retry runs the conversation's own model and effort, never the
+  // remembered one.
+  assert.equal(h.sent[0].type, 'restart');
+  assert.equal(h.sent[0].model, 'codex:gpt-a');
+  assert.equal(h.sent[0].effort, 'high');
   h.result('Still no JSON');
   h.frame({ type: 'exit', code: 0 });
   assert.equal(h.sent.length, 1);
@@ -119,7 +131,7 @@ test('objectiveMissingCards: actual assistant renderer shows escaped empty expla
   msg.proposalResult.reason += ' <img src=x onerror=alert(1)>';
   const start = source.indexOf('      // Assistant message\n');
   const end = source.indexOf('      // Typing indicator', start);
-  Object.assign(h.env, { msg, stripJsonFromDisplay });
+  h.env.msg = msg;
   const html = vm.runInContext('(function () {' + source.slice(start, end) + '\nreturn body;})()', h.env);
   assert.match(html, /No task changes proposed/);
   assert.match(html, /TPT9036/);
@@ -152,7 +164,32 @@ test('objectiveMissingCards: history restores empty reasons; background results 
   h.frame({ type: 'chat-history-reset', messages: [{ role: 'assistant', content: recordings[4].content,
     cards: [], proposalResult: parsed.proposalResult }], running: false });
   assert.match(h.env.objectiveProposalNotice(h.cs.messages[0]), /TPT9036/);
+  assert.equal(h.cs.retryable, false);
   assert.equal(h.state.chatState.messages.length, 0);
+});
+
+test('objectiveMissingCards: reconnect uses the latest turn outcome and keeps older proposals', () => {
+  const h = client();
+  const parsed = parseObjectiveResult(recordings[6].content);
+  const messages = [{ role: 'user', content: 'Plan the work' },
+    { role: 'assistant', cards: parsed.changes, proposalResult: parsed.proposalResult }];
+  h.frame({ type: 'chat-history-reset', messages, running: false });
+  assert.equal(h.cs.retryable, false);
+
+  delete messages[1].proposalResult; // Legacy drafts recorded cards alone.
+  h.frame({ type: 'chat-history-reset', messages, running: false });
+  assert.equal(h.cs.retryable, false);
+
+  messages.push({ role: 'user', content: 'Refine the plan' },
+    { role: 'assistant', proposalResult: { status: 'rejected', reason: '' }, cards: [] });
+  h.frame({ type: 'chat-history-reset', messages, running: false });
+  assert.equal(h.cs.retryable, true);
+  assert.match(h.env.objectiveRetryBannerText(h.cs, ''), /validation.*locked/);
+  assert.equal(h.cs.messages[1].cards.length, 1);
+
+  messages.pop();
+  h.frame({ type: 'chat-history-reset', messages, running: true });
+  assert.equal(h.cs.retryable, false);
 });
 
 test('objectiveMissingCards: provider errors remain actionable and empty notices are localized', () => {

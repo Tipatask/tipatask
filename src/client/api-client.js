@@ -345,13 +345,14 @@ export const api = {
     },
     // (C1182) Workflow tab CRUD — Settings modal only, API backend only (caller hides
     // the tab in file mode; see task-board.js's Workflow tab).
+    // (TPT9564) A refusal keeps the API's `code` on both transports (statusWriteErrorText()).
     async create(fields) {
-      if (ipc) return ipc.statuses.create(fields);
+      if (ipc) return _rethrowIpcError(await ipc.statuses.create(fields, { errorAsValue: true }));
       const data = await _http('POST', '/api/project/statuses', fields);
       return data.status;
     },
     async update(id, fields) {
-      if (ipc) return ipc.statuses.update(id, fields);
+      if (ipc) return _rethrowIpcError(await ipc.statuses.update(id, fields, { errorAsValue: true }));
       const data = await _http('PATCH', `/api/project/statuses/${encodeURIComponent(id)}`, fields);
       return data.status;
     },

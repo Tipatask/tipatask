@@ -5,7 +5,7 @@
 // main owns the model — this module renders snapshots and sends per-entry actions back, so a
 // card for another project focuses that project's window (main's onClick routing).
 
-import { createNotificationCard, updateNotificationCard } from './notification-center.js';
+import { createNotificationCard, updateNotificationCard, keepFocusOnPress } from './notification-center.js';
 import { placeInOrder } from './notification-page.js';
 import { t, tc } from './i18n.js';
 
@@ -41,6 +41,8 @@ function _build() {
   const panel = document.createElement('section');
   panel.id = PANEL_ID;
   panel.setAttribute('role', 'region');
+  // (TPT9533) Live over open dialogs like the in-app panel: a press keeps the dialog's focus.
+  panel.addEventListener('mousedown', keepFocusOnPress);
   const header = document.createElement('div');
   header.className = 'tt-dnp-header';
   const count = document.createElement('span');

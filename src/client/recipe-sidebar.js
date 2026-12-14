@@ -1,6 +1,16 @@
 // ── Recipe sidebar — objective history ──
 import state from './state.js';
 import { escapeAttr, saveDraft, getObjectiveDraftKey } from './utils.js';
+import { sessionNameFromPrompt } from './objective-parent-task.js';
+
+// The preview under a History row's name (TPT9621): the saved prompt as the user reads it, the
+// same reading that names an objective session (sessionNameFromPrompt(), TPT9618) — each image
+// left out, each attached file reduced to its label, whitespace collapsed — cut at 120
+// characters. A prompt that is only an image reads its attachment's label.
+export const RECIPE_PREVIEW_MAX = 120;
+export function recipeRowPreview(content) {
+  return sessionNameFromPrompt(content, { max: RECIPE_PREVIEW_MAX, ellipsis: '…' });
+}
 
 function reload() {
   document.dispatchEvent(new Event('tiptask:reload'));
@@ -50,7 +60,7 @@ export function showRecipesModal() {
       return;
     }
     list.innerHTML = recipes.map(r => {
-      const preview = r.content.split('\n')[0].slice(0, 120);
+      const preview = recipeRowPreview(r.content);
       return `
         <div class="recipe-item" data-filename="${escapeAttr(r.filename)}">
           <div class="recipe-item-name">${escapeAttr(r.filename)}</div>

@@ -1,4 +1,4 @@
-// Project policy dialog, opened from Settings ▸ General ▸ Policy (desktop-project-profile.js).
+// Project policy dialog, opened from Settings ▸ General ▸ Locked settings (desktop-project-profile.js).
 // A policy rule fixes a project setting for every member: company mandates first, then the
 // project owner's rules. Everyone can read them here; the project owner (`policyEditable`,
 // API capability policy:manage) edits the owner layer, and Save replaces that whole layer

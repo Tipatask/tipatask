@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { JSDOM } from 'jsdom';
 import { marked as realMarked } from 'marked';
-import { renderMarkdown } from './utils.js';
+import { renderMarkdown, truncateMarkdownAtParagraph } from './utils.js';
 import { sanitizeMarkdownHtml } from './markdown-sanitize.js';
 import { buildMentionCandidates, highlightMentionsInHtml } from './mention-highlight.js';
 
@@ -107,4 +107,97 @@ test('post-render mention highlighting cannot turn a member handle into markup',
   assertNoExecutableMarkup(output);
   assert.equal(output.querySelector('mark.mention')?.textContent, '@<img src=x onerror=alert(1)>');
   assert.equal(output.querySelectorAll('mark.mention').length, 2);
+}));
+
+// (TPT9580) A task imported from Trello keeps the card after the task's own text, between two
+// marker lines: buildTrelloAppendix() in the API's routes/trello.js writes `<!-- trello:start -->`,
+// `**Trello card:** <url>`, the card text and `<!-- trello:end -->`.
+const TRELLO_START = '<!-- trello:start -->';
+const TRELLO_END = '<!-- trello:end -->';
+const trelloAppendix = (...cardText) => [TRELLO_START, '**Trello card:** https://trello.com/c/AbCd1234', '', ...cardText, TRELLO_END].join('\n');
+const shownCount = (output, marker) => output.textContent.split(marker).length - 1;
+
+test('an imported Trello card renders as its appendix block, without its marker lines', () => withRenderer(({ output }) => {
+  const description = `Our own notes\n\n${trelloAppendix('Card **text**', '', '- first', '- second')}\n\nWritten after the import`;
+  output.innerHTML = renderMarkdown(description);
+  assertNoExecutableMarkup(output);
+  const blocks = output.querySelectorAll('div.trello-appendix');
+  assert.equal(blocks.length, 1);
+  const [block] = blocks;
+  assert.equal(block.parentElement === output, true, 'the block is one of the description blocks');
+  assert.equal(block.querySelector('a')?.getAttribute('href'), 'https://trello.com/c/AbCd1234');
+  assert.match(block.firstElementChild.textContent, /^Trello card: /);
+  assert.equal(block.querySelector('p + p')?.textContent, 'Card text');
+  assert.deepEqual([...block.querySelectorAll('li')].map(li => li.textContent), ['first', 'second']);
+  assert.equal(output.firstElementChild.textContent, 'Our own notes');
+  assert.equal(output.lastElementChild.textContent, 'Written after the import');
+  assert.doesNotMatch(output.innerHTML, /trello:(start|end)/);
+}));
+
+test('a Trello marker without its partner, or not alone on its line, shows as text', () => withRenderer(({ output }) => {
+  const cases = [
+    `${TRELLO_START}\nCard text`,
+    `Card text\n${TRELLO_END}`,
+    `${TRELLO_END}\n${TRELLO_START}\nCard text`,
+    `Card ${TRELLO_START} text ${TRELLO_END}`,
+    `> ${TRELLO_START}\n> Card text\n\n${TRELLO_END}`,
+    `\`\`\`\n${TRELLO_START}\nCard text\n${TRELLO_END}\n\`\`\``,
+  ];
+  for (const input of cases) {
+    output.innerHTML = renderMarkdown(input);
+    assertNoExecutableMarkup(output);
+    assert.equal(output.querySelector('.trello-appendix'), null, input);
+    for (const marker of [TRELLO_START, TRELLO_END]) {
+      assert.equal(shownCount(output, marker), input.split(marker).length - 1, `${marker} in ${JSON.stringify(input)}`);
+    }
+    assert.match(output.textContent, /Card/);
+  }
+
+  // A start marker closes at the first end marker after it. A second start marker inside the
+  // block and an end marker with no block open stay text.
+  output.innerHTML = renderMarkdown([TRELLO_START, TRELLO_START, 'Card text', TRELLO_END, TRELLO_END].join('\n'));
+  const block = output.querySelector('div.trello-appendix');
+  assert.equal(output.querySelectorAll('div.trello-appendix').length, 1);
+  assert.equal(shownCount(block, TRELLO_START), 1);
+  assert.equal(shownCount(block, TRELLO_END), 0);
+  assert.match(block.textContent, /Card text/);
+  assert.equal(shownCount(output, TRELLO_END), 1);
+}));
+
+test('a description cut for the card keeps its Trello appendix block', () => withRenderer(({ output }) => {
+  const paragraphs = Array.from({ length: 30 }, (_, i) => `Card paragraph ${i}: ${'text '.repeat(30)}`);
+  const description = trelloAppendix(...paragraphs.flatMap(p => [p, '']));
+  const preview = truncateMarkdownAtParagraph(description, 1000);
+  output.innerHTML = renderMarkdown(preview);
+  const block = output.querySelector('div.trello-appendix');
+  assert.equal(block?.parentElement === output, true);
+  assert.match(block.textContent, /Card paragraph 0:/);
+  assert.equal(block.lastElementChild.textContent, '… (truncated)');
+  assert.doesNotMatch(output.innerHTML, /trello:(start|end)/);
+
+  // Without an end marker in the whole text the cut adds none: the card shows the start marker as
+  // text, as Task Edit does with the whole description.
+  const unclosed = description.replace(`\n${TRELLO_END}`, '');
+  assert.equal(truncateMarkdownAtParagraph(unclosed, 1000).endsWith('… (truncated)'), true);
+  // A cut after the block, or before it, has no block to close.
+  const after = `${trelloAppendix('Card text')}\n\n${paragraphs.join('\n\n')}`;
+  assert.equal(truncateMarkdownAtParagraph(after, 1000).endsWith('… (truncated)'), true);
+  const before = `${paragraphs.join('\n\n')}\n\n${trelloAppendix('Card text')}`;
+  assert.equal(truncateMarkdownAtParagraph(before, 1000).endsWith('… (truncated)'), true);
+}));
+
+test('a text of many Trello start markers renders within a few seconds', () => withRenderer(() => {
+  // A description can be any teammate's text. Pairing each start marker by reading the rest of
+  // the HTML again for an end marker held this text for more than a minute, and marked's own
+  // walkTokens option, once per token, for about fifteen seconds. The renderer takes well under a
+  // second. The budget sits far from both.
+  const text = `${TRELLO_START}\n`.repeat(190000) + 'Card text';
+  const started = process.hrtime.bigint();
+  const html = renderMarkdown(text, { cache: false });
+  const preview = truncateMarkdownAtParagraph(text, 6000);
+  const elapsed = Number(process.hrtime.bigint() - started) / 1e6;
+  assert.ok(elapsed < 5000, `rendering the text took ${elapsed.toFixed(0)} ms`);
+  assert.equal(html.includes('trello-appendix'), false);
+  assert.equal(html.startsWith('&lt;!-- trello:start --&gt;'), true);
+  assert.equal(preview.endsWith('… (truncated)'), true);
 }));

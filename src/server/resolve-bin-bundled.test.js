@@ -16,7 +16,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
-const { resolveBin, resolveBundledBin, isAsarPath } = require('./spawn-utils');
+const { resolveBin, resolveBundledBin, isAsarPath, PI_CLI_PATH } = require('./spawn-utils');
 
 const IS_WIN = process.platform === 'win32';
 const WRAPPER_NAME = IS_WIN ? 'pi.cmd' : 'pi';
@@ -132,4 +132,19 @@ test('resolveBin(pi): resolves via the real bundled dependency when installed', 
   `;
   const out = execFileSync(process.execPath, ['-e', script], { encoding: 'utf8', cwd: realServerRoot }).trim();
   assert.strictEqual(out, expected);
+});
+
+// (TPT9574) The checkout launchers and the packaged launch start the package's own bin.pi: both
+// lockfiles record it, and bin/pi, bin/pi.cmd and spawn-utils.js PI_CLI_PATH must name the same file.
+test('bin/pi, bin/pi.cmd and spawn-utils name the bin.pi both lockfiles record', () => {
+  const root = path.resolve(__dirname, '..', '..');
+  const cli = PI_CLI_PATH.join('/');
+  for (const lockFile of ['package-lock.json', path.join('vendor', 'pi', 'package-lock.json')]) {
+    const lock = JSON.parse(fs.readFileSync(path.join(root, lockFile), 'utf8'));
+    assert.strictEqual(lock.packages['node_modules/@earendil-works/pi-coding-agent'].bin.pi, cli, lockFile);
+  }
+  assert.ok(fs.readFileSync(path.join(root, 'bin', 'pi'), 'utf8')
+    .includes(`CLI="$SCRIPT_DIR/../node_modules/@earendil-works/pi-coding-agent/${cli}"`), 'bin/pi');
+  assert.ok(fs.readFileSync(path.join(root, 'bin', 'pi.cmd'), 'utf8')
+    .includes(`set "CLI=%SCRIPT_DIR%..\\node_modules\\@earendil-works\\pi-coding-agent\\${PI_CLI_PATH.join('\\')}"`), 'bin/pi.cmd');
 });

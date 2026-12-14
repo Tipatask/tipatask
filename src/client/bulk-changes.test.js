@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import {
   hasBulkChanges, stagedBulkFields, stageBulkField, stageBulkAgent, stageBulkModel, stageBulkEffort, stageBulkDesignMode, resolveBulkAgentModel,
   stageBulkMenuPick, bulkPatchBody, bulkCowboyBlockedTaskIds, agentHasEffort, BULK_MODEL_FIELDS, BULK_EFFORT_AGENTS,
-  splitBulkEditable, bulkApplyWrites, bulkAgentChecks,
+  splitBulkEditable, bulkApplyWrites, bulkAgentChecks, stageBulkDependencies,
 } from './bulk-changes.js';
 import { CODEX_MODELS, CLAUDE_MODELS, EFFORT_LEVELS, normalizeAgentModels } from './constants.js';
 
@@ -14,6 +14,25 @@ test('an empty record has nothing to apply', () => {
   assert.equal(hasBulkChanges(null), false);
   assert.deepEqual(stagedBulkFields({}), []);
   assert.deepEqual(bulkPatchBody({}, {}), {});
+});
+
+test('dependency picks stage unique keys in order and an empty pick unstages them', () => {
+  const keys = ['B', 'A', 'B'];
+  const changes = stageBulkDependencies({}, keys);
+  assert.deepEqual(changes, { dependencies: ['B', 'A'] });
+  assert.deepEqual(keys, ['B', 'A', 'B']);
+  assert.equal(hasBulkChanges(changes), true);
+  assert.deepEqual(stagedBulkFields(changes), ['dependencies']);
+
+  for (const empty of [[], undefined, null, '']) {
+    const unstaged = stageBulkDependencies(changes, empty);
+    assert.deepEqual(unstaged, {});
+    assert.equal(hasBulkChanges(unstaged), false);
+    assert.deepEqual(stagedBulkFields(unstaged), []);
+  }
+  const withStatus = { ...changes, status: 'on_fire' };
+  assert.deepEqual(stageBulkDependencies(withStatus, []), { status: 'on_fire' });
+  assert.deepEqual(stagedBulkFields(withStatus), ['status', 'dependencies']);
 });
 
 test('permission mode stages independently, clears with Project Default, and leaves untouched PATCHes alone', () => {
@@ -329,6 +348,13 @@ test('bulkAgentChecks: nothing staged checks the model last picked for an agent 
   // Human and an unknown agent have no models.
   const piRows = ['openrouter/qwen/qwen3-coder', 'openrouter/deepseek/deepseek-r1'];
   assert.deepEqual(bulkAgentChecks({}, 'pi', { models: piRows, configuredDefault: piRows[0], remembered: { model: piRows[1], effort: 'high' } }).pick, { model: piRows[1], effort: 'high' });
+  // (TPT9581) Pi remembers a level per model (lastAgentPick('pi').efforts): each model row checks its own.
+  const piChecks = bulkAgentChecks({}, 'pi', {
+    models: piRows, configuredDefault: piRows[0],
+    remembered: { model: piRows[1], effort: 'high', efforts: { [piRows[0]]: 'low', [piRows[1]]: 'high' } },
+  });
+  assert.deepEqual(piChecks.pick, { model: piRows[1], effort: 'high' });
+  assert.deepEqual(piChecks.modelPicks[piRows[0]], { model: piRows[0], effort: 'low' });
   assert.deepEqual(bulkAgentChecks({ agent: 'human' }, 'human', {}).pick, { model: undefined, effort: undefined });
 });
 
@@ -518,6 +544,26 @@ test('bulkApplyWrites leaves view-only tasks out of the Apply body and reports t
   assert.deepEqual(writes, [{ id: 'A', body: { status: 'completed' } }, { id: 'B', body: { status: 'completed' } }]);
   assert.deepEqual(skipped, ['X', 'Y']);
   assert.ok(!writes.some(write => write.id === 'X' || write.id === 'Y'), 'a view-only task gets no PATCH');
+});
+
+test('bulkApplyWrites replaces dependencies in each editable task’s PATCH and drops that task’s own key', () => {
+  const tasks = [
+    { id: 'A', dependencies: ['OLD'] },
+    { id: 'B', canEdit: true },
+    { id: 'X', canEdit: false },
+  ];
+  const changes = stageBulkDependencies({ status: 'on_fire' }, ['A', 'PREREQUISITE', 'A']);
+  assert.deepEqual(bulkApplyWrites(changes, tasks), {
+    writes: [
+      { id: 'A', body: { status: 'on_fire', dependencies: ['PREREQUISITE'] } },
+      { id: 'B', body: { status: 'on_fire', dependencies: ['A', 'PREREQUISITE'] } },
+    ],
+    skipped: ['X'],
+  });
+  assert.deepEqual(bulkApplyWrites(stageBulkDependencies({}, ['A']), [tasks[0]]), {
+    writes: [{ id: 'A', body: { dependencies: [] } }],
+    skipped: [],
+  });
 });
 
 test('bulkApplyWrites keeps the sprint, agent lock and model rules of bulkPatchBody for the editable tasks', () => {

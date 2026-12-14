@@ -12,8 +12,26 @@ const FOCUSABLE = 'a[href], button, input, select, textarea, [tabindex]';
 // trigger in the left-nav rail it keeps live as one of its own portals, so the flyout opens
 // over the workspace as part of its layer.
 const SHARED_PORTALS = '.permission-mode-select-menu[data-portaled="1"], .create-flyout-menu';
+// (TPT9533) The bottom-right notification panel (notification-center.js) and the full list its
+// Show More opens (desktop-notification-panel.js) stay live over every layer: they paint above
+// all modal overlays (styles.css), and an inert panel there looked clickable while every click
+// fell through to the dialog underneath. They are never made inert and focus may rest in them,
+// but they join no layer's Tab sequence: Tab and Shift+Tab keep cycling inside the dialog.
+// (TPT9534) So do the other body-level surfaces painted above the modal overlays: the voice
+// recording card with its Stop button (audio-recorder.js), the action banners — Re-authenticate,
+// project setup, task-open Retry (utils.js showActionBanner(), class .tt-action-banner) — and the
+// API status banner with its × (utils.js showApiStatusBanner()). (TPT9535) The action banners sit
+// in one body-level column, #tt-action-banner-stack: the column is the body child kept live.
+const LIVE_SURFACES = [
+  '#tt-notif-stack', '#tt-desktop-notif-panel',
+  '#voice-rec-toast', '#tt-action-banner-stack', '.tt-action-banner', '#api-status-banner',
+].join(', ');
 
 function top() { return layers[layers.length - 1]; }
+
+function onLiveSurface(el) {
+  return !!el?.closest?.(LIVE_SURFACES);
+}
 
 // (TPT9494) [data-dialog-opener] marks the element a layer hands the focus back to, so a container
 // that shows its content only while hovered or holding keyboard focus keeps that element shown,
@@ -89,7 +107,7 @@ function syncInert() {
   for (const child of document.body.children) {
     if (!priorInert.has(child)) priorInert.set(child, child.inert);
     child.inert = active
-      ? (priorInert.get(child) || !allowed.some(el => el === child || child.contains(el)))
+      ? (priorInert.get(child) || (!onLiveSurface(child) && !allowed.some(el => el === child || child.contains(el))))
       : priorInert.get(child);
   }
   if (!active) priorInert.clear();
@@ -112,7 +130,7 @@ function onKeydown(event) {
 }
 
 function onFocusin(event) {
-  if (top() && !inside(top(), event.target)) focusFirst(top());
+  if (top() && !inside(top(), event.target) && !onLiveSurface(event.target)) focusFirst(top());
 }
 
 // Whether any dialog-focus layer is open right now — first-project-prompt.js never opens over one.
@@ -122,9 +140,10 @@ export function hasOpenDialog() {
 
 // (TPT9434) Whether `el` sits behind the top layer: one is open and `el` is in neither its root
 // nor its portals, so the layer keeps it inert and out of reach. create-flyout.js opens only
-// while its trigger is not behind one.
+// while its trigger is not behind one. The live surfaces (LIVE_SURFACES) are never behind
+// (TPT9533, TPT9534).
 export function isBehindDialog(el) {
-  return !!top() && !inside(top(), el);
+  return !!top() && !inside(top(), el) && !onLiveSurface(el);
 }
 
 // The element the layer will hand the focus back to — its `returnFocus` element, or the element that

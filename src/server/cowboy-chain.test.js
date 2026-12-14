@@ -10,6 +10,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+// (TPT9585) writeProjectConfig() keeps this file's Pi/AssemblyAI keys in the project key store
+// under TIPATASK_USER_DATA: own user-data root, the runner's shared one is rewritten concurrently.
+process.env.TIPATASK_USER_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'tt-cowboy-chain-data-'));
+test.after(() => fs.rmSync(process.env.TIPATASK_USER_DATA, { recursive: true, force: true }));
 const pty = require('node-pty');
 const config = require('./config');
 const { launchCowboyChain, cowboyRunTokens, withCowboyEnv, spawnTerminal, COWBOY_TOKEN_ENV, COWBOY_URL_ENV } = require('./terminal-session');

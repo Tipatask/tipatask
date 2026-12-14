@@ -120,6 +120,100 @@ test('metadata that alone exceeds a custom budget produces a bounded actionable 
   assert.match(reply.content[0].text, /Request fewer/);
 });
 
+// Characters that end a line for a pattern's `.` but not for the split on "\n" that feeds
+// the heading and fence readers, built from their code points so none sits in this file.
+const LS = String.fromCharCode(0x2028);
+const PS = String.fromCharCode(0x2029);
+const NBSP = String.fromCharCode(0xa0);
+const FENCE = '`'.repeat(3);
+const headingsOf = content => architectureSections(content).map(section => section.heading);
+
+test('a heading line is read by its own rules, whatever characters it holds', () => {
+  const cases = [
+    ['## Files', ['Files']],
+    ['   ### Files   ', ['Files']],
+    ['    ## Files', []],
+    ['##Files', []],
+    ['####### Seven', []],
+    ['##\tTabbed', ['Tabbed']],
+    ['## trailing\t', ['trailing']],
+    // A closing run of # counts only when a space or tab sets it off.
+    ['## Files ###', ['Files']],
+    ['## Files###', ['Files###']],
+    ['## Files # #', ['Files #']],
+    ['## a #\t#', ['a #']],
+    ['## a \t ## \t ', ['a']],
+    ['## C#', ['C#']],
+    ['## #', ['#']],
+    ['### \\# not closing #', ['\\# not closing']],
+    [`## x${NBSP}#`, [`x${NBSP}#`]],
+    // #s followed by whitespace alone.
+    ['## ', []],
+    ['##  ', ['']],
+    ['## \t', ['']],
+    [`## ${NBSP}`, ['']],
+    [`## ${LS}`, []],
+    [`##  ${LS}`, ['']],
+    // A line-break character inside the heading text leaves no heading; at its end it is
+    // trailing whitespace.
+    ['## a\rb', []],
+    ['## a\r', ['a']],
+    [`## a${LS}b`, []],
+    [`## a${PS}`, ['a']],
+  ];
+  for (const [line, expected] of cases) {
+    assert.deepEqual(headingsOf(`${line}\nbody\n`), expected, JSON.stringify(line));
+  }
+});
+
+test('a fence opens and closes on a whole line of its own', () => {
+  const cases = [
+    [`${FENCE}\n## Hidden\n${FENCE}\n## Shown\n`, ['Shown']],
+    [`~~~~\n## Hidden\n~~~\n${FENCE}\n## Still hidden\n~~~~\n## Shown\n`, ['Shown']],
+    [`${FENCE}js\n## Hidden\n${FENCE} js\n## Still hidden\n${FENCE}\n## Shown\n`, ['Shown']],
+    [`   ${FENCE}\n## Hidden\n   ${FENCE}\n## Shown\n    ${FENCE}\n## Also shown\n`, ['Shown', 'Also shown']],
+    [`${FENCE}\r\n## Hidden\r\n${FENCE}\r\n## Shown\r\n`, ['Shown']],
+    [`${FENCE}\n## Hidden\n${FENCE}${NBSP}\n## Shown\n`, ['Shown']],
+    ['``\n## Shown\n', ['Shown']],
+    ['``~\n## Shown\n', ['Shown']],
+    // A run with a line-break character after it is no fence, opening or closing.
+    [`${FENCE}${LS}x\n## Shown\n`, ['Shown']],
+    ['~~~\rx\n## Shown\n', ['Shown']],
+    [`${FENCE}\n## Hidden\n${FENCE}${LS}\n## Still hidden\n${FENCE}\n## Shown\n`, ['Shown']],
+  ];
+  for (const [content, expected] of cases) assert.deepEqual(headingsOf(content), expected, JSON.stringify(content));
+});
+
+test('a line built to stall the heading or fence reader is read in linear time', () => {
+  // The single pattern per line these readers replaced took a quarter of a minute or more
+  // on each of the first four; the readers take about a millisecond. The budget sits far
+  // from both.
+  const n = 200000;
+  const hostile = [
+    [`## a${' '.repeat(n)}b\nbody\n`, 1],
+    [`## a${'\t'.repeat(n)}#x\nbody\n`, 1],
+    [`${'`'.repeat(n)}${LS}\n## Shown\n`, 1],
+    [`${'~'.repeat(n)}\rx\n## Shown\n`, 1],
+    [`## a${' #'.repeat(n)}\nbody\n`, 1],
+    [`${'#'.repeat(n)} a\n## Shown\n`, 1],
+    [`## ${' '.repeat(n)}${LS}\n## Shown\n`, 2],
+  ];
+  const started = process.hrtime.bigint();
+  for (const [content, count] of hostile) {
+    assert.equal(architectureSections(content).length, count, JSON.stringify(content.slice(0, 12)));
+    assert.equal(buildArchitectureReply([['tt-doc', content]], { single: true, section: 'missing' }).isError, true);
+  }
+  const elapsed = Number(process.hrtime.bigint() - started) / 1e6;
+  assert.ok(elapsed < 3000, `reading the lines took ${elapsed.toFixed(0)} ms`);
+});
+
+test('a section is found by its heading in any letter case, among many headings', () => {
+  const content = `${Array.from({ length: 5000 }, (_, i) => `## Section ${i}\nbody ${i}\n`).join('')}## Target Section\nfound\n`;
+  const reply = buildArchitectureReply([['tt-doc', content]], { single: true, section: '  tARGET sECTION ' });
+  assert.deepEqual(reply, { content: [{ type: 'text', text: 'found\n' }] });
+  assert.equal(buildArchitectureReply([['tt-doc', content]], { single: true, section: 'x'.repeat(100000) }).isError, true);
+});
+
 // A standalone Task App clone has no enclosing api/ checkout. Behavioral tests
 // above still run; cross-repository parity runs whenever both twins are present.
 const fs = require('node:fs');

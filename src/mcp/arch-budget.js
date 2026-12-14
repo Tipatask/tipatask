@@ -5,6 +5,49 @@
 const ARCH_REPLY_CHAR_BUDGET = 60000;
 const OUTLINE_HINT = 'Fetch a heading with section in get_tag_architecture or get_tag_architectures, or Read ai/architecture/<tag_name>.md locally. Outline may omit or clip headings.';
 
+// fenceLine() and headingLine() read one line with index scans, each character a bounded
+// number of times. A single pattern per line (`{3,} before (.*)$, or (.+?)\s*$ after the #s)
+// retries its tail at every length of the run before it: quadratic in the length of one line,
+// in documents any project writer can store. LINE_BREAK holds what `.` never matched there.
+const LINE_BREAK = /[\n\r\u2028\u2029]/;
+
+// A fence line: up to three spaces, three or more backticks or tildes, then text on one line.
+function fenceLine(text) {
+  let start = 0;
+  while (start < 3 && text[start] === ' ') start += 1;
+  const char = text[start];
+  if (char !== '`' && char !== '~') return null;
+  let end = start;
+  while (text[end] === char) end += 1;
+  const rest = text.slice(end);
+  if (end - start < 3 || LINE_BREAK.test(rest)) return null;
+  return { char, length: end - start, rest };
+}
+
+// An ATX heading line: up to three spaces, one to six #, at least one space or tab, then the
+// heading on one line. Trailing whitespace is dropped, and so is a closing run of # that a
+// space or tab sets off. #s followed by whitespace alone are an empty heading when two of
+// those characters are a space or tab, or one of them is neither and not a line break.
+function headingLine(text) {
+  let start = 0;
+  while (start < 3 && text[start] === ' ') start += 1;
+  let level = 0;
+  while (text[start + level] === '#') level += 1;
+  const open = start + level;
+  let gap = 0;
+  while (text[open + gap] === ' ' || text[open + gap] === '\t') gap += 1;
+  if (level < 1 || level > 6 || gap === 0) return null;
+  const rest = text.slice(open + gap);
+  const body = rest.trimEnd();
+  if (!body) return gap > 1 || (rest && !LINE_BREAK.test(rest[0])) ? { level, heading: '' } : null;
+  if (LINE_BREAK.test(body)) return null;
+  let end = body.length;
+  while (end > 0 && body[end - 1] === '#') end -= 1;
+  let cut = end;
+  while (cut > 0 && (body[cut - 1] === ' ' || body[cut - 1] === '\t')) cut -= 1;
+  return { level, heading: (end < body.length && cut < end ? body.slice(0, cut) : body).trim() };
+}
+
 // Only ##/### headings are addressable. All ATX heading levels delimit their
 // parents; headings in backtick/tilde fences are code, including longer fences.
 function architectureSections(content) {
@@ -14,21 +57,20 @@ function architectureSections(content) {
   for (const line of content.matchAll(/[^\n]*(?:\n|$)/g)) {
     if (!line[0]) continue;
     const text = line[0].replace(/\r?\n$/, '');
-    const marker = text.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    const marker = fenceLine(text);
     if (fence) {
-      if (marker && marker[1][0] === fence.char && marker[1].length >= fence.length && !marker[2].trim()) fence = null;
+      if (marker && marker.char === fence.char && marker.length >= fence.length && !marker.rest.trim()) fence = null;
       continue;
     }
     if (marker) {
-      fence = { char: marker[1][0], length: marker[1].length };
+      fence = { char: marker.char, length: marker.length };
       continue;
     }
-    const match = text.match(/^ {0,3}(#{1,6})[ \t]+(.+?)\s*$/);
-    if (!match) continue;
-    const level = match[1].length;
+    const found = headingLine(text);
+    if (!found) continue;
+    const { level, heading } = found;
     while (stack.length && stack.at(-1).level >= level) stack.pop().end = line.index;
     if (level !== 2 && level !== 3) continue;
-    const heading = match[2].replace(/[ \t]+#+[ \t]*$/, '').trim();
     const entry = { heading, level, start: line.index + line[0].length, end: content.length };
     sections.push(entry);
     stack.push(entry);
@@ -46,10 +88,12 @@ function textReply(text, isError = false) {
 function buildArchitectureReply(entries, { single = false, section, budget = ARCH_REPLY_CHAR_BUDGET } = {}) {
   if (!Number.isInteger(budget) || budget < 1000) throw new RangeError('Architecture reply budget must be an integer >= 1000');
   const docs = new Map(entries);
+  // Folded once: a document can hold thousands of headings to compare it with.
+  const wanted = section === undefined ? undefined : section.trim().toLowerCase();
   for (const [tag, content] of docs) {
     if (content == null) docs.set(tag, null);
     else if (section !== undefined) {
-      const found = architectureSections(content).find(s => s.heading.toLowerCase() === section.trim().toLowerCase());
+      const found = architectureSections(content).find(s => s.heading.toLowerCase() === wanted);
       docs.set(tag, found ? found.body : null);
     }
   }

@@ -4,7 +4,7 @@ const crypto = require('node:crypto');
 const path = require('node:path');
 const { isImageModel, normalizeImageDefaults } = require('../pi-image-settings');
 const { imageTaskCopy } = require('../image-task-copy.mjs');
-const { readProjectConfig, piEntryForModel } = require('./project-config');
+const { readProjectConfig, piEntryForModel, piRowApiKey } = require('./project-config');
 const { imageStore, safeFolder, MAX_ATTACHMENT_BASE64 } = require('./image-task-store');
 const { generatePiImages, imageError } = require('./pi-image-provider');
 const { prepareImageVcs, finishImageVcs } = require('./image-task-vcs');
@@ -231,7 +231,8 @@ function resolveImageEntry(projectRoot, model, task) {
   const requested = String(model || task?.piModel || task?.pi_model || '').trim().toLowerCase();
   const raw = requested && (Array.isArray(cfg?.PI_MODELS) ? cfg.PI_MODELS : []).find(row => String(row?.model || '').trim().toLowerCase() === requested);
   if (isImageModel(raw)) {
-    const code = !raw.apiKey?.trim() ? 'auth' : 'settings';
+    // config.json rows carry no key (TPT9585): the row's key comes from the project key store.
+    const code = !piRowApiKey(cfg, raw) ? 'auth' : 'settings';
     try {
       const valid = piEntryForModel(cfg, raw.model);
       if (valid) return valid;

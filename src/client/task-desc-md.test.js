@@ -227,7 +227,7 @@ test('styles.css: an import preview is a description box on the card surface who
   assert.equal(box.background, 'var(--c-bg-card)');
 });
 
-test('styles.css: a locked description stays readable; only the editor trigger shows the hover accent', () => {
+test('styles.css: a locked description stays readable; only a description a click edits shows the hover accent', () => {
   // .field-locked fades a control and takes it out of pointer hit-testing …
   const locked = declarations('.field-locked');
   assert.equal(locked.opacity, '0.5');
@@ -238,7 +238,8 @@ test('styles.css: a locked description stays readable; only the editor trigger s
   assert.ok(description, 'no .modal-desc-display.field-locked rule');
   assert.equal(description.opacity, '1');
   assert.equal(description['pointer-events'], 'auto');
-  assert.equal(declarations('.modal-desc-display[role="button"]:hover')?.['border-color'], 'var(--c-primary)');
+  // (TPT9613) The display is text, never a button: the accent follows data-click-to-edit.
+  assert.equal(declarations('.modal-desc-display[data-click-to-edit]:hover')?.['border-color'], 'var(--c-primary)');
   assert.equal(declarations('.modal-desc-display:hover'), null, 'a description that opens no editor must not show the hover accent');
 });
 

@@ -495,3 +495,18 @@ test('localizeFileRefs seeds a self-ignoring .gitignore in the files directory',
     await fileServer.close();
   }
 });
+
+test('localizeFileRefs: a prompt built to stall the file reference search is read in linear time', async () => {
+  // The pattern this search replaced read the rest of the prompt again from every "[": about two
+  // minutes on each of these for one task start. The search takes a few milliseconds. The budget
+  // sits far from both.
+  await withConfig({ API_BASE_URL: 'https://tt.example.test', API_TOKEN: '' }, async (projectRoot) => {
+    const started = process.hrtime.bigint();
+    for (const prompt of ['['.repeat(650000), '[a](u'.repeat(200000)]) {
+      const result = await localizeFileRefs({ taskId: 'obj-1', prompt, taskCommentsBlock: '', projectRoot });
+      assert.strictEqual(result.prompt, prompt);
+    }
+    const elapsed = Number(process.hrtime.bigint() - started) / 1e6;
+    assert.ok(elapsed < 3000, `reading the prompts took ${elapsed.toFixed(0)} ms`);
+  });
+});

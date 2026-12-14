@@ -36,6 +36,13 @@ window.probe = {
     trigger: app.querySelector('.card-edit-btn'),
     readOnly: true,
   }),
+  // (TPT9613) The compare view: a proposal that renames the task and rewrites its description.
+  openCompare: () => openTaskEditModal(task.id, {
+    preloadedTask: { ...structuredClone(task), title: 'Keyboard task renamed', description: 'Proposed description' },
+    compareTask: structuredClone(task),
+    trigger: app.querySelector('.card-edit-btn'),
+    onSavePreview: async () => closeTaskEditModal(true),
+  }),
   closeTaskEditModal,
   requestCloseTaskEditModal,
   openAgentsModal,

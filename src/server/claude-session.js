@@ -29,7 +29,7 @@ const { getTaskTagBundleFromSession, getStaticBundleStats } = require('./static-
 const { buildTurnPrompt, buildNudgeMessage } = require('./providers/transcript');
 const { fetchStatusContext, isLockedTargetStatus } = require('./status-roles');
 const { isTaskKeyLike } = require('./task-key-format');
-const { clearAllProviderSessionIds } = require('./providers/registry');
+const { clearAllProviderSessionIds, objectiveTurnLimits, hasSelectedEffort } = require('./providers/registry');
 const { toolProfileFor } = require('./providers/tool-profiles');
 const { writeScopedMcpConfig } = require('./mcp-spawn-config');
 const taskChatWidgets = require('./task-chat-widgets');
@@ -140,6 +140,28 @@ function resolveClaudeModel(session) {
   if (!session || session.type === 'specChat') return config.CLAUDE_MODEL;
   if ((session.providerType || 'claude') !== 'claude') return config.CLAUDE_MODEL;
   return session.selectedModel || config.CLAUDE_MODEL;
+}
+
+// The `--effort` value of a Claude objective/chat turn: the effort picked with the model
+// (registry.js resolveProviderEffort()), else OBJECTIVE_EFFORT. null — no `--effort` at all —
+// only for a picked 'inherit' whose CLI default level is unknown: the CLI then runs its own
+// default. specChat, the cold-prewarm literal and a non-Claude session never carry a pick.
+function resolveClaudeEffort(session) {
+  return objectiveTurnLimits(session, 'claude', config).effort;
+}
+
+// What a Claude turn's effort adds to its launch: the `--effort` value above and, when the
+// session picked an effort, CLAUDE_CODE_EFFORT_LEVEL with the same value — a task terminal
+// exports a task's effort the same way (task-agent/claude-agent.js). A turn without a pick
+// keeps its env unchanged. `key` tells pooled prewarm procs apart by both.
+function claudeEffortLaunch(session, effort = resolveClaudeEffort(session)) {
+  const env = effort && hasSelectedEffort(session, 'claude') ? { CLAUDE_CODE_EFFORT_LEVEL: effort } : {};
+  return { effort, env, key: `${effort || ''}${env.CLAUDE_CODE_EFFORT_LEVEL ? '+env' : ''}` };
+}
+
+// `--effort <level>`, or nothing when the turn runs the CLI's own default (resolveClaudeEffort()).
+function claudeEffortArgs(effort) {
+  return effort ? ['--effort', effort] : [];
 }
 
 // Tools explicitly denied in objective mode — mirrors the PROHIBITED block in utils.js.
@@ -394,10 +416,10 @@ function signalProcTree(proc, sig) {
 // Argv for a session running under a tool profile (task chat). The profile, not the objective
 // read-only fence, decides the tool lists; the system prompt is always appended (it carries
 // the chat's rules, and SIMPLE_MODE's "no static bundle" reason does not apply to it).
-function buildProfileArgs(session, profile) {
+function buildProfileArgs(session, profile, effort) {
   const args = [
     '--model', resolveClaudeModel(session),
-    '--effort', config.OBJECTIVE_EFFORT,
+    ...claudeEffortArgs(effort),
     '-p', '--verbose',
     '--output-format', 'stream-json',
     '--include-partial-messages',
@@ -411,12 +433,12 @@ function buildProfileArgs(session, profile) {
   return args;
 }
 
-function buildObjectiveArgs(session) {
+function buildObjectiveArgs(session, effort = resolveClaudeEffort(session)) {
   const profile = toolProfileFor(session, 'claude');
-  if (profile) return buildProfileArgs(session, profile);
+  if (profile) return buildProfileArgs(session, profile, effort);
   const args = [
     '--model', resolveClaudeModel(session),
-    '--effort', config.OBJECTIVE_EFFORT,
+    ...claudeEffortArgs(effort),
     '-p', '--verbose',
     '--output-format', 'stream-json',
     '--include-partial-messages',
@@ -467,7 +489,9 @@ function prewarmObjectiveCold(projectRoot) {
   const projectExtras = sharedProjectEnvExtras(root);
   const projectId = projectExtras.API_PROJECT_ID || config.API_PROJECT_ID;
   if (projectId) prewarmArchCache({ projectId, projectRoot: root });
-  const args = buildObjectiveArgs({ claudeSessionId: null, systemPrompt: null, projectPath: root });
+  const coldSession = { claudeSessionId: null, systemPrompt: null, projectPath: root };
+  const effort = claudeEffortLaunch(coldSession);
+  const args = buildObjectiveArgs(coldSession, effort.effort);
   const turnId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
   const env = config.OBJECTIVE_DEBUG_STARTUP
     ? augmentPathEnv({ TERM: 'dumb', DEBUG: '*', TIPATASK_TURN_ID: turnId, ...projectExtras })
@@ -479,7 +503,8 @@ function prewarmObjectiveCold(projectRoot) {
     console.warn(`[objective:prewarm:cold] Spawn failed: ${err.message}`);
     return;
   }
-  const pw = { proc, spawnedAt: Date.now(), ttlTimer: null, model: config.CLAUDE_MODEL, projectRoot: root };
+  const pw = { proc, spawnedAt: Date.now(), ttlTimer: null, model: config.CLAUDE_MODEL, projectRoot: root,
+    effortKey: effort.key };
   _coldPrewarm = pw;
   proc.stderr.on('data', () => {});
   proc.on('close', (code) => {
@@ -500,8 +525,9 @@ function prewarmObjectiveCold(projectRoot) {
 // C1029: wantedModel lets the caller reject a cold-prewarmed proc spawned for a
 // different --model than the one the incoming turn actually needs (chat-model-selector
 // picked a non-default model before the first turn ever sent). wantedProjectRoot applies
-// the same guard to the per-project cwd and credentials captured by the cold slot.
-function consumeColdPrewarm(wantedModel, wantedProjectRoot) {
+// the same guard to the per-project cwd and credentials captured by the cold slot, and
+// wantedEffortKey (claudeEffortLaunch().key) to an effort picked before the first turn.
+function consumeColdPrewarm(wantedModel, wantedProjectRoot, wantedEffortKey) {
   if (!_coldPrewarm) return null;
   if (wantedProjectRoot != null && _coldPrewarm.projectRoot !== wantedProjectRoot) {
     killColdPrewarm('cross-project');
@@ -509,6 +535,10 @@ function consumeColdPrewarm(wantedModel, wantedProjectRoot) {
   }
   if (wantedModel != null && _coldPrewarm.model !== wantedModel) {
     killColdPrewarm('model-mismatch');
+    return null;
+  }
+  if (wantedEffortKey != null && _coldPrewarm.effortKey !== wantedEffortKey) {
+    killColdPrewarm('effort-mismatch');
     return null;
   }
   const pw = _coldPrewarm;
@@ -607,12 +637,13 @@ function prewarmObjective(session, taskId) {
   if (session.proc) return; // turn active
   if (session._aborted) return;
 
-  const args = buildObjectiveArgs(session);
+  const _pwEffort = claudeEffortLaunch(session);
+  const args = buildObjectiveArgs(session, _pwEffort.effort);
   const turnId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
   const _pwProjExtras = projectEnvExtras(session);
   const env = config.OBJECTIVE_DEBUG_STARTUP
-    ? augmentPathEnv({ TERM: 'dumb', DEBUG: '*', TIPATASK_TURN_ID: turnId, TIPATASK_OBJECTIVE_TASK_ID: taskId, ..._pwProjExtras })
-    : augmentPathEnv({ TERM: 'dumb', TIPATASK_TURN_ID: turnId, TIPATASK_OBJECTIVE_TASK_ID: taskId, ..._pwProjExtras });
+    ? augmentPathEnv({ TERM: 'dumb', DEBUG: '*', TIPATASK_TURN_ID: turnId, TIPATASK_OBJECTIVE_TASK_ID: taskId, ..._pwEffort.env, ..._pwProjExtras })
+    : augmentPathEnv({ TERM: 'dumb', TIPATASK_TURN_ID: turnId, TIPATASK_OBJECTIVE_TASK_ID: taskId, ..._pwEffort.env, ..._pwProjExtras });
   const prewarmCwd = session.projectPath || config.PROJECT_ROOT;
 
   let proc;
@@ -623,7 +654,8 @@ function prewarmObjective(session, taskId) {
     return;
   }
 
-  const pw = { proc, spawnedAt: Date.now(), sessionId: session.claudeSessionId, ttlTimer: null, model: resolveClaudeModel(session) };
+  const pw = { proc, spawnedAt: Date.now(), sessionId: session.claudeSessionId, ttlTimer: null, model: resolveClaudeModel(session),
+    effortKey: _pwEffort.key };
   _prewarmedProcs.set(taskId, pw);
 
   // Drain stderr to prevent kernel pipe buffer filling
@@ -747,22 +779,22 @@ function clearTurnDeadline(session) {
   if (session._turnDeadline) { clearTimeout(session._turnDeadline); session._turnDeadline = null; }
 }
 
-function armTurnDeadline(session, taskId) {
+function armTurnDeadline(session, taskId, limits) {
   if (session._turnDeadline) return; // already armed for this user turn
   session._turnDeadline = setTimeout(() => {
     session._turnDeadline = null;
-    console.log(`[objective] Turn deadline ${config.OBJECTIVE_TURN_MAX_MS}ms exceeded for task ${taskId} — giving up`);
-    emitObjectiveError(session, taskId, 'turn-deadline', session._retryAttempt || 0);
-  }, config.OBJECTIVE_TURN_MAX_MS);
+    console.log(`[objective] Turn deadline ${limits.deadlineMs}ms (${limits.effort || 'CLI default'}) exceeded for task ${taskId} — giving up`);
+    emitObjectiveError(session, taskId, 'turn-deadline', session._retryAttempt || 0, { effort: limits.effort, limitMs: limits.deadlineMs });
+  }, limits.deadlineMs);
 }
 
-function armIdleWatchdog(session, taskId) {
+function armIdleWatchdog(session, taskId, limits) {
   if (session._idleTimer) clearTimeout(session._idleTimer);
   session._idleTimer = setTimeout(() => {
     session._idleTimer = null;
-    console.log(`[objective] Stream idle >${config.OBJECTIVE_STREAM_IDLE_MS}ms — retrying task ${taskId}`);
-    scheduleRetry(session, taskId, 'stream-idle-timeout');
-  }, config.OBJECTIVE_STREAM_IDLE_MS);
+    console.log(`[objective] Stream idle >${limits.idleMs}ms — retrying task ${taskId}`);
+    scheduleRetry(session, taskId, 'stream-idle-timeout', limits);
+  }, limits.idleMs);
 }
 
 // `extra` — optional diagnostic fields copied onto the WS frame (e.g. `message`: the CLI's own
@@ -788,10 +820,11 @@ function emitObjectiveError(session, taskId, reason, attempts, extra) {
     session.abortController = new AbortController();
   }
   let droppedUserTurn = false;
-  // Keep the original objective prompt on a stall: Retry restarts from messages[0].
+  // Retry after a planner timeout restarts from messages[0].
+  const keepFirst = reason === 'stream-stalled' || (session.type === 'objective' && extra?.limitMs != null);
   if (session.type === 'taskChat') {
     droppedUserTurn = !!taskChatWidgets.dropTaskChatUserTurn(session);
-  } else if (session.messages.length > (reason === 'stream-stalled' ? 1 : 0) && session.messages[session.messages.length - 1].role === 'user') {
+  } else if (session.messages.length > (keepFirst ? 1 : 0) && session.messages[session.messages.length - 1].role === 'user') {
     session.messages.pop();
     droppedUserTurn = true;
   }
@@ -814,12 +847,13 @@ function emitObjectiveError(session, taskId, reason, attempts, extra) {
   }
 }
 
-function scheduleRetry(session, taskId, reason) {
+function scheduleRetry(session, taskId, reason, limits) {
   if (session._retrying) return;
   if (session._aborted) return;
   const attempt = session._retryAttempt || 0;
   if (attempt >= config.OBJECTIVE_MAX_RETRIES) {
-    emitObjectiveError(session, taskId, reason, attempt);
+    const timeout = reason === 'stream-idle-timeout' ? { effort: limits.effort, limitMs: limits.idleMs } : undefined;
+    emitObjectiveError(session, taskId, reason, attempt, timeout);
     return;
   }
   session._retrying = true;
@@ -841,7 +875,7 @@ function scheduleRetry(session, taskId, reason) {
     session._retryTimer = null;
     session._retryAttempt = attempt + 1;
     session._retrying = false;
-    spawnObjectiveTurn(session, taskId);
+    spawnObjectiveTurn(session, taskId, limits);
   }, backoff);
 }
 
@@ -988,7 +1022,7 @@ function turnElapsedMs(session, turnStartedAt) {
   return Date.now() - (session.timingMilestones.turnStart || turnStartedAt);
 }
 
-function spawnObjectiveTurn(session, taskId) {
+function spawnObjectiveTurn(session, taskId, limits = objectiveTurnLimits(session, 'claude', config)) {
   // A torn-down chat never starts another turn, whatever still held a reference to it (throttle
   // drain, nudge, a spec-chat handler resuming after an await). Free any slot requestTurn() may
   // have granted this call (C1031 early-return contract); a no-op when there is none.
@@ -1001,8 +1035,8 @@ function spawnObjectiveTurn(session, taskId) {
   clearHeartbeat(session);
   session._aborted = false;
   const touchStallWatchdog = throttle.watchTurn(taskId, () => {
-    emitObjectiveError(session, taskId, 'stream-stalled', session._retryAttempt || 0);
-  });
+    emitObjectiveError(session, taskId, 'stream-stalled', session._retryAttempt || 0, { effort: limits.effort, limitMs: limits.stallMs });
+  }, limits.stallMs);
   // C1255 — fallback turn-start clock for the elapsedMs field on objective-progress payloads,
   // used only when OBJECTIVE_TIMING_ENABLED is false (timingMilestones.turnStart stays null then).
   const turnStartedAt = Date.now();
@@ -1034,7 +1068,7 @@ function spawnObjectiveTurn(session, taskId) {
     session.timingMilestones.bottleneck = null;
   }
 
-  armTurnDeadline(session, taskId);
+  armTurnDeadline(session, taskId, limits);
 
   const resultPath = path.join(config.USER_DATA_ROOT, 'objective-result.md');
   fs.unlink(resultPath).catch(() => {});
@@ -1055,12 +1089,13 @@ function spawnObjectiveTurn(session, taskId) {
   const profile = toolProfileFor(session, 'claude');
   const sessionTaskId = (profile && session.taskKey) || taskId;
   const _taskEnv = profile && session.taskKey ? { TIPATASK_TASK_ID: session.taskKey } : {};
+  const _effort = claudeEffortLaunch(session, limits.effort);
   const env = config.SIMPLE_MODE
-    ? augmentPathEnv({ TERM: 'dumb', ..._taskEnv, ..._projExtras })
+    ? augmentPathEnv({ TERM: 'dumb', ..._taskEnv, ..._effort.env, ..._projExtras })
     : config.OBJECTIVE_DEBUG_STARTUP
-      ? augmentPathEnv({ TERM: 'dumb', DEBUG: '*', TIPATASK_TURN_ID: turnId, TIPATASK_OBJECTIVE_TASK_ID: sessionTaskId, ..._taskEnv, ..._projExtras })
-      : augmentPathEnv({ TERM: 'dumb', TIPATASK_TURN_ID: turnId, TIPATASK_OBJECTIVE_TASK_ID: sessionTaskId, ..._taskEnv, ..._projExtras });
-  const args = buildObjectiveArgs(session);
+      ? augmentPathEnv({ TERM: 'dumb', DEBUG: '*', TIPATASK_TURN_ID: turnId, TIPATASK_OBJECTIVE_TASK_ID: sessionTaskId, ..._taskEnv, ..._effort.env, ..._projExtras })
+      : augmentPathEnv({ TERM: 'dumb', TIPATASK_TURN_ID: turnId, TIPATASK_OBJECTIVE_TASK_ID: sessionTaskId, ..._taskEnv, ..._effort.env, ..._projExtras });
+  const args = buildObjectiveArgs(session, limits.effort);
   if (profile) {
     // Only the profile's MCP servers exist for this turn — no other project or user-level
     // server is loaded. Without a derived file (no .mcp.json) the tool lists are the fence.
@@ -1075,13 +1110,13 @@ function spawnObjectiveTurn(session, taskId) {
   let pw = prewarmEnabled ? _prewarmedProcs.get(taskId) : null;
 
   // Cold path: first turn with no claudeSessionId — try the global cold prewarm slot.
-  // consumeColdPrewarm() rejects and kills a slot whose model or project root differs.
+  // consumeColdPrewarm() rejects and kills a slot whose model, effort or project root differs.
   if (!pw && !session.claudeSessionId && prewarmEnabled && !session.rehashIntent && !session.presetPlanner) {
-    const cpw = consumeColdPrewarm(resolveClaudeModel(session), cwd);
+    const cpw = consumeColdPrewarm(resolveClaudeModel(session), cwd, _effort.key);
     if (cpw) pw = { ...cpw, sessionId: null };
   }
 
-  const sessionMatches = pw && pw.model === resolveClaudeModel(session) && (
+  const sessionMatches = pw && pw.model === resolveClaudeModel(session) && pw.effortKey === _effort.key && (
     pw.sessionId === session.claudeSessionId ||
     (pw.sessionId == null && !session.claudeSessionId)
   );
@@ -1141,10 +1176,10 @@ function spawnObjectiveTurn(session, taskId) {
   session._retrying = false;
   session._resultFinalized = false;
 
-  armIdleWatchdog(session, taskId);
+  armIdleWatchdog(session, taskId, limits);
 
   const turnNum = session.messages.filter(m => m.role === 'user').length;
-  console.log(`[objective] Turn ${turnNum} for task ${taskId} (pid ${proc.pid}, resume=${!!session.claudeSessionId})`);
+  console.log(`[objective] Turn ${turnNum} for task ${taskId} (pid ${proc.pid}, resume=${!!session.claudeSessionId}, effort=${_effort.effort || 'cli-default'})`);
 
   // Write prompt to stdin, then close so claude processes it
   const hasProviderSession = !!session.claudeSessionId;
@@ -1316,9 +1351,28 @@ function spawnObjectiveTurn(session, taskId) {
   // Parse stream-json (SSE) events
   let sseLineBuffer = '';
   let _firstStdoutSeen = false;
-  // Text deltas seen this turn. Gates the full-assistant-message fallback below on what was
-  // actually streamed, not on a timing milestone that only exists when timing is enabled.
+  // Full assistant messages echo their streamed text. New Objective resets this flag at
+  // message_start so a later message delivered only in full can still supply its text.
   let _textStreamed = false;
+  let paragraphPending = false;
+  function appendText(text) {
+    if (!text) return;
+    if (session.type === 'taskChat') text = taskChatWidgets.separateTextRun(session, text);
+    if (paragraphPending) {
+      const previous = session.turnBuffer;
+      if (previous && !previous.endsWith('\n\n') && !text.startsWith('\n\n')) {
+        const missing = 2 - Number(previous.endsWith('\n')) - Number(text.startsWith('\n'));
+        text = '\n'.repeat(missing) + text;
+      }
+      paragraphPending = false;
+    }
+    session.turnBuffer += text;
+    session.buffer += text;
+    if (session.buffer.length > config.MAX_SCROLLBACK) session.buffer = session.buffer.slice(-config.MAX_SCROLLBACK);
+    if (session.ws && session.ws.readyState === session.ws.OPEN) {
+      session.ws.send(JSON.stringify({ type: 'data', tabId: session.tabId, data: text }));
+    }
+  }
   // Track accumulated input JSON for get_tag_architecture(s) tool calls this turn
   let _archToolBuf = null;   // string being accumulated, or null if not tracking
   let _archToolName = null;  // tool name being tracked
@@ -1331,7 +1385,7 @@ function spawnObjectiveTurn(session, taskId) {
       _firstStdoutSeen = true;
       session.timingMilestones.firstStdoutAt = Date.now();
     }
-    armIdleWatchdog(session, taskId);
+    armIdleWatchdog(session, taskId, limits);
     const str = chunk.toString();
     session.turnRawSse += str;
     sseLineBuffer += str;
@@ -1349,6 +1403,10 @@ function spawnObjectiveTurn(session, taskId) {
         // --include-partial-messages wraps raw Anthropic SSE events in {type:"stream_event",event:{...}}.
         // Unwrap so content_block_delta/start/stop handlers see the inner event directly.
         const inner = (event.type === 'stream_event' && event.event) ? event.event : event;
+        if (session.type === 'objective') {
+          if (inner.type === 'message_start') _textStreamed = false;
+          if (inner.type === 'message_start' || inner.type === 'content_block_start') paragraphPending = true;
+        }
 
         // Capture Claude session ID from init event
         if (event.type === 'system' && event.subtype === 'init' && event.session_id) {
@@ -1443,17 +1501,8 @@ function spawnObjectiveTurn(session, taskId) {
             if (!session.timingMilestones.firstSignalAt) session.timingMilestones.firstSignalAt = now;
             session.timingMilestones.lastSignalAt = now; // C1255
           }
-          // A task chat's first text after a tool call opens a new run (task-chat-widgets.js).
-          const text = session.type === 'taskChat' ? taskChatWidgets.separateTextRun(session, inner.delta.text) : inner.delta.text;
-          _textStreamed = true;
-          session.turnBuffer += text;
-          session.buffer += text;
-          if (session.buffer.length > config.MAX_SCROLLBACK) {
-            session.buffer = session.buffer.slice(-config.MAX_SCROLLBACK);
-          }
-          if (session.ws && session.ws.readyState === session.ws.OPEN) {
-            session.ws.send(JSON.stringify({ type: 'data', tabId: session.tabId, data: text }));
-          }
+          if (inner.delta.text) _textStreamed = true;
+          appendText(inner.delta.text);
           if (session.type === 'specChat') tryEmitSpecSuggestion(session);
           else if (session.type === 'taskChat') tryEmitTaskChatWidgets(session);
           else tryEmitTaskCards(session);
@@ -1474,13 +1523,9 @@ function spawnObjectiveTurn(session, taskId) {
         // Full assistant message (fallback when no streaming deltas arrived)
         if (event.type === 'assistant' && event.message?.content) {
           for (const block of event.message.content) {
-            if (block.type === 'text' && block.text && !_textStreamed && !session.timingMilestones.firstChunk) {
-              const text = session.type === 'taskChat' ? taskChatWidgets.separateTextRun(session, block.text) : block.text;
-              session.turnBuffer += text;
-              session.buffer += text;
-              if (session.ws && session.ws.readyState === session.ws.OPEN) {
-                session.ws.send(JSON.stringify({ type: 'data', tabId: session.tabId, data: text }));
-              }
+            if (block.type === 'text' && block.text && !_textStreamed) {
+              paragraphPending = session.type === 'objective';
+              appendText(block.text);
               if (session.type === 'taskChat') tryEmitTaskChatWidgets(session);
             }
           }
@@ -1677,7 +1722,7 @@ function spawnObjectiveTurn(session, taskId) {
     if (STDERR_ERROR_PATTERNS.test(data) && !session._retrying) {
       const match = data.match(STDERR_ERROR_PATTERNS);
       console.log(`[objective] stderr matched retry pattern for task ${taskId}: ${match && match[0]}`);
-      scheduleRetry(session, taskId, `stderr:${match && match[0]}`);
+      scheduleRetry(session, taskId, `stderr:${match && match[0]}`, limits);
     }
   });
 
@@ -1720,7 +1765,7 @@ function spawnObjectiveTurn(session, taskId) {
       const hasCards = /```json[\s\S]*?"changes"/i.test(session.turnBuffer);
       if (!hasCards && (session._retryAttempt || 0) < config.OBJECTIVE_MAX_RETRIES) {
         console.log(`[objective] Non-zero exit (${code}) with no cards — triggering retry`);
-        scheduleRetry(session, taskId, `exit-code-${code}`);
+        scheduleRetry(session, taskId, `exit-code-${code}`, limits);
         return;
       }
     }
@@ -1978,6 +2023,24 @@ async function finalizeCloseTurn(session, code, taskId, resultPath) {
   }
 }
 
+const APPLIED_IMPROVEMENTS_HEADING = '## Applied Improvements\n';
+
+// The body of the "## Applied Improvements" section of tt-performance-suggestions.md: from
+// the heading's first line break to the next "\n## " or to the whitespace that ends the text,
+// whichever comes first; null without the heading. Same result as
+// doc.match(/## Applied Improvements\n([\s\S]*?)(?=\n## |\s*$)/)?.[1], in time linear in the
+// document. Teammates write that knowledge file, and the pattern rescanned a run of
+// whitespace from each of its characters: minutes for a few hundred thousand newlines.
+function appliedImprovementsSection(doc) {
+  const heading = doc.indexOf(APPLIED_IMPROVEMENTS_HEADING);
+  if (heading === -1) return null;
+  const from = heading + APPLIED_IMPROVEMENTS_HEADING.length;
+  let end = doc.length;
+  while (end > from && /\s/.test(doc[end - 1])) end -= 1;
+  const next = doc.indexOf('\n## ', from);
+  return doc.slice(from, next === -1 ? end : Math.min(next, end));
+}
+
 async function spawnEfficiencyAnalysis(session, totalMs) {
   const epoch = session._epoch || 0;
   await ensureSessionStartName(session); // best-effort — degrades to 'pending' if unresolved
@@ -1996,9 +2059,9 @@ async function spawnEfficiencyAnalysis(session, totalMs) {
   try {
     const perfDocPath = path.join(config.PROJECT_ROOT, 'ai/architecture/tt-performance-suggestions.md');
     const perfDoc = await fs.readFile(perfDocPath, 'utf8');
-    const sectionMatch = perfDoc.match(/## Applied Improvements\n([\s\S]*?)(?=\n## |\s*$)/);
-    if (sectionMatch) {
-      appliedImprovementsBlock = `Already-implemented improvements (DO NOT propose duplicates of these — skip any proposal whose mechanism overlaps with the table below):\n${sectionMatch[1].trim()}\n\n`;
+    const section = appliedImprovementsSection(perfDoc);
+    if (section !== null) {
+      appliedImprovementsBlock = `Already-implemented improvements (DO NOT propose duplicates of these — skip any proposal whose mechanism overlaps with the table below):\n${section.trim()}\n\n`;
     }
   } catch { /* non-fatal — proceed without dedup context */ }
 
@@ -2079,6 +2142,7 @@ module.exports = {
   trackHelperProc,
   armIdleCacheWork,
   spawnEfficiencyAnalysis,
+  appliedImprovementsSection,
   startSleepWatchdog,
   objectiveCacheActivity,
   killHeartbeatProc,
@@ -2095,4 +2159,5 @@ module.exports = {
   ensureSessionStartName,
   computeTurnSpans, // C1255 — /api/objective/timing computes live spans mid-turn with this
   resolveClaudeModel, // the value both spawn sites pass as `--model` — tested against applyModelSelection()
+  resolveClaudeEffort, // the value both spawn sites pass as `--effort` — tested against applyModelSelection()
 };

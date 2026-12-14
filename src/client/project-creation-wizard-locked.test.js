@@ -30,14 +30,18 @@ async function withWizard(electronAPI, run) {
   try {
     const root = fileURLToPath(new URL('../../', import.meta.url));
     const result = await build({
-      stdin: { contents: `export * as wizard from './src/client/project-creation-wizard.js';`, resolveDir: root },
+      stdin: {
+        contents: `export * as wizard from './src/client/project-creation-wizard.js';
+          export * as presets from './src/client/work-presets.js';`,
+        resolveDir: root,
+      },
       bundle: true, platform: 'node', format: 'esm', write: false, loader: { '.css': 'empty' },
     });
     const bundle = join(scratch, 'wizard.mjs');
     writeFileSync(bundle, result.outputFiles[0].contents);
-    const { wizard } = await import(pathToFileURL(bundle).href);
+    const { wizard, presets } = await import(pathToFileURL(bundle).href);
     const flush = () => new Promise(resolve => setTimeout(resolve, 20));
-    try { await run({ wizard, flush }); } finally { wizard.close(); }
+    try { await run({ wizard, presets, flush }); } finally { wizard.close(); }
   } finally {
     await window.happyDOM.abort();
     for (const [key, descriptor] of globals) {
@@ -345,7 +349,7 @@ const summaryValue = (key) => [...overlay().querySelectorAll('.setup-modal-summa
   ?.querySelector('.setup-modal-summary-val').textContent;
 
 test('work presets track none, mixed and all in place; removing Software skips a prior code seed', async () => {
-  await withWizard(presetLockedAPI(), async ({ wizard, flush }) => {
+  await withWizard(presetLockedAPI(), async ({ wizard, presets, flush }) => {
     let detail;
     wizard.open({ projectPath: '/tmp/p', onComplete: d => { detail = d; } });
     await flush();
@@ -361,6 +365,10 @@ test('work presets track none, mixed and all in place; removing Software skips a
     await flush();
     $('#wiz-next-btn').click();
     const all = $('#wiz-work-all');
+    // (TPT9540) The step's cards are the shared work-domain picker Settings ▸ Presets shows too.
+    const shared = document.createElement('div');
+    shared.innerHTML = presets.workPresetCardsHtml();
+    assert.equal($('.wizard-work-grid').innerHTML, shared.innerHTML, 'the shared work-domain picker');
     const inputs = [...overlay().querySelectorAll('.wizard-work-grid input')];
     assert.equal(inputs.length, 8);
     assert.equal($('#wiz-next-btn').disabled, true);

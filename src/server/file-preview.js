@@ -13,7 +13,7 @@ const MEDIA_MIME = new Map(Object.entries({
   '.bmp': 'image/bmp', '.pdf': 'application/pdf',
 }));
 const PROTECTED_NAMES = new Set([
-  '.git', '.tipatask', '.tipatask-account.json', '.mcp.json', '.ssh', '.npmrc', '.netrc',
+  '.git', '.tipatask', '.tipatask-account.json', '.tipatask-project-keys.json', '.mcp.json', '.ssh', '.npmrc', '.netrc',
   '.git-credentials', '.credentials.json', '.envrc',
 ]);
 const AGENT_CONFIG_PATHS = [

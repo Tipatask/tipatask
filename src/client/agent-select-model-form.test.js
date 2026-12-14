@@ -10,6 +10,11 @@ import { Window } from 'happy-dom';
 import { renderAgentSelect, agentModelPick, setPiProviders, computePiSaveRows } from './agent-select.js';
 import { LOCALES } from './i18n.js';
 
+// (TPT9585) writeProjectConfig() keeps the Pi keys below in the project key store under
+// TIPATASK_USER_DATA: own user-data root, the runner's shared one is rewritten concurrently.
+process.env.TIPATASK_USER_DATA = mkdtempSync(join(tmpdir(), 'tt-agent-select-data-'));
+test.after(() => rmSync(process.env.TIPATASK_USER_DATA, { recursive: true, force: true }));
+
 // (TPT637) Edit Agents' Claude/Codex model picks follow the wizard's card contract: the card reads
 // `<Agent> · <model>`, and its ✎ opens one inline `.setup-modal-agent-form--model` under it. Driven
 // in happy-dom with the real renderer, then through the real Edit Agents modal (esbuild bundle —
@@ -580,11 +585,13 @@ test('switching a custom row to another provider hides the box and drops tools:f
 });
 
 test('Edit Agents: an unchecked box writes tools:false to config.json on that row only; re-checking it removes the field', async () => {
-  const { readProjectConfig, writeProjectConfig, rendererPiModels, buildAgentsConfigPatch } = createRequire(import.meta.url)('../server/project-config.js');
+  const { readProjectConfig, writeProjectConfig, rendererPiModels, buildAgentsConfigPatch, readPiEntries } = createRequire(import.meta.url)('../server/project-config.js');
   const root = mkdtempSync(join(tmpdir(), 'tt-agents-tools-'));
   const KIMI = { model: 'openrouter/moonshotai/kimi-k3', apiKey: 'sk-or-x' };
   writeProjectConfig(root, { TASK_AGENT: 'claude', AVAILABLE_AGENTS: 'claude,pi', PI_MODELS: [KIMI] });
+  // (TPT9585) config.json rows carry no apiKey; the key reads back from the project key store.
   const onDisk = () => JSON.parse(readFileSync(join(root, '.tipatask', 'config.json'), 'utf8')).PI_MODELS;
+  const withoutKey = ({ apiKey, ...row }) => row;
   // The two IPC handlers Edit Agents calls (main/ipc/api-router.js api:project.config /
   // api:project.saveAgents), over the real config code and a real config.json.
   const api = {
@@ -628,7 +635,8 @@ test('Edit Agents: an unchecked box writes tools:false to config.json on that ro
       $('#agents-modal-save').click();
       await flush();
       assert.equal($('.agents-modal'), null, 'the modal closed after saving');
-      assert.deepEqual(onDisk(), [KIMI, { ...RECRAFT, tools: false }], 'tools:false on the custom row only; the stored key kept');
+      assert.deepEqual(onDisk(), [withoutKey(KIMI), withoutKey({ ...RECRAFT, tools: false })], 'tools:false on the custom row only');
+      assert.deepEqual(readPiEntries(readProjectConfig(root)), [KIMI, { ...RECRAFT, tools: false }], 'the stored key kept');
 
       modal.openAgentsModal();
       await flush();
@@ -642,7 +650,8 @@ test('Edit Agents: an unchecked box writes tools:false to config.json on that ro
       await flush();
       assert.equal($('.agents-modal'), null, 'the modal closed after saving again');
     });
-    assert.deepEqual(onDisk(), [KIMI, RECRAFT], 're-checked: the field is gone');
+    assert.deepEqual(onDisk(), [withoutKey(KIMI), withoutKey(RECRAFT)], 're-checked: the field is gone');
+    assert.deepEqual(readPiEntries(readProjectConfig(root)), [KIMI, RECRAFT]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

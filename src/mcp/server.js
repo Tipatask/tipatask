@@ -27,7 +27,15 @@ const { buildArchitectureReply } = require('./arch-budget');
 // uppercased.) Verbatim-copied twin: api/src/routes/mcp.js — keep in sync.
 function normalizeTaskKey(raw) {
   if (typeof raw !== 'string') return '';
-  let k = raw.trim().replace(/^[\["'`]+|[\]"'`.,;:)]+$/g, '').trim();
+  // The wrapping is cut with two index scans. One pattern for both ends retries its
+  // trailing-punctuation run from every position of a run that stops short of the end,
+  // which is quadratic in the length of a value the caller chooses.
+  const text = raw.trim();
+  let start = 0;
+  let end = text.length;
+  while (start < end && '["\'`'.includes(text[start])) start += 1;
+  while (end > start && ']"\'`.,;:)'.includes(text[end - 1])) end -= 1;
+  let k = text.slice(start, end).trim();
   const m = k.match(/^([a-zA-Z]{1,6})\s*(\d+)$/);
   if (m) k = m[1].toUpperCase() + m[2];
   return k;

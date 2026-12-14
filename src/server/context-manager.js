@@ -20,8 +20,8 @@ function clearContext(session, taskId) {
   session._retryAttempt = 0;
   // C1029: null every provider's session id, not just Claude's — a restart must not
   // leave a stale gemini/pi/codex session id behind that a later provider switch could
-  // mis-resume. providerType/selectedModel are intentionally NOT reset here — a restart
-  // keeps the user's current model choice (session-state.js comment).
+  // mis-resume. providerType/selectedModel/selectedEffort are intentionally NOT reset here —
+  // a restart keeps the user's current model and effort choice (session-state.js comment).
   clearAllProviderSessionIds(session);
   session._providerSwitchPending = false;
   session.messages = [];

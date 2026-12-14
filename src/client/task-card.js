@@ -7,14 +7,14 @@ import {
   isActiveName, isClosedName, isStartName, isInProgressName, isCompleteName, isCanceledName,
   startName, inProgressName, completeName,
 } from './status-registry.js';
-import { escapeAttr, renderMarkdown, truncateMarkdownAtParagraph, renderTagBadge, shortModelName, computeTooltipAnchor, isRectClipped, pushSubtaskCrumb, showToast, projectHeader, markTruncatedCards, skipTransitionsForFrame } from './utils.js';
+import { escapeAttr, renderMarkdown, truncateMarkdownAtParagraph, renderTagBadge, shortModelName, computeTooltipAnchor, inPlaceTooltipBox, isRectClipped, pushSubtaskCrumb, showToast, projectHeader, markTruncatedCards, skipTransitionsForFrame } from './utils.js';
 // (C1340) Aliased — renderCard()'s task-object param is itself named `t`, same
 // collision chat-task-preview.js already works around this way.
 import { t as translate } from './i18n.js';
 import { startTerminalSession } from './ws-client.js';
 import { trackQueuedStart } from './queued-start-rollback.js';
 import { configuredAgentModel, showBulkAgentStartModal, terminateSessionFromCard, refreshParentSubtaskLabel, updateClaudeButtons, filterPiStarts, toastStartFailures, revertRefusedStarts, getProjectTaskList, ensureProjectTaskList, patchProjectTaskList, projectTaskRow } from './task-board.js';
-import { agentNotice } from './console-modal.js';
+import { agentNotice, openAgentSelectorModal, openTerminal } from './console-modal.js';
 import { groupTitle, getSprintsEnabled } from './group-label.js';
 import { perfStart, perfEnd } from './perf-log.js';
 import { buildSubtasksLabel } from './subtask-count.js';
@@ -22,7 +22,9 @@ import { attentionClass, isAttentionRaised, clearAttention } from './attention-s
 import { activityChipHtml, refreshActivityChip } from './task-activity.js';
 import { MERGE_DOT, mergeButtonHtml, syncTaskMergeCard, initializeTaskMerge } from './task-merge.js';
 import { FINISH_DOT, finishButtonHtml, syncTaskFinishCard, initializeTaskFinish } from './task-finish.js';
-import { openTaskWorkspace, openTaskAgentPicker } from './task-edit-modal.js';
+import { openTaskWorkspace, openTaskAgentPicker, applyTaskStartAgentPatch } from './task-edit-modal.js';
+import { taskStartPicks } from './agent-pick-memory.js';
+import { api } from './api-client.js';
 import { permissionButtonHtml, syncPermissionModeButton, initializeTaskPermissionMode } from './task-permission-mode.js';
 import { discussButtonHtml, bindDiscussButton } from './card-discuss.js';
 import { isDragStateStale, resolveDropTier, shouldDeferForDrag } from './drag-state.js';
@@ -133,7 +135,9 @@ let _onOpenPreviewCardModal = null;
 // Native `title=` is stuck at Chromium's own ~1s hover delay — can't be sped up via CSS,
 // and stacks a second tooltip behind ours if left on the element. Reuses the same
 // body-appended `position: fixed` pattern as the card-title tooltip (setupCardInteractions
-// below), just with a much shorter delay and anchored below the button instead of the title.
+// below), just with a much shorter delay and anchored below the button instead of on it.
+// (TPT9624) So no element of a card carries both `title` and `data-tip`; the card title has
+// neither (its own tooltip reads the title text).
 let _btnTip = null;
 let _btnTipTimer = null;
 let _btnTipBound = false;
@@ -294,6 +298,96 @@ export function pickFirstStartableChild(children) {
 const hoverExpandTimers = new WeakMap();
 let hoverCollapseTimer = null;
 let _titleTooltip = null;
+// (TPT9584) The .card-title the open tooltip belongs to, and whether syncTitleTooltip() keeps it
+// on that title (the board tooltip; a proposal title's pill stays where it was pinned).
+let _titleTooltipFor = null;
+let _titleTooltipFollows = false;
+let _titleTooltipTracking = false;
+
+function hideTitleTooltip() {
+  if (_titleTooltip) _titleTooltip.remove();
+  _titleTooltip = null;
+  _titleTooltipFor = null;
+  _titleTooltipFollows = false;
+}
+
+// (TPT9624) Whether the board shows only part of a card title: its one-line text runs past the
+// title's box, which then ends in an ellipsis. The inline .card-title-inner keeps its full text
+// width; scrollWidth is the fallback for a title without it.
+function isTitleTruncated(titleEl) {
+  const inner = titleEl.querySelector('.card-title-inner');
+  const textWidth = inner ? inner.getBoundingClientRect().width : 0;
+  return textWidth > titleEl.clientWidth + 0.5 || titleEl.scrollWidth > titleEl.clientWidth;
+}
+
+// (TPT9624) The visible board: #app's box cut to the window (the board scrolls with the page,
+// and the left menu sits outside #app). The window alone for a title outside #app.
+function visibleBoardRect(titleEl) {
+  const root = document.documentElement;
+  const view = { left: 0, top: 0, right: root.clientWidth || window.innerWidth, bottom: root.clientHeight || window.innerHeight };
+  const board = titleEl.closest('#app')?.getBoundingClientRect();
+  if (!board || !(board.right > board.left)) return view;
+  return {
+    left: Math.max(view.left, board.left),
+    right: Math.min(view.right, board.right),
+    top: Math.max(view.top, board.top),
+    bottom: Math.min(view.bottom, board.bottom),
+  };
+}
+
+// (TPT9624) The board title tooltip lies on the truncated title itself: its box starts its own
+// padding + border left of and above the title, so its first line lies on the title line, and the
+// rest of the full title wraps below it over the card. It is at least as wide as the title, so no
+// part of the ellipsized title shows beside it. Near the visible board's right edge it is anchored
+// to the title's right edge and protrudes to the left, inside the board (inPlaceTooltipBox()). It
+// is measured at the window's left edge first, where it wraps against its max-width only, so the
+// size handed to inPlaceTooltipBox() is the one it keeps wherever it lands. Layout sizes
+// (offsetWidth/offsetHeight), not the box: the entry scale (styles.css) would shrink the latter.
+function placeTitleTooltip(tip, titleEl) {
+  const titleRect = titleEl.getBoundingClientRect();
+  const bounds = visibleBoardRect(titleEl);
+  const style = getComputedStyle(tip);
+  const insetX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.borderLeftWidth) || 0);
+  const insetY = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.borderTopWidth) || 0);
+  tip.style.minWidth = Math.max(0, Math.min(titleRect.width + 2 * insetX, bounds.right - bounds.left - 16)) + 'px';
+  tip.style.left = '0px';
+  tip.style.top = '0px';
+  const rect = tip.getBoundingClientRect();
+  const box = inPlaceTooltipBox(titleRect, {
+    width: tip.offsetWidth || rect.width,
+    height: tip.offsetHeight || rect.height,
+    insetX,
+    insetY,
+  }, bounds);
+  tip.classList.toggle('card-title-tooltip--flip', box.flip);
+  tip.style.left = box.left + 'px';
+  tip.style.top = box.top + 'px';
+}
+
+// (TPT9584) Keeps the open tooltip on its title when the title moves under a still pointer: the
+// hover overlay lifts a card off the window's bottom edge and drops it back on collapse, and the
+// page scrolls or resizes. A title a render has replaced takes its tooltip with it, and (TPT9624)
+// so does one the card now shows whole (a wider expanded card, a resized window).
+function syncTitleTooltip() {
+  if (!_titleTooltip) return;
+  if (!_titleTooltipFor?.isConnected) {
+    hideTitleTooltip();
+    return;
+  }
+  if (!_titleTooltipFollows) return;
+  if (!isTitleTruncated(_titleTooltipFor)) {
+    hideTitleTooltip();
+    return;
+  }
+  placeTitleTooltip(_titleTooltip, _titleTooltipFor);
+}
+
+function ensureTitleTooltipTracking() {
+  if (_titleTooltipTracking) return;
+  _titleTooltipTracking = true;
+  window.addEventListener('scroll', syncTitleTooltip, { capture: true, passive: true });
+  window.addEventListener('resize', syncTitleTooltip);
+}
 
 function cancelHoverExpand(card) {
   clearTimeout(hoverExpandTimers.get(card));
@@ -414,22 +508,64 @@ async function _patchTask(id, body, label) {
   }
 }
 
+async function saveTaskStartPick(taskId, task, { agent, model, effort }, { discussionMode } = {}) {
+  if (taskEditLocked(task) || task.editLocked === '1') return true;
+  const field = `${agent}Model`;
+  const wireField = `${agent}_model`;
+  if ((discussionMode || (task.agentAssignee || task.agent_assignee || null) === agent)
+    && (task[field] || task[wireField] || null) === model
+    && (task.effort || null) === effort) return true;
+
+  // A HUMAN task's Discuss action runs a temporary agent without assigning the task to it.
+  const assignment = discussionMode ? {} : { agent_assignee: agent };
+  const saved = await api.tasks.update(taskId, { ...assignment, [wireField]: model, effort });
+  if (saved === null) { showToast(translate('modal.errTaskNotFound', { id: taskId }), 'error'); return false; }
+  if (saved?._pendingSync) { showToast(translate('apiStatus.unreachable'), 'error'); return false; }
+
+  const fields = { ...(discussionMode ? {} : { agentAssignee: agent }), [field]: model, effort };
+  for (const key of Object.keys(fields)) {
+    if (saved?.[key] !== undefined) fields[key] = saved[key];
+  }
+  const patch = { id: taskId, ...fields };
+  const card = document.querySelector(`.card[data-id="${CSS.escape(taskId)}"]`);
+  if (card) syncCardAgent(card, { ...card.dataset, id: taskId, ...patch });
+  document.dispatchEvent(new CustomEvent('tiptask:task-cache-patch', { detail: { tasks: [patch] } }));
+  applyTaskStartAgentPatch(patch);
+  return true;
+}
+
+// The merge hand-off uses the same selector and save path as an interactive card Start.
+export async function startTaskWithAgentSelector(taskId, title, desc, status, opts = {}, task) {
+  const select = _onOpenAgentSelectorModal || openAgentSelectorModal;
+  const pick = await select(taskId, title, desc, status, opts, task,
+    (selection, snapshot) => saveTaskStartPick(taskId, snapshot, selection, opts));
+  if (!pick) return;
+  const launch = _onOpenTerminal || openTerminal;
+  launch(taskId, title, desc, status, { ...opts, ...pick });
+}
+
 // (C1559) The agent-resolution ladder itself, extracted out of _startTaskSession()
 // (below in bindCardEvents) so startTaskById() can share it for a task with no rendered
 // card. Reads the module-scoped _on*/state refs directly — none of this depends on
 // `appEl` or any other bindCardEvents-local closure, so top-level placement is safe.
-// opts: { agentAssignee, piModel } — the resolved pin, however the caller got it (DOM
-// dataset for a card, the task record's own fields for a card-independent start).
-function _startTaskSessionCore(taskId, taskTitle, taskDesc, taskStatus, { agentAssignee, piModel, effort } = {}, extraOpts) {
+// The task fields come from the card dataset or the saved task record.
+function _startTaskSessionCore(taskId, taskTitle, taskDesc, taskStatus, task, extraOpts) {
+  const { agentAssignee, agent_assignee, piModel, pi_model, effort } = task;
   // (TPT614) extraOpts.relaunch (the Finish card action): a retained exited session is replaced by
   // a fresh run, so the agent ladder below runs instead of the reattach branch. A live session
   // still reattaches — the server ignores a prompt on it (task-finish.js never asks for that).
   const relaunch = !!(extraOpts && extraOpts.relaunch) && !state.activeSessions.has(taskId);
   const hasSession = !relaunch && (state.activeSessions.has(taskId) || state.exitedSessions.has(taskId));
-  const pinnedAgent = (agentAssignee === 'claude' || agentAssignee === 'codex' || agentAssignee === 'pi') ? agentAssignee : null;
+  const assigned = agentAssignee || agent_assignee;
+  const pinnedAgent = ['claude', 'codex', 'pi'].includes(assigned) ? assigned : null;
   const effectiveAgent = pinnedAgent || state.sessionAgent || (state.availableAgents.length <= 1 ? state.taskAgent : null);
+  const savedPiModel = piModel || pi_model;
+  const sessionPicks = !hasSession && !pinnedAgent && state.sessionAgent ? taskStartPicks(state.sessionAgent, task, {
+    piModel: state.sessionAgentModel, projectModel: configuredAgentModel(state.sessionAgent),
+  }) : null;
   if (!hasSession && effectiveAgent === 'pi') {
-    const message = piTaskPickError({ agentAssignee: 'pi', piModel, effort }, translate);
+    const picks = sessionPicks ? { piModel: sessionPicks.model, effort: sessionPicks.effort } : { piModel: savedPiModel, effort };
+    const message = piTaskPickError({ agentAssignee: 'pi', ...picks }, translate);
     if (message) {
       showToast(message, 'error');
       return openTaskAgentPicker(taskId);
@@ -444,7 +580,7 @@ function _startTaskSessionCore(taskId, taskTitle, taskDesc, taskStatus, { agentA
   };
   collapseCard();
   // The Pi task's saved model also labels the terminal while the server loads the task.
-  const pinnedModel = (pinnedAgent === 'pi' && piModel) ? piModel : undefined;
+  const pinnedModel = pinnedAgent === 'pi' ? savedPiModel : undefined;
   if (isClosedName(taskStatus) && !hasSession) {
     if (_onShowClaudeConfirmModal) _onShowClaudeConfirmModal(taskId, taskTitle, taskDesc, taskStatus, { agent: pinnedAgent, ...(pinnedModel ? { model: pinnedModel } : {}), ...extraOpts });
   } else if (hasSession) {
@@ -452,12 +588,15 @@ function _startTaskSessionCore(taskId, taskTitle, taskDesc, taskStatus, { agentA
   } else if (pinnedAgent) {
     if (_onOpenTerminal) _onOpenTerminal(taskId, taskTitle, taskDesc, taskStatus, { agent: pinnedAgent, ...(pinnedModel ? { model: pinnedModel } : {}), ...extraOpts });
   } else if (state.availableAgents.length > 1 && state.sessionAgent === null) {
-    if (_onOpenAgentSelectorModal) _onOpenAgentSelectorModal(taskId, taskTitle, taskDesc, taskStatus, extraOpts || {});
-    else if (_onOpenTerminal) _onOpenTerminal(taskId, taskTitle, taskDesc, taskStatus, extraOpts || {});
-  } else if (state.sessionAgent) {
-    // (C1122) sessionAgentModel carries the specific Pi row the user remembered — undefined
-    // for claude/codex and for a pre-C1122 remembered pi choice with no model recorded.
-    if (_onOpenTerminal) _onOpenTerminal(taskId, taskTitle, taskDesc, taskStatus, { agent: state.sessionAgent, ...(state.sessionAgentModel ? { model: state.sessionAgentModel } : {}), ...extraOpts });
+    return startTaskWithAgentSelector(taskId, taskTitle, taskDesc, taskStatus, extraOpts, task);
+  } else if (sessionPicks) {
+    const agent = state.sessionAgent;
+    const model = agent === 'pi' ? sessionPicks.model : undefined;
+    return saveTaskStartPick(taskId, task, { agent, model: sessionPicks.model ?? null, effort: sessionPicks.effort ?? null }, extraOpts).then(saved => {
+      if (saved && _onOpenTerminal) _onOpenTerminal(taskId, taskTitle, taskDesc, taskStatus, { agent, ...(model ? { model } : {}), ...extraOpts });
+    }, (err) => {
+      showToast(translate('modal.errSave', { msg: err?.message || String(err) }), 'error');
+    });
   } else {
     const unavailable = (state.agentStatuses || []).filter(s => !s.available);
     if (unavailable.length > 0) {
@@ -484,9 +623,7 @@ export async function startTaskById(taskId, extraOpts = {}, savedTask = null) {
     showToast(message, 'error');
     return;
   }
-  return _startTaskSessionCore(taskId, task.title || taskId, task.description || '', task.status,
-    { agentAssignee: task.agentAssignee || task.agent_assignee || null, piModel: task.piModel || task.pi_model || null, effort: task.effort },
-    extraOpts);
+  return _startTaskSessionCore(taskId, task.title || taskId, task.description || '', task.status, task, extraOpts);
 }
 
 // ── One-time registration of callbacks + document-level handler ──
@@ -684,7 +821,7 @@ function startButtonHtml(t) {
   if (!kind) return '';
   const blocking = kind === 'btn-claude' ? unmetDependencyKeys(t) : [];
   const gated = blocking.length > 0 && !hasTaskSession(t.id);
-  return `<button class="card-start-btn ${kind} card-ctl${gated ? ' deps-blocked' : ''}" data-task-id="${escapeAttr(t.id)}" data-task-title="${escapeAttr(t.title)}" data-task-desc="${escapeAttr(truncateMarkdownAtParagraph(t.description, MAX_DESC_LEN))}" data-task-status="${t.status}"${gated ? ` disabled title="Waiting for: ${escapeAttr(blocking.join(', '))}"` : ''}>Start</button>`;
+  return `<button class="card-start-btn ${kind} card-ctl${gated ? ' deps-blocked' : ''}" data-task-id="${escapeAttr(t.id)}" data-task-title="${escapeAttr(t.title)}" data-task-desc="${escapeAttr(truncateMarkdownAtParagraph(t.description, MAX_DESC_LEN))}" data-task-status="${escapeAttr(t.status)}"${gated ? ` disabled title="Waiting for: ${escapeAttr(blocking.join(', '))}"` : ''}>Start</button>`;
 }
 
 function bindCardStartButton(btn) {
@@ -695,11 +832,7 @@ function bindCardStartButton(btn) {
     const discussion = btn.classList.contains('btn-start-discussion');
     if (!discussion && card?.dataset.depsBlocked === '1' && !hasTaskSession(taskId)) return;
     if (card) card.classList.remove('needs-attention');
-    _startTaskSessionCore(taskId, taskTitle, taskDesc, taskStatus, {
-      agentAssignee: card?.dataset.agentAssignee,
-      piModel: card?.dataset.piModel,
-      effort: card?.dataset.effort,
-    }, discussion ? { discussionMode: true } : undefined);
+    _startTaskSessionCore(taskId, taskTitle, taskDesc, taskStatus, card?.dataset || {}, discussion ? { discussionMode: true } : undefined);
   });
 }
 
@@ -755,12 +888,9 @@ export function applyDiscussLock(card) {
 
 export function renderCard(t, { preview = false, proposal = null } = {}) {
   if (proposal) preview = true;
+  // data-deps-blocked keeps the raw dependency fact; session repaint gates fresh starts only.
   const blocking = unmetDependencyKeys(t);
   const depsBlocked = blocking.length > 0;
-  // data-deps-blocked keeps the raw dependency fact; session repaint gates fresh starts only.
-  const deps = t.dependencies.length
-    ? `<div class="deps">Depends on: ${t.dependencies.map(d => `<span class="dep-badge">${d}</span>`).join(' ')}</div>`
-    : '';
 
   const truncatedDesc = truncateMarkdownAtParagraph(t.description, MAX_DESC_LEN);
   const renderedDesc = proposal && proposal.descTransform
@@ -854,11 +984,16 @@ export function renderCard(t, { preview = false, proposal = null } = {}) {
   // (TPT179) Preview swaps the board's lookup attributes for a single inert one, and shows the
   // status/deps that otherwise live only inside the hover controls as a static row.
   const idAttr = preview ? 'data-preview-task' : 'data-task-id';
+  // (TPT9576) Tag names and dependency keys are free text any editor stores, so data-deps and
+  // data-tags carry their JSON double-quoted through escapeAttr(); card.dataset hands every
+  // reader the decoded JSON back.
   const rootAttrs = proposal
     ? (proposal.rootAttrs || '')
     : preview
     ? `data-preview-task="${escapeAttr(t.id)}" data-status="${escapeAttr(t.status)}" data-status-role="${statusRoleToken(t.status)}" data-objective="${t.isObjective ? '1' : ''}"`
-    : `data-id="${escapeAttr(t.id)}" data-status="${t.status}" data-status-role="${statusRoleToken(t.status)}" data-priority="${t.priority ?? ''}" data-sprint-label="${escapeAttr(sprintBadgeLabel)}" data-assignee="${t.assignee ?? ''}" data-agent-assignee="${escapeAttr(t.agentAssignee || '')}" data-pi-model="${escapeAttr(t.piModel || '')}" data-effort="${escapeAttr(t.effort || '')}" data-objective="${t.isObjective ? '1' : ''}" data-db-id="${escapeAttr(t.dbId ?? '')}" data-parent-db-id="${escapeAttr(t.parentDbId ?? '')}" data-deps='${JSON.stringify(t.dependencies)}' data-tags='${JSON.stringify(t.tags || [])}'${depsBlocked ? ' data-deps-blocked="1"' : ''}${lockIntent ? ` data-lock-intent="${lockIntent}"` : ''}${isTaskReadOnly(t) ? ' data-edit-locked="1"' : ''}`;
+    : `data-id="${escapeAttr(t.id)}" data-status="${escapeAttr(t.status)}" data-status-role="${statusRoleToken(t.status)}" data-priority="${t.priority ?? ''}" data-sprint-label="${escapeAttr(sprintBadgeLabel)}" data-assignee="${t.assignee ?? ''}" data-agent-assignee="${escapeAttr(t.agentAssignee || '')}"`
+      + ` data-claude-model="${escapeAttr(t.claudeModel || '')}" data-codex-model="${escapeAttr(t.codexModel || '')}" data-pi-model="${escapeAttr(t.piModel || '')}" data-effort="${escapeAttr(t.effort || '')}"`
+      + ` data-objective="${t.isObjective ? '1' : ''}" data-db-id="${escapeAttr(t.dbId ?? '')}" data-parent-db-id="${escapeAttr(t.parentDbId ?? '')}" data-deps="${escapeAttr(JSON.stringify(t.dependencies || []))}" data-tags="${escapeAttr(JSON.stringify(t.tags || []))}"${depsBlocked ? ' data-deps-blocked="1"' : ''}${lockIntent ? ` data-lock-intent="${lockIntent}"` : ''}${isTaskReadOnly(t) ? ' data-edit-locked="1"' : ''}`;
   const previewMetaHtml = proposal
     ? `<div class="card-preview-meta">${proposal.metaHtml || ''}</div>`
     : `<div class="card-preview-meta"><span class="status" style="--status-color:${statusColor(t.status)}" data-status-role="${statusRoleToken(t.status)}">${escapeAttr(statusLabel(t.status))}</span>${t.dependencies.length ? `<span class="card-preview-deps" title="Deps: ${escapeAttr(t.dependencies.join(', '))}">Deps: ${dependencyKeysMarkup(t.dependencies)}</span>` : ''}${previewBadges ? `<span class="preview-meta-badges">${previewBadges}</span>` : ''}</div>`;
@@ -871,7 +1006,7 @@ export function renderCard(t, { preview = false, proposal = null } = {}) {
         ${proposal ? (proposal.headHtml || '') : ''}<div class="card-top${proposal ? ' card-top--proposal' : ''}">
           <span class="id-badge ${badgeClass}" ${idAttr}="${escapeAttr(t.id)}" title="${escapeAttr(idBadgeTitle)}"${proposal && proposal.hideIdBadge ? ' hidden>' : `>${t.id}`}</span>
           ${activityChip}${proposal ? (proposal.badgeHtml || '') : ''}
-          <span class="card-title${proposal ? ' preview-title' : ''}"${proposal ? ' data-field="title" contenteditable="false"' : ''} ${idAttr}="${escapeAttr(t.id)}" title="${escapeAttr(t.title)}"><span class="card-title-inner">${escapeAttr(t.title)}</span></span>
+          <span class="card-title${proposal ? ' preview-title' : ''}"${proposal ? ' data-field="title" contenteditable="false"' : ''} ${idAttr}="${escapeAttr(t.id)}"><span class="card-title-inner">${escapeAttr(t.title)}</span></span>
           ${preview ? '' : `<div class="card-btn-group">
             ${selectBtn}<div class="card-action-menu" role="group" aria-label="${escapeAttr(translate('card.actionsMenu'))}">${editBtn}${chatBtn}${chainBtn}${reiterateBtn}${deleteBtn}${mergeBtn}${finishBtn}</div>
           </div>`}
@@ -879,8 +1014,8 @@ export function renderCard(t, { preview = false, proposal = null } = {}) {
         ${preview ? previewMetaHtml : `<div class="task-card-hover-controls">
           <div class="hover-controls-inner">
             <div class="controls-row">
-              <select class="card-status-select card-ctl" style="--status-color:${statusColor(t.status)}" data-task-id="${escapeAttr(t.id)}" data-current="${t.status}"${statusLockAttrs(t)}>
-                ${statusNames().map(s => `<option value="${s}" ${s === t.status ? 'selected' : ''}>${statusLabel(s)}</option>`).join('')}
+              <select class="card-status-select card-ctl" style="--status-color:${statusColor(t.status)}" data-task-id="${escapeAttr(t.id)}" data-current="${escapeAttr(t.status)}"${statusLockAttrs(t)}>
+                ${statusNames().map(s => `<option value="${escapeAttr(s)}" ${s === t.status ? 'selected' : ''}>${escapeAttr(statusLabel(s))}</option>`).join('')}
               </select>
               ${deviceBadge}${permissionBtn}${discussBtn}
               ${startButtonHtml(t)}
@@ -1023,6 +1158,7 @@ export function expandCard(card, mode = 'pinned', { instant = false } = {}) {
       viewportHeight,
     });
     card.style.top = top + 'px';
+    syncTitleTooltip(); // (TPT9584) the lift moves the title row under the tooltip
   };
   placeExpanded();
   expandedOverlay = { card, placeholder, place: placeExpanded };
@@ -1087,6 +1223,7 @@ export function collapseCard() {
   const backdrop = document.querySelector('.card-overlay-backdrop');
   if (backdrop) backdrop.remove();
   unlockBodyScroll();
+  syncTitleTooltip(); // (TPT9584) the card is back in its slot
 }
 
 // (TPT9023) Last pointer position, for restoreExpandedCard()'s hit test: a node a render just
@@ -1189,6 +1326,18 @@ function carryExpandedPlaceholder(card, placeholder) {
 
 // ── Dependency highlighting ──
 
+// (TPT9576) The mounted board cards under `root` by task key, the first in document order winning
+// as querySelector() would. A dependency key is free text any editor stores, so a lookup by one
+// compares data-id values here instead of building a selector from it: a quote in the key would
+// make that selector invalid and throw.
+function boardCardsById(root) {
+  const byId = new Map();
+  for (const card of root.querySelectorAll('.card[data-id]')) {
+    if (!byId.has(card.dataset.id)) byId.set(card.dataset.id, card);
+  }
+  return byId;
+}
+
 export function highlightCardAndDeps(id) {
   const appEl = document.getElementById('app');
   const card = appEl.querySelector(`.card[data-id="${id}"]`);
@@ -1199,8 +1348,9 @@ export function highlightCardAndDeps(id) {
   card.style.setProperty('--chain-hl-shadow', shadowValue);
   card.style.setProperty('--chain-hl-color', color);
   const deps = JSON.parse(card.dataset.deps || '[]');
+  const cardsById = boardCardsById(appEl);
   for (const depId of deps) {
-    const dep = appEl.querySelector(`.card[data-id="${depId}"]`);
+    const dep = cardsById.get(String(depId));
     if (dep) {
       dep.classList.add('chain-hl');
       dep.style.setProperty('--chain-hl-shadow', shadowValue);
@@ -1222,28 +1372,30 @@ export function clearHighlights() {
 
 export function getFullDependencyChain(originId) {
   const appEl = document.getElementById('app');
-  const allCards = appEl.querySelectorAll('.card[data-id]');
+  const cardsById = boardCardsById(appEl);
   const visited = new Set();
-  const dependedOnBy = {};
-  allCards.forEach(card => {
-    const cardId = card.dataset.id;
+  // A Map, not an object: a dependency key such as "constructor" or "__proto__" must not
+  // read a prototype member.
+  const dependedOnBy = new Map();
+  cardsById.forEach((card, cardId) => {
     const deps = JSON.parse(card.dataset.deps || '[]');
     for (const depId of deps) {
-      if (!dependedOnBy[depId]) dependedOnBy[depId] = new Set();
-      dependedOnBy[depId].add(cardId);
+      const key = String(depId);
+      if (!dependedOnBy.has(key)) dependedOnBy.set(key, new Set());
+      dependedOnBy.get(key).add(cardId);
     }
   });
   const queue = [originId];
   visited.add(originId);
   while (queue.length > 0) {
     const current = queue.shift();
-    const card = appEl.querySelector(`.card[data-id="${current}"]`);
+    const card = cardsById.get(String(current));
     if (!card) continue;
     const deps = JSON.parse(card.dataset.deps || '[]');
     for (const depId of deps) {
       if (!visited.has(depId)) { visited.add(depId); queue.push(depId); }
     }
-    const downstreamIds = dependedOnBy[current] || new Set();
+    const downstreamIds = dependedOnBy.get(String(current)) || new Set();
     for (const downId of downstreamIds) {
       if (!visited.has(downId)) { visited.add(downId); queue.push(downId); }
     }
@@ -1288,8 +1440,9 @@ function clearFocusActive() {
 // and un-collapses that card's tier if collapsed. Blur is intentionally NOT handled here —
 // callers have different blur rules (unconditional vs. the C1460 "ring-only if alone" guard).
 function _ringCards(appEl, ids, color, shadowValue) {
+  const cardsById = boardCardsById(appEl);
   for (const id of ids) {
-    const card = appEl.querySelector(`.card[data-id="${id}"]`);
+    const card = cardsById.get(String(id));
     if (!card) continue;
     card.classList.add('chain-hl');
     card.style.setProperty('--chain-hl-shadow', shadowValue);
@@ -1853,6 +2006,25 @@ function refreshDependencyAvailability(taskId) {
   if (syncButtons) updateClaudeButtons();
 }
 
+function syncCardAgent(card, t) {
+  card.dataset.agentAssignee = t.agentAssignee || '';
+  card.dataset.claudeModel = t.claudeModel || '';
+  card.dataset.codexModel = t.codexModel || '';
+  card.dataset.piModel = t.piModel || '';
+  card.dataset.effort = t.effort || '';
+  card.querySelector('.agent-badge')?.remove();
+  card.classList.toggle('has-agent-badge', !!t.agentAssignee);
+  card.querySelector('.effort-badge')?.remove();
+  const effortBadge = renderEffortBadge(t);
+  card.classList.toggle('has-effort-badge', !!effortBadge);
+  if (effortBadge) card.insertAdjacentHTML('beforeend', effortBadge);
+  const agentBadge = renderAgentBadge(t);
+  if (agentBadge) {
+    card.insertAdjacentHTML('beforeend', agentBadge);
+    bindAgentBadge(card.lastElementChild);
+  }
+}
+
 // (TPT9024) Patches the node in place, never swaps it: an open overlay (.card-expanded, its
 // placeholder, backdrop and placement listeners) lives on this node and survives the patch.
 export function refreshCard(t) {
@@ -1883,9 +2055,6 @@ export function refreshCard(t) {
   card.dataset.statusRole = statusRoleToken(t.status);
   if (t.priority != null) card.dataset.priority = t.priority;
   card.dataset.assignee = t.assignee ?? '';
-  card.dataset.agentAssignee = t.agentAssignee || '';
-  card.dataset.piModel = t.piModel || '';
-  card.dataset.effort = t.effort || '';
   // (C1340) applyTaskPatch() below forces a full 'reload' whenever isObjective
   // actually flips (the controls-row button swap isn't worth duplicating here),
   // so this keeps the dataset/class mirror correct for the common unchanged case.
@@ -1906,24 +2075,7 @@ export function refreshCard(t) {
   card.dataset.tags = JSON.stringify(t.tags || []);
   refreshStartButton(card, t);
 
-  // agent badge — mirror renderCard() so task:updated patches immediately show
-  // the selected agent after Start, reassignment, or unassignment.
-  card.querySelector('.agent-badge')?.remove();
-  const agentAssignee = t.agentAssignee || '';
-  card.classList.toggle('has-agent-badge', !!agentAssignee);
-  // (TPT285) effort chip — same remove-and-reinsert mirror of renderCard().
-  card.querySelector('.effort-badge')?.remove();
-  const effortBadge = renderEffortBadge({ ...t, agentAssignee });
-  card.classList.toggle('has-effort-badge', !!effortBadge);
-  if (effortBadge) card.insertAdjacentHTML('beforeend', effortBadge);
-  if (agentAssignee) {
-    const agentBadge = renderAgentBadge({ ...t, agentAssignee });
-    if (agentBadge) {
-      card.insertAdjacentHTML('beforeend', agentBadge);
-      const badge = card.querySelector('.agent-badge');
-      if (badge) bindAgentBadge(badge);
-    }
-  }
+  syncCardAgent(card, t);
 
   // board-card status select (.card-status-select; not .status-select which is list/todo view)
   const sel = card.querySelector('.card-status-select');
@@ -1940,7 +2092,7 @@ export function refreshCard(t) {
   if (titleEl && !titleEl.isContentEditable) {
     const inner = titleEl.querySelector('.card-title-inner');
     if (inner) inner.textContent = t.title;
-    titleEl.title = t.title;
+    titleEl.removeAttribute('title'); // (TPT9624) the app tooltip alone shows the full title
     // (C1580) recompute the flex-grow ceiling for the new title — variant (base/medium/wide)
     // is read off the card's own classList rather than re-derived from description length,
     // matching this function's existing behavior of not live-patching card--wide/card--medium.
@@ -2273,6 +2425,9 @@ export function setupCardInteractions(appEl) {
   // tooltip without ever firing mouseout — clear unconditionally, bind delegation once.
   hideBtnTip();
   ensureButtonTooltips(appEl);
+  // (TPT9584) Same for the title tooltip: a render that replaced its title takes it away.
+  syncTitleTooltip();
+  ensureTitleTooltipTracking();
   initializeTaskMerge(appEl);
   initializeTaskFinish(appEl);
   initializeTaskPermissionMode(appEl, openPermissionModeSettings); // (TPT9063)
@@ -2629,8 +2784,9 @@ export function setupCardInteractions(appEl) {
           const focusBtn = card.querySelector('.btn-focus-card');
           if (focusBtn) focusBtn.classList.add('active');
           const deps = JSON.parse(card.dataset.deps || '[]');
+          const cardsById = boardCardsById(appEl);
           for (const depId of deps) {
-            const depCard = appEl.querySelector(`.card[data-id="${depId}"]`);
+            const depCard = cardsById.get(String(depId));
             if (depCard) {
               const depTier = depCard.closest('.tier');
               if (depTier && depTier.classList.contains('collapsed')) {
@@ -2772,7 +2928,7 @@ export function setupCardInteractions(appEl) {
       }
 
       if (unassigned.length > 0) {
-        showBulkAgentStartModal(unassigned, async (choice, picks) => {
+        showBulkAgentStartModal(unassigned, async (choice, picksFor) => {
           try {
             if (choice === 'human') {
               await Promise.allSettled(
@@ -2781,7 +2937,7 @@ export function setupCardInteractions(appEl) {
             } else {
               const unassignedStarts = await Promise.allSettled(
                 unassigned.map(t => trackQueuedStart(t, async () => {
-                  await _patchStatus(t, { agent_assignee: choice, ...picks, status: inProgressName() });
+                  await _patchStatus(t, { agent_assignee: choice, ...picksFor(t), status: inProgressName() });
                   return _openTerminalWs(t, choice);
                 }, { restoreAgent: true, agent: choice }))
               );
@@ -2883,21 +3039,25 @@ export function setupCardInteractions(appEl) {
       if (el.isContentEditable) return;
       // (TPT346) A proposal title wraps in full on its own line, so the one-line pill would only
       // cover its first line and spill past a narrow card. Show one only when the card really
-      // clips the title, and then as a wrapping pill pinned inside the card. Board titles keep
-      // the original one-line pill below.
+      // clips the title, and then as a wrapping pill pinned inside the card. Board titles get
+      // the in-place tooltip on the title itself (placeTitleTooltip(), TPT9624), and only when
+      // the title is truncated.
       const isProposalTitle = el.classList.contains('preview-title');
       const rect = el.getBoundingClientRect();
       const cardRect = isProposalTitle ? el.closest('.preview-card')?.getBoundingClientRect() : null;
       if (isProposalTitle && !isRectClipped(rect, cardRect)) return;
-      // A proposal title is editable, so read its live text: the title= attribute is not
-      // rewritten after an edit.
-      const text = isProposalTitle ? el.textContent.trim() : el.getAttribute('title');
+      if (!isProposalTitle && !isTitleTruncated(el)) return;
+      // The live text: a proposal title is editable, and the card title carries no title=
+      // attribute (TPT9624 — the native tooltip stacked a second bubble over this one).
+      const text = el.textContent.trim();
       if (!text) return;
-      if (_titleTooltip) _titleTooltip.remove();
+      hideTitleTooltip();
       const tip = document.createElement('div');
       tip.className = 'card-title-tooltip';
       tip.textContent = text;
       document.body.appendChild(tip);
+      _titleTooltip = tip;
+      _titleTooltipFor = el;
       if (isProposalTitle) {
         tip.classList.add('card-title-tooltip--wrap');
         tip.style.left = rect.left + 'px';
@@ -2906,26 +3066,14 @@ export function setupCardInteractions(appEl) {
         const tipHeight = tip.getBoundingClientRect().height;
         const maxTop = Math.max(cardRect.top, cardRect.bottom - tipHeight);
         tip.style.top = Math.min(Math.max(rect.top, cardRect.top), maxTop) + 'px';
-        _titleTooltip = tip;
         return;
       }
-      // (C1385) Flip to right-anchored when left-anchoring would run the tooltip off the
-      // viewport's right edge — measure only after the tooltip is in the DOM so the real
-      // rendered width (post max-width clamp) is used, not an estimate.
-      const viewportWidth = document.documentElement.clientWidth || window.innerWidth;
-      const anchor = computeTooltipAnchor(rect, tip.getBoundingClientRect().width, viewportWidth);
-      if (anchor.flip) {
-        tip.classList.add('tooltip-flip-left');
-        tip.style.right = anchor.right + 'px';
-      } else {
-        tip.style.left = anchor.left + 'px';
-      }
-      tip.style.top = rect.top + 'px';
-      _titleTooltip = tip;
+      // (TPT9624) On the title, flipped to its right edge near the visible board's right edge —
+      // placeTitleTooltip() measures the wrapped tooltip once it is in the DOM.
+      _titleTooltipFollows = true;
+      placeTitleTooltip(tip, el);
     });
 
-    el.addEventListener('mouseleave', () => {
-      if (_titleTooltip) { _titleTooltip.remove(); _titleTooltip = null; }
-    });
+    el.addEventListener('mouseleave', hideTitleTooltip);
   });
 }

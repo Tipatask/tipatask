@@ -10,7 +10,7 @@ process.env.TIPATASK_USER_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'tt-harne
 const { readAccount } = require('../server/account-store');
 const { installTemplates, refreshHarnessTemplates } = require('./install-templates');
 const { readManifest, writeManifest, computeFileHash } = require('./manifest');
-const { writeProjectSkillsConfig, writeProjectConfig, writeProjectMcpConfig } = require('../server/project-config');
+const { writeProjectSkillsConfig, writeProjectConfig, writeProjectMcpConfig, readProjectConfig, readPiEntries } = require('../server/project-config');
 const { copyTemplates } = require('../server/project-seeder');
 const { runSyncSetupStep, analyzeSetupState, configureMcpServers } = require('./setup');
 const { writeProjectCodexConfig } = require('../codex-mcp-config');
@@ -186,7 +186,10 @@ test('sync keeps provider settings, merges remote agents and only calls device e
   for (let i = 0; i < 2; i++) await runSyncSetupStep({ env: { values: { TASK_AGENT: 'claude' } }, projectRoot: root, requestFn, deviceIdPath });
   const saved = JSON.parse(read(root, '.tipatask/config.json'));
   assert.equal(saved.AVAILABLE_AGENTS, 'pi,claude,codex');
-  for (const key of Object.keys(cfg).filter(k => k !== 'AVAILABLE_AGENTS' && k !== 'API_TOKEN')) assert.deepEqual(saved[key], cfg[key]);
+  for (const key of Object.keys(cfg).filter(k => !['AVAILABLE_AGENTS', 'API_TOKEN', 'PI_MODELS'].includes(k))) assert.deepEqual(saved[key], cfg[key]);
+  // (TPT9585) The row's key lives in the project key store, never in config.json.
+  assert.deepEqual(saved.PI_MODELS, cfg.PI_MODELS.map(({ apiKey, ...row }) => row));
+  assert.equal(readPiEntries(readProjectConfig(root))[0].apiKey, 'key');
   assert.ok(!Object.hasOwn(saved, 'API_TOKEN'), 'config.json never carries the token');
   assert.equal(readAccount(cfg.API_BASE_URL).token, cfg.API_TOKEN);
   assert.equal(calls.length, 4);

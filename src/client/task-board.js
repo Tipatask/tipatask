@@ -6,7 +6,7 @@ import { queueReasonText } from './queue-reason.js';
 import { startFailureText, refusedStartTasks } from './terminal-frame-text.js';
 import { trackQueuedStart } from './queued-start-rollback.js';
 import { isTaskDiscussing } from './discuss-lock.js';
-import { DRAFT_KEY_TASK, ensureAgentModels, agentModelOptions, agentModelDefaults, systemEffortPick, CHAT_BUBBLE_SVG, DEFAULT_EFFORT, EFFORT_LEVELS, EFFORT_LABELS } from './constants.js';
+import { DRAFT_KEY_TASK, ensureAgentModels, agentModelOptions, agentModelDefaults, systemEffortPick, CHAT_BUBBLE_SVG, DEFAULT_EFFORT, EFFORT_LEVELS, EFFORT_LABELS, OBJECTIVE_DEFAULT_EFFORT, modelLabel } from './constants.js';
 import {
   statusNames, statusLabel, statusColor, statusRoleToken, WORKFLOW_COLOR_SWATCHES,
   isActiveName, isClosedName, isInProgressName, isCompleteName, isCanceledName, isStartName,
@@ -25,8 +25,9 @@ import { buildSubtasksLabel, closedDelta, applyChildStatusDelta, countChildProgr
 import { sessionButtonMode, SESSION_BUTTON_MODES } from './session-button-state.js';
 import { createMemberCache } from './member-cache.js';
 import { api, isTransportError, errorDetail } from './api-client.js';
+import { statusWriteErrorText } from './status-write-error.js';
 import { getNotificationStatus, sendTestNotification, refreshNotificationStatus, repairNotificationRegistration, registrationRepairMessage, dismissTaskNotifications, setNotificationsOnTop, getNotificationsOnTop, readNotificationsOnTop, onNotificationsOnTopChange } from './notifications.js';
-import { buildDepGraph, collectCycleBlocked } from './dep-graph.js';
+import { buildDepGraph, collectCycleBlocked, cycleNextHops, dependencyCyclePath } from './dep-graph.js';
 import { tagName } from './tag-match.js';
 import { unregisteredTagNames } from './tag-registration.js';
 import { serializeBoardFilters, sanitizeBoardFilters } from './board-filter-prefs.js';
@@ -56,8 +57,8 @@ import { shouldTypeToFilter } from './type-to-filter.js';
 import { fitTopNav, resetTopNavFit, firstWord } from './top-nav-fit.js';
 export { fitTopNav, piTaskPickError };
 import { piTaskModelIds, piOnlyToolLess, piTaskPinHint, piTaskPickError } from './pi-task-models.js';
-import { hasBulkChanges, stagedBulkFields, stageBulkField, stageBulkAgent, stageBulkModel, stageBulkEffort, stageBulkMenuPick, stageBulkDesignMode, bulkAgentChecks, bulkApplyWrites, splitBulkEditable, bulkCowboyBlockedTaskIds, bulkFrontierBypassPick, BULK_EFFORT_AGENTS, BULK_MODEL_FIELDS } from './bulk-changes.js';
-import { rememberAgentPick, lastAgentPick, agentPickChecks } from './agent-pick-memory.js';
+import { hasBulkChanges, stagedBulkFields, stageBulkField, stageBulkDependencies, stageBulkAgent, stageBulkModel, stageBulkEffort, stageBulkMenuPick, stageBulkDesignMode, bulkAgentChecks, bulkApplyWrites, splitBulkEditable, bulkCowboyBlockedTaskIds, bulkFrontierBypassPick, BULK_EFFORT_AGENTS, BULK_MODEL_FIELDS } from './bulk-changes.js';
+import { rememberAgentPick, lastAgentPick, agentPickChecks, piStartEffort, taskStartPicks } from './agent-pick-memory.js';
 import { taskEditLocked, isTaskEditRefusal } from './task-edit-rule.js';
 import { projectPermissionMode, setProjectPermissionMode } from './group-label.js';
 import { buildProjectModeOptions, buildTaskModeOptions, effectivePermissionMode, permissionModeIcon, permissionModeTip, isAgentPermissionMode, cowboyModeOptions, normalizeCowboyScope } from './permission-mode.js';
@@ -67,17 +68,18 @@ import {
   configureTaskEditModal, openTaskEditModal, closeTaskEditModal,
   requestCloseTaskEditModal, openTaskEditModalFromTerminal,
   registerTaskEditNavigation, syncTaskEditSessionButtons, replaceModalImageBlobUrl,
-  openTaskWorkspace, registerTaskWorkspaceOpener, getOpenWorkspaceTaskId,
+  openTaskWorkspace, registerTaskWorkspaceOpener, getOpenWorkspaceTaskId, openTaskAgentPicker,
   // Builders shared with the New Task form (renderNewTaskForm / attachNewTaskFormHandlers).
-  piEffortFieldHtml, _renderDepChip, _statusOptionsHtml, _agentModelControlHtml, _applyModalAgentModelVisibility,
+  _renderDepChip, _statusOptionsHtml, _agentModelControlHtml, _applyModalAgentModelVisibility,
 } from './task-edit-modal.js';
-import { configureEmbedUploads, embedMenuHtml } from './embed-menu.js';
+import { configureEmbedUploads, embedMenuHtml, holdOpenMenu } from './embed-menu.js';
 
 export {
   openTaskEditModal, closeTaskEditModal, requestCloseTaskEditModal,
   openTaskEditModalFromTerminal, registerTaskEditNavigation,
   openTaskWorkspace, registerTaskWorkspaceOpener,
 };
+export { refreshTaskEditSnapshot } from './task-edit-modal.js';
 
 const LEFT_NAV_COLLAPSED_CLASS = 'left-nav-collapsed';
 const LEFT_NAV_COLLAPSED_KEY = 'tiptask-left-nav-collapsed';
@@ -351,7 +353,7 @@ export function renderStatusFilter(counts) {
 
   const row = (value, labelText, count, extraClass = '') =>
     `<label class="status-filter-option${extraClass}">`
-    + `<input type="checkbox" data-status="${value}"${isStatusRowChecked(selected, value) ? ' checked' : ''}>`
+    + `<input type="checkbox" data-status="${escapeAttr(value)}"${isStatusRowChecked(selected, value) ? ' checked' : ''}>`
     + `<span>${escapeAttr(labelText)}</span>`
     + `<span class="status-filter-count">(${count})</span>`
     + '</label>';
@@ -556,9 +558,11 @@ export function renderEmptyBoardContent() {
     </div>`;
 }
 
-function newTaskEffort(agent, effort) {
+// (TPT9581) Pi's remembered level is per model: `model` is the draft's Pi row (a model ignored for
+// Claude Code and Codex, whose level is per agent).
+function newTaskEffort(agent, effort, model = null) {
   if (!BULK_EFFORT_AGENTS.includes(agent)) return null;
-  return EFFORT_LEVELS.includes(effort) ? effort : (lastAgentPick(agent).effort ?? (agent === 'pi' ? null : DEFAULT_EFFORT));
+  return EFFORT_LEVELS.includes(effort) ? effort : (lastAgentPick(agent, model).effort ?? (agent === 'pi' ? null : DEFAULT_EFFORT));
 }
 
 // Shared field defaults for a fresh New Task form and a restored draft.
@@ -579,7 +583,7 @@ function _manualTaskStateFields(src = {}) {
     claudeModel: src.claudeModel || null,
     codexModel: src.codexModel || null,
     piModel: src.piModel || null,
-    effort: newTaskEffort(src.agentAssignee, src.effort),
+    effort: newTaskEffort(src.agentAssignee, src.effort, src.piModel || null),
     claudeDesignMode: !!src.claudeDesignMode,
     dependencies: Array.isArray(src.dependencies) ? src.dependencies : [],
   };
@@ -606,7 +610,7 @@ export function ensureManualTaskState() {
 // card corners — in a row they can never cover the description.
 export function renderNewTaskPreviewCard(pt) {
   const task = { ...pt, description: pt.description || '', dependencies: pt.dependencies || [], tags: pt.tags || [] };
-  const status = `<span class="status card-ctl" style="--status-color:${statusColor(task.status)}" data-status-role="${statusRoleToken(task.status)}">${escapeAttr(statusLabel(task.status))}</span>`;
+  const statusHtml = `<span class="status card-ctl" style="--status-color:${statusColor(task.status)}" data-status-role="${statusRoleToken(task.status)}">${escapeAttr(statusLabel(task.status))}</span>`;
   const sprint = getSprintsEnabled() ? `<span class="step-label card-ctl">${escapeAttr(renderSprintBadgeLabel(task))}</span>` : '';
   const depList = escapeAttr(task.dependencies.join(', '));
   const deps = task.dependencies.length ? `<span class="preview-deps" title="Deps: ${depList}">Deps: ${dependencyKeysMarkup(task.dependencies)}</span>` : '';
@@ -619,7 +623,7 @@ export function renderNewTaskPreviewCard(pt) {
     rootClass: 'new-task',
     rootAttrs: `data-task-id="${escapeAttr(task.id)}"`,
     badgeHtml: `<span class="change-label">${escapeAttr(t('form.newLabel'))}</span>`,
-    metaHtml: `<span class="preview-meta-controls">${status}${sprint}</span>${deps}${badges ? `<span class="preview-meta-badges">${badges}</span>` : ''}`,
+    metaHtml: `<span class="preview-meta-controls">${statusHtml}${sprint}</span>${deps}${badges ? `<span class="preview-meta-badges">${badges}</span>` : ''}`,
     footHtml,
   } });
 }
@@ -1102,7 +1106,7 @@ export function renderTodoContent(allTasks, tierKeys) {
       else { icon = HUMAN_BADGE_SVG; label = 'Human'; }   // defensive: unknown agent id
       agentBadge = `<span class="agent-badge agent-badge--${escapeAttr(aa)}" title="${escapeAttr(label)}">${icon}</span>`;
     }
-    const itemClass = `todo-item todo-item--${task.status}${agentLocked ? ' agent-assigned' : ''}`;
+    const itemClass = `todo-item todo-item--${escapeAttr(task.status)}${agentLocked ? ' agent-assigned' : ''}`;
     // (TPT9417) A task this user may not change (the API's can_edit false): its done box is locked
     // like the board card's status select, with the same reason as its tooltip.
     const editLocked = isTaskReadOnly(task);
@@ -1322,7 +1326,7 @@ export function applySearchFilter() {
 const _TYPE_TO_FILTER_OVERLAY_SELECTOR = [
   '.modal-overlay', '.terminal-overlay', '.split-modal-overlay', '.reiterate-modal-overlay',
   '.trello-import-modal-overlay', '.trello-wizard-overlay', '.gmail-wizard-overlay',
-  '.agent-assign-overlay', '.bulk-agent-start-overlay', '.bulk-deps-overlay',
+  '.agent-assign-overlay', '.bulk-agent-start-overlay',
   '.agent-selector-overlay', '.img-lightbox-overlay', '.tag-cloud-modal-overlay',
   '.mcp-auth-overlay', '.agents-modal', '.merge-modal', '.spec-chat-modal', '.setup-modal',
   '#task-edit-modal:not([hidden])', '#settings-modal.open', '.mobile-menu.open',
@@ -1339,7 +1343,7 @@ let _typeToFilterBound = false;
 // Bound once at bundle-eval time (index.js), same reasoning as registerVoiceShortcut()/
 // ensureFileLinkHandler() there — loadAndRender() has early-return paths a render-bound listener
 // could miss. Bound on the BUBBLE phase (not capture) so every existing capture-phase Escape
-// handler (bulk-deps modal, image lightbox, showActionConfirm, the voice shortcut) still gets
+// handler (image lightbox, showActionConfirm, the voice shortcut) still gets
 // first look and can stopPropagation() before this ever runs.
 export function enableTypeToFilter() {
   if (_typeToFilterBound) return;
@@ -1736,7 +1740,7 @@ export function showConfirmModal(taskId, prevStatus, newStatus, onDone) {
   overlay.className = `modal-overlay ${workspace && !workspace.hidden ? 'modal-overlay--over-modal' : 'modal-overlay--over-board'}`;
   overlay.innerHTML = `
     <div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="status-change-message">
-      <p id="status-change-message">${t('modal.changeStatus', { id: `<strong>${taskId}</strong>`, label: `<strong>${statusLabel(newStatus)}</strong>` })}</p>
+      <p id="status-change-message">${t('modal.changeStatus', { id: `<strong>${escapeAttr(taskId)}</strong>`, label: `<strong>${escapeAttr(statusLabel(newStatus))}</strong>` })}</p>
       <div class="modal-buttons">
         <button class="btn-cancel">${t('btn.cancel')}</button>
         <button class="btn-confirm">${t('btn.confirm')}</button>
@@ -3169,6 +3173,18 @@ const SESSION_DONE_BADGE = '<span class="session-check" aria-hidden="true">'
   + 'stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>'
   + '</svg></span>';
 
+// (TPT9597) A queued start's glyph: an hourglass with sand in both bulbs, in place of the agent
+// glyph, since no agent process runs yet. 16px grid like the agent glyphs; strokes and sand
+// follow currentColor, the queued row's grey. Decorative: its span carries the accessible name.
+export const SESSION_QUEUED_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" '
+  + 'stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">'
+  + '<path d="M3.5 1.75h9M3.5 14.25h9"/>'
+  + '<path d="M4.75 1.75C4.75 4.6 6.1 6.5 7.15 8C6.1 9.5 4.75 11.4 4.75 14.25'
+  + 'M11.25 1.75C11.25 4.6 9.9 6.5 8.85 8C9.9 9.5 11.25 11.4 11.25 14.25"/>'
+  + '<path d="M5.9 13.35c.45-1.4 1.2-2.25 2.1-2.5.9.25 1.65 1.1 2.1 2.5z" fill="currentColor" stroke="none"/>'
+  + '<path d="M6.4 5.3h3.2C9.15 6.3 8.6 6.85 8 7.15 7.4 6.85 6.85 6.3 6.4 5.3z" fill="currentColor" stroke="none"/>'
+  + '</svg>';
+
 function renderWatchdogActions(taskId) {
   const resume = escapeAttr(t('terminal.resume'));
   const terminate = escapeAttr(t('btn.terminate'));
@@ -3178,12 +3194,16 @@ function renderWatchdogActions(taskId) {
     + `</span>`;
 }
 
-// One row per running or lost terminal session in the left nav.
-// `sessions` entries: { taskId, agent, title, isOpen, needsAttention }. `collapsed` mirrors
+// One row per running, queued or lost terminal session in the left nav.
+// `sessions` entries: { taskId, agent, title, isOpen, needsAttention, queued }. `collapsed` mirrors
 // document.body.classList.contains('left-nav-collapsed') — the row markup is identical either
 // way (CSS hides the key/title spans when collapsed, same pattern as .left-nav-label). Every row
 // carries the full tooltip text in data-tooltip (TPT414) so an icon-only or ellipsized row stays
 // identifiable on hover.
+// (TPT9597) `queued` ({ position, reason }) marks a start waiting in the server's start queue:
+// .session-row--queued, the hourglass in place of the agent glyph, and the queue position and
+// reason as their own tooltip lines. syncActiveSessionsNav() never marks such a row lost, paused
+// or attention-raised; it has no process yet, so it gets no completed tick either.
 export function renderActiveSessionsList(sessions, collapsed) {
   const list = Array.isArray(sessions) ? sessions : [];
   if (list.length === 0) return '';
@@ -3191,8 +3211,10 @@ export function renderActiveSessionsList(sessions, collapsed) {
     if (s.chat) return renderChatSessionRow(s, collapsed);
     const key = escapeAttr(s.taskId);
     const title = escapeAttr(s.title || '');
-    const done = isCompleteName(s.status); // (C1152) row styling + (C1157) check badge
+    const queued = s.queued || null;
+    const done = !queued && isCompleteName(s.status); // (C1152) row styling + (C1157) check badge
     const cls = 'active-session-item'
+      + (queued ? ' session-row--queued' : '')
       + (s.isOpen ? ' active' : '')
       + (s.lost ? ' session-lost' : s.paused ? '' : s.needsAttention ? ' needs-attention' : '')
       + (done ? ' session-completed' : '')
@@ -3206,9 +3228,12 @@ export function renderActiveSessionsList(sessions, collapsed) {
     const sessionTip = s.lost ? t('nav.sessionLost', { label: base })
       : s.paused ? t('nav.sessionPaused', { label: base })
         : s.needsAttention ? t('nav.sessionNeedsAttention', { label: base }) : base;
+    // (TPT9597) "Queued — position N", then why it waits (queue-reason.js), under the task.
+    const queueText = queued
+      ? `${t('sessions.queued', { n: queued.position ?? '?' })}${queued.reason ? `\n${queued.reason}` : ''}` : '';
     // (TPT9239) A run the web app started says so on its own line, under the task.
     const originTip = s.webOrigin ? `\n${t('terminal.webOrigin')}` : '';
-    const tip = escapeAttr(`${sessionTip}${originTip}${s.permissionTip ? `\n${s.permissionTip}` : ''}`);
+    const tip = escapeAttr(`${sessionTip}${queueText ? `\n${queueText}` : ''}${originTip}${s.permissionTip ? `\n${s.permissionTip}` : ''}`);
     // (C1152) Close control — nested <span role="button"> since .active-session-item is
     // itself a <button> (nested <button> invalid HTML). Mirrors .chat-tab-close (chat-ui.js),
     // plus keyboard support that precedent lacks.
@@ -3221,9 +3246,13 @@ export function renderActiveSessionsList(sessions, collapsed) {
     // (TPT414) Full tooltip text travels as data-tooltip (rendered by the body-appended
     // .active-session-tooltip, see ensureSessionTooltips()) instead of a native `title`, which
     // has a ~1s delay and is reset by every rail repaint.
+    // (TPT9597) The queued glyph is named by the same queue text the row tooltip shows.
+    const icon = queued
+      ? `<span class="active-session-icon session-queued-icon" role="img" aria-label="${escapeAttr(queueText)}">${SESSION_QUEUED_SVG}`
+      : `<span class="active-session-icon">${_sessionAgentIcon(s.agent)}${done ? SESSION_DONE_BADGE : ''}`;
     return `<button type="button" class="${cls}" data-task-id="${key}" data-tooltip="${tip}" aria-label="${tip}">`
       + (s.permissionIcon ? `<span class="active-session-permission" title="${escapeAttr(s.permissionTip)}">${s.permissionIcon}</span>` : '')
-      + `<span class="active-session-icon">${_sessionAgentIcon(s.agent)}${done ? SESSION_DONE_BADGE : ''}${s.webOrigin ? SESSION_ORIGIN_BADGE : ''}</span>`
+      + `${icon}${s.webOrigin ? SESSION_ORIGIN_BADGE : ''}</span>`
       + `<span class="active-session-key">${key}</span>`
       + `<span class="active-session-title">${title}</span>`
       + closeBtn
@@ -3435,7 +3464,14 @@ export function syncActiveSessionsNav() {
     }
     return Infinity;
   };
-  const rows = [...new Set([...state.activeSessions, ...state.lostSessions.keys()])]
+  // (TPT9597) Starts waiting in the server's start queue get a row too. state.queuedSessions
+  // (taskId -> FIFO position) follows every queue frame (attention-state.js applyQueueSnapshot(),
+  // console-modal.js `session-queued`) and every GET /api/sessions snapshot. A queued run already
+  // has its server stamp (createSession() runs before the queue), so it takes its place by
+  // runStart() and keeps it when admitted: the same row just drops its queued look. The queue
+  // wins over a stale active or lost entry for the same task — nothing runs yet.
+  const queuedIds = state.queuedSessions || new Map();
+  const rows = [...new Set([...state.activeSessions, ...queuedIds.keys(), ...state.lostSessions.keys()])]
     // /api/sessions does not filter by session type — keep objective/spec-chat sessions
     // (and their 'obj-'-prefixed synthetic ids) out of what is meant to be a terminal list.
     .filter((id) => (state.sessionMeta.get(id)?.type || 'terminal') === 'terminal')
@@ -3446,25 +3482,35 @@ export function syncActiveSessionsNav() {
       if (aStart !== bStart) return aStart < bStart ? -1 : 1;
       return String(a).localeCompare(String(b), undefined, { numeric: true });
     })
-    .map((id) => ({
-      taskId: id,
-      // (TPT413) sessionMeta is authoritative — GET /api/sessions ships the live session's
-      // taskAgent and console-modal.js adoptSessionAgent() mirrors each session's own
-      // config/terminal-state frame into it. The state.taskAgent fallback only covers a row
-      // that no snapshot or frame has described yet; it is NOT "this session's agent".
-      agent: state.sessionMeta.get(id)?.agent || state.taskAgent,
-      title: state.taskTitleById.get(id) || '',
-      status: state.taskStatusById.get(id) || '', // (C1152) drives .session-completed styling
-      permissionIcon: permissionModeIcon(effectivePermissionMode({ agentPermissionMode: state.taskPermissionModeById.get(id) }, projectDefault).mode),
-      permissionTip: permissionModeTip({ agentPermissionMode: state.taskPermissionModeById.get(id) }, projectDefault, t),
-      isOpen: id === openId,
-      needsAttention: state.attentionSessions.has(id) && !state.lostSessions.has(id),
-      paused: state.sessionMeta.get(id)?.paused || null,
-      lost: state.lostSessions.has(id),
-      // (TPT9239) Started from the web app on this device (session-origin.js WEB_ORIGIN): a globe
-      // on the agent icon.
-      webOrigin: state.sessionMeta.get(id)?.origin === 'web',
-    }));
+    .map((id) => {
+      const queued = queuedIds.has(id);
+      const lost = !queued && state.lostSessions.has(id);
+      return {
+        taskId: id,
+        // (TPT413) sessionMeta is authoritative — GET /api/sessions ships the live session's
+        // taskAgent and console-modal.js adoptSessionAgent() mirrors each session's own
+        // config/terminal-state frame into it. The state.taskAgent fallback only covers a row
+        // that no snapshot or frame has described yet; it is NOT "this session's agent".
+        agent: state.sessionMeta.get(id)?.agent || state.taskAgent,
+        title: state.taskTitleById.get(id) || '',
+        status: state.taskStatusById.get(id) || '', // (C1152) drives .session-completed styling
+        permissionIcon: permissionModeIcon(effectivePermissionMode({ agentPermissionMode: state.taskPermissionModeById.get(id) }, projectDefault).mode),
+        permissionTip: permissionModeTip({ agentPermissionMode: state.taskPermissionModeById.get(id) }, projectDefault, t),
+        isOpen: id === openId,
+        needsAttention: !queued && !lost && state.attentionSessions.has(id),
+        paused: queued ? null : state.sessionMeta.get(id)?.paused || null,
+        lost,
+        // The tooltip's queue lines: the FIFO position and the same reason text as the card's
+        // Queued button (queue-reason.js).
+        queued: queued ? {
+          position: queuedIds.get(id) ?? null,
+          reason: queueReasonText(state.queueDiagnostics?.get(id) || { reason: state.queueReasons?.get(id) }),
+        } : null,
+        // (TPT9239) Started from the web app on this device (session-origin.js WEB_ORIGIN): a globe
+        // on the agent icon.
+        webOrigin: state.sessionMeta.get(id)?.origin === 'web',
+      };
+    });
   const openChatId = window.TipTask?.taskChat?.currentChatId?.() || '';
   rows.push(...taskChatRows(openChatId), ...projectChatRows(openChatId));
   const html = renderActiveSessionsList(rows, collapsed);
@@ -3561,6 +3607,12 @@ export function syncActiveSessionsNav() {
       const id = x.dataset.closeTaskId;
       const status = state.taskStatusById.get(id) || '';
       x.dataset.busy = '1';
+      // (TPT9597) A queued start has no agent to stop and no work to lose: ✕ cancels its place in
+      // the queue at once, as the card's Stop does, without the "running session" confirm.
+      if (state.queuedSessions?.has(id)) {
+        terminateSessionFromCard(id, { dismissAlerts: true });
+        return;
+      }
       if (state.lostSessions.has(id)) {
         dismissLostSession(id);
         dismissTaskNotifications(id);
@@ -3673,6 +3725,8 @@ function _findTaskForBulkStart(id) {
     description: card.querySelector('.card-desc')?.dataset.raw || '',
     status: card.dataset.status || startName(),
     agentAssignee: card.dataset.agentAssignee || null,
+    claudeModel: card.dataset.claudeModel || null,
+    codexModel: card.dataset.codexModel || null,
     piModel: card.dataset.piModel || null,
     effort: card.dataset.effort || null,
     assignee: card.dataset.assignee ? Number(card.dataset.assignee) : null,
@@ -3779,11 +3833,14 @@ export function initBulkActionBar(onLoadAndRender, opts = {}) {
   bar.className = 'bulk-action-bar';
   bar.id = 'bulk-action-bar';
   bar.hidden = true;
-  // (TPT273) Three .bulk-group clusters: selection | edit fields | actions. Field
-  // wrappers are divs, not wrapping <label>s — a wrapping label forwarded clicks to
+  // (TPT273, TPT9630) Four named .bulk-group clusters: selection | staged fields | Reset / Apply |
+  // Start / Deps / Delete. The fields sit in two .bulk-field-row units (Move to, Status, Agent |
+  // Assignee, Permission mode + Cowboy) and .bulk-commands holds the two button groups, so a
+  // narrow bar moves whole rows and whole button groups and a label never leaves its control.
+  // Field wrappers are divs, not wrapping <label>s — a wrapping label forwarded clicks to
   // the agent picker's trigger button (double toggle); native controls get a
   // for-bound label instead, the custom agent picker gets aria-labelledby.
-  // (TPT9159) The fields only stage changes; Reset/Apply close the edit group. The Design
+  // (TPT9159) The fields only stage changes; Reset / Apply save or drop them. The Design
   // mode toggle's <label> wraps just its own checkbox, never the agent picker.
   // (TPT9323) The agent picker is the 2-in-1 Agent + Effort menu (rebuildAgentOptions()); the
   // hidden #bulk-agent-hint is its trigger's accessible description. (TPT9456) Its flyouts list
@@ -3791,10 +3848,11 @@ export function initBulkActionBar(onLoadAndRender, opts = {}) {
   // no separate Model select sits beside the picker any more.
   // (TPT9322) Permission mode is always offered; Cowboy-Coding mode joins it only while Bypass
   // is staged (_syncBulkCowboyOptions()). The .bulk-field-pair keeps the two on one row when
-  // the edit fields wrap, like the Task Edit modal's Cowboy row right under Permission mode.
-  // (TPT9385) Placement is CSS only: no inline width or left offset here. styles.css bounds the
-  // bar to the board area right of #left-nav-panel and wraps the .bulk-field units, the
-  // .bulk-apply-actions pair and the actions cluster as whole units.
+  // their row wraps, like the Task Edit modal's Cowboy row right under Permission mode.
+  // (TPT9385, TPT9630) Placement is CSS only: no inline width or left offset here. styles.css
+  // bounds .bulk-action-dock to the board area right of #left-nav-panel, centers the bar in it and
+  // picks the bar's layout (one row, two rows beside a button column, or stacked) from the dock's
+  // width with container queries.
   // (TPT9417) .bulk-view-only names how many selected tasks this user may not change (the API's
   // can_edit); every bulk change leaves them out. Hidden while there are none.
   bar.innerHTML = `
@@ -3803,27 +3861,37 @@ export function initBulkActionBar(onLoadAndRender, opts = {}) {
       <span class="bulk-view-only" hidden><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.25" y="5.25" width="7.5" height="5.25" rx="1.25"/><path d="M4 5.25V3.75a2 2 0 0 1 4 0v1.5"/></svg><span class="bulk-view-only-text"></span></span>
       <button type="button" class="bulk-clear bulk-btn bulk-btn--ghost" title="${escapeAttr(t('btn.clearSelection'))}" aria-label="${escapeAttr(t('btn.clearSelection'))}"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg><span class="bulk-clear-text">${t('bulk.clear')}</span></button>
     </div>
-    <div class="bulk-group bulk-group--edit">
-      <div class="bulk-field bulk-move-label bulk-move-priority-label" data-bulk-field="priority"><label class="bulk-field-label bulk-move-text" for="bulk-move-input">${t('bulk.moveTo')}</label><div class="sprint-combo sprint-combo--plain bulk-priority-combo" data-id="__bulk__" data-current=""><input id="bulk-move-input" class="sprint-combo-input" type="text" readonly placeholder="${escapeAttr(t('bulk.moveToPlaceholder'))}"><div class="sprint-combo-dropdown" hidden></div></div></div>
-      <div class="bulk-field bulk-move-label" data-bulk-field="status"><label class="bulk-field-label bulk-status-text" for="bulk-status-select">${t('bulk.status')}</label><select id="bulk-status-select" class="bulk-status-select" aria-label="${escapeAttr(t('bulk.status'))}"></select></div>
-      <div class="bulk-field bulk-move-label" data-bulk-field="agent"><span class="bulk-field-label bulk-agent-text" id="bulk-agent-label">${t('bulk.agent')}</span><span class="bulk-agent-picker-slot"></span><span id="bulk-agent-hint" hidden>${escapeAttr(t('bulk.agentHint'))}</span><label class="bulk-design-mode" hidden title="${escapeAttr(t('bulk.designModeHint'))}"><input type="checkbox" class="bulk-design-mode-input"><span class="bulk-design-mode-text">${t('bulk.designMode')}</span></label></div>
-      <div class="bulk-field bulk-move-label bulk-assignee-label" data-bulk-field="assignee"><label class="bulk-field-label bulk-assignee-text" for="bulk-assignee-input">${t('bulk.assignee')}</label><span class="bulk-assignee-picker-slot"></span></div>
-      <div class="bulk-field-pair">
-        <div class="bulk-field bulk-move-label" data-bulk-field="permissionMode"><label class="bulk-field-label bulk-permission-mode-text" for="bulk-permission-mode-select">${t('bulk.permissionMode')}</label><select id="bulk-permission-mode-select" class="bulk-permission-mode-select" aria-describedby="bulk-permission-mode-hint" title="${escapeAttr(t('bulk.permissionModeHint'))}"></select><span id="bulk-permission-mode-hint" hidden>${escapeAttr(t('bulk.permissionModeHint'))}</span></div>
-        <div class="bulk-field bulk-move-label bulk-cowboy-field" data-bulk-field="cowboyScope" hidden><label class="bulk-field-label bulk-cowboy-text" for="bulk-cowboy-select">${t('field.cowboyMode')}</label><select id="bulk-cowboy-select" class="bulk-cowboy-select" aria-describedby="bulk-cowboy-hint"></select><span id="bulk-cowboy-hint" hidden></span></div>
+    <div class="bulk-group bulk-group--fields">
+      <div class="bulk-field-row">
+        <div class="bulk-field bulk-move-label bulk-move-priority-label" data-bulk-field="priority"><label class="bulk-field-label bulk-move-text" for="bulk-move-input">${t('bulk.moveTo')}</label><div class="sprint-combo sprint-combo--plain bulk-priority-combo" data-id="__bulk__" data-current=""><input id="bulk-move-input" class="sprint-combo-input" type="text" readonly placeholder="${escapeAttr(t('bulk.moveToPlaceholder'))}"><div class="sprint-combo-dropdown" hidden></div></div></div>
+        <div class="bulk-field bulk-move-label" data-bulk-field="status"><label class="bulk-field-label bulk-status-text" for="bulk-status-select">${t('bulk.status')}</label><select id="bulk-status-select" class="bulk-status-select" aria-label="${escapeAttr(t('bulk.status'))}"></select></div>
+        <div class="bulk-field bulk-move-label" data-bulk-field="agent"><span class="bulk-field-label bulk-agent-text" id="bulk-agent-label">${t('bulk.agent')}</span><span class="bulk-agent-picker-slot"></span><span id="bulk-agent-hint" hidden>${escapeAttr(t('bulk.agentHint'))}</span><label class="bulk-design-mode" hidden title="${escapeAttr(t('bulk.designModeHint'))}"><input type="checkbox" class="bulk-design-mode-input"><span class="bulk-design-mode-text">${t('bulk.designMode')}</span></label></div>
       </div>
-      <div class="bulk-apply-actions">
+      <div class="bulk-field-row">
+        <div class="bulk-field bulk-move-label bulk-assignee-label" data-bulk-field="assignee"><label class="bulk-field-label bulk-assignee-text" for="bulk-assignee-input">${t('bulk.assignee')}</label><span class="bulk-assignee-picker-slot"></span></div>
+        <div class="bulk-field-pair">
+          <div class="bulk-field bulk-move-label" data-bulk-field="permissionMode"><label class="bulk-field-label bulk-permission-mode-text" for="bulk-permission-mode-select">${t('bulk.permissionMode')}</label><select id="bulk-permission-mode-select" class="bulk-permission-mode-select" aria-describedby="bulk-permission-mode-hint" title="${escapeAttr(t('bulk.permissionModeHint'))}"></select><span id="bulk-permission-mode-hint" hidden>${escapeAttr(t('bulk.permissionModeHint'))}</span></div>
+          <div class="bulk-field bulk-move-label bulk-cowboy-field" data-bulk-field="cowboyScope" hidden><label class="bulk-field-label bulk-cowboy-text" for="bulk-cowboy-select">${t('field.cowboyMode')}</label><select id="bulk-cowboy-select" class="bulk-cowboy-select" aria-describedby="bulk-cowboy-hint"></select><span id="bulk-cowboy-hint" hidden></span></div>
+        </div>
+      </div>
+    </div>
+    <div class="bulk-commands">
+      <div class="bulk-group bulk-group--apply">
         <button type="button" class="btn-bulk-reset bulk-btn bulk-btn--ghost" hidden title="${escapeAttr(t('bulk.resetHint'))}">${t('bulk.reset')}</button>
         <button type="button" class="btn-bulk-apply bulk-btn bulk-btn--primary" disabled title="${escapeAttr(t('bulk.applyIdle'))}">${t('bulk.apply')}</button>
       </div>
-    </div>
-    <div class="bulk-group bulk-group--actions">
-      <button type="button" class="btn-bulk-start bulk-btn bulk-btn--primary">${t('btn.start')}</button>
-      <button type="button" class="btn-bulk-deps bulk-btn bulk-btn--secondary">${t('bulk.deps')}</button>
-      <span class="bulk-spacer"></span>
-      <button type="button" class="bulk-delete bulk-btn bulk-btn--danger">${t('btn.delete')}</button>
+      <div class="bulk-group bulk-group--actions">
+        <button type="button" class="btn-bulk-start bulk-btn bulk-btn--primary">${t('btn.start')}</button>
+        <button type="button" class="btn-bulk-deps bulk-btn bulk-btn--secondary" data-bulk-field="dependencies" aria-expanded="false">${t('bulk.deps')}</button>
+        <span class="bulk-spacer"></span>
+        <button type="button" class="bulk-delete bulk-btn bulk-btn--danger">${t('btn.delete')}</button>
+      </div>
     </div>`;
-  document.body.appendChild(bar);
+  // (TPT9630) The dock is the board area the bar may use; its width picks the bar's layout.
+  const dock = document.createElement('div');
+  dock.className = 'bulk-action-dock';
+  dock.appendChild(bar);
+  document.body.appendChild(dock);
 
   bar.querySelector('.bulk-clear').addEventListener('click', () => {
     clearBulkSelection();
@@ -3913,7 +3981,7 @@ export function initBulkActionBar(onLoadAndRender, opts = {}) {
 
       if (unassigned.length > 0) {
         waitingForModal = true;
-        showBulkAgentStartModal(unassigned, async (choice, picks) => {
+        showBulkAgentStartModal(unassigned, async (choice, picksFor) => {
           try {
             if (choice === 'human') {
               await Promise.allSettled(
@@ -3922,7 +3990,7 @@ export function initBulkActionBar(onLoadAndRender, opts = {}) {
             } else {
               const startedChosen = await Promise.allSettled(
                 unassigned.map(t => trackQueuedStart(t, async () => {
-                  await _patchBulkStartTask(t, { agent_assignee: choice, ...picks, status: inProgressName() });
+                  await _patchBulkStartTask(t, { agent_assignee: choice, ...picksFor(t), status: inProgressName() });
                   if (!_bulkStartTaskSession) throw new Error('Session starter unavailable');
                   return _bulkStartTaskSession(t, choice);
                 }, { restoreAgent: true, agent: choice }))
@@ -3952,46 +4020,28 @@ export function initBulkActionBar(onLoadAndRender, opts = {}) {
     }
   });
 
-  bar.querySelector('.btn-bulk-deps').addEventListener('click', () => {
-    // (TPT9159) Its save clears the selection, which would drop the staged edits unsaved.
-    if (hasBulkChanges(_bulkChanges)) return;
+  const depsButton = bar.querySelector('.btn-bulk-deps');
+  let closeDepsFlyout = null;
+  depsButton.addEventListener('click', () => {
+    if (closeDepsFlyout) {
+      closeDepsFlyout(true);
+      return;
+    }
+    if (_bulkApplying) return;
     const selected = [...state.selectedCardIds];
     if (!selected.length) return;
-    // (TPT9417) Only the tasks this user may change get the new dependencies.
-    const { editable: ids, viewOnly } = splitBulkEditable(_bulkEditRows(selected));
+    const { editable: ids } = splitBulkEditable(_bulkEditRows(selected));
     if (!ids.length) {
       showToast(t('bulk.allViewOnly'), 'error');
       return;
     }
-    showBulkDepsModal(ids, async (picked) => {
-      const msg = picked.length
-        ? tc('bulk.confirmSetDeps', ids.length, { deps: escapeAttr(picked.join(', ')) })
-        : tc('bulk.confirmClearDeps', ids.length);
-      // (C1458) Destructive REPLACE guard — non-blocking confirm, danger styling since it
-      // overwrites (not merges) every selected task's dependency list.
-      if (!(await showActionConfirm({ message: msg, confirmLabel: t('btn.confirm'), danger: true, overlayClass: 'modal-overlay--over-board' }))) return;
-      showSavingIndicator();
-      const failed = [];
-      const refused = [];
-      try {
-        for (const id of ids) {
-          const next = picked.filter(d => d !== id); // belt & braces: no task depends on itself
-          try {
-            await api.tasks.update(id, { dependencies: next });
-          } catch (err) {
-            (isTaskEditRefusal(err) ? refused : failed).push(id);
-          }
-        }
-        state.selectedCardIds.clear();
-        updateBulkActionBar();
-        if (_bulkOnLoadAndRender) await _bulkOnLoadAndRender();
-      } finally {
-        hideSavingIndicator();
-      }
-      if (failed.length) showToast(t('bulk.errDepsFailed', { ids: failed.join(', ') }), 'error');
-      _toastBulkViewOnly([...viewOnly, ...refused]);
+    closeDepsFlyout = showBulkDepsFlyout(depsButton, bar, {
+      getExcludedIds: () => splitBulkEditable(_bulkEditRows([...state.selectedCardIds])).editable,
+      onUpdate: syncBulkChanges,
+      onClose: () => { closeDepsFlyout = null; },
     });
   });
+  bar._closeBulkDepsFlyout = () => closeDepsFlyout?.();
 
   // (TPT9159) Picking a sprint only stages it; Apply moves the tasks.
   initSprintCombobox(bar.querySelector('.bulk-priority-combo'), { onSelect: (raw) => {
@@ -4009,6 +4059,7 @@ export function initBulkActionBar(onLoadAndRender, opts = {}) {
   let modelRefresh;
   async function applyBulkChanges() {
     if (_bulkApplying) return;
+    closeDepsFlyout?.();
     bar._flushBulkAssignee?.();
     const selected = [...state.selectedCardIds];
     const changes = { ..._bulkChanges };
@@ -4018,6 +4069,17 @@ export function initBulkActionBar(onLoadAndRender, opts = {}) {
     if (!ids.length) {
       showToast(t('bulk.allViewOnly'), 'error');
       return;
+    }
+
+    // The selection can change after a pick. Recheck it against the typeahead's graph.
+    if (changes.dependencies) {
+      const blocked = collectCycleBlocked(buildDepGraph(_cachedProjectTaskList || []), ids);
+      const selectedKeys = new Set(ids.map(id => id.toLowerCase()));
+      const invalid = changes.dependencies.filter(key => selectedKeys.has(key.toLowerCase()) || blocked.has(key.toLowerCase()));
+      if (invalid.length) {
+        showToast(t('bulk.depsConflict', { ids: invalid.join(', ') }), 'error');
+        return;
+      }
     }
 
     const needsBypass = bulkCowboyBlockedTaskIds(changes, ids.map(_findTaskForBulkStart), projectPermissionMode());
@@ -4350,8 +4412,8 @@ export function initBulkActionBar(onLoadAndRender, opts = {}) {
   }
 
   // (TPT9159) Paints the staged record onto the bar: staged fields get a marker, Design mode
-  // shows only beside a staged Claude, Apply and Reset wake up, and Start and Deps wait —
-  // Start would run on the saved agent, and both clear the selection the edits are staged on.
+  // shows only beside a staged Claude, and Apply and Reset wake up. Start waits because it
+  // runs on the saved agent and clears the selection the edits are staged on.
   function syncBulkChanges(projectDefault = projectPermissionMode()) {
     const staged = stagedBulkFields(_bulkChanges);
     _syncBulkPermissionModeOptions(bar, projectDefault);
@@ -4378,20 +4440,24 @@ export function initBulkActionBar(onLoadAndRender, opts = {}) {
     apply.disabled = !dirty || _bulkApplying || allViewOnly;
     apply.title = allViewOnly ? t('bulk.allViewOnly') : dirty ? t('bulk.applyHint') : t('bulk.applyIdle');
     bar.querySelector('.btn-bulk-reset').hidden = !dirty;
-    for (const btn of bar.querySelectorAll('.btn-bulk-start, .btn-bulk-deps')) {
-      if (dirty) {
-        btn.setAttribute('aria-disabled', 'true');
-        btn.title = t('bulk.applyFirst');
-      } else {
-        btn.removeAttribute('aria-disabled');
-        btn.removeAttribute('title');
-      }
+    const start = bar.querySelector('.btn-bulk-start');
+    if (dirty) {
+      start.setAttribute('aria-disabled', 'true');
+      start.title = t('bulk.applyFirst');
+    } else {
+      start.removeAttribute('aria-disabled');
+      start.removeAttribute('title');
     }
+    const depCount = _bulkChanges.dependencies?.length || 0;
+    depsButton.textContent = depCount ? `${t('bulk.deps')} (${depCount})` : t('bulk.deps');
+    depsButton.disabled = _bulkApplying;
+    if (allViewOnly) closeDepsFlyout?.();
   }
 
   // (TPT9159) Reset, and closing the bar any way (updateBulkActionBar() on hide), throw the
   // staged edits away and put every field back on its placeholder.
   function discardBulkChanges() {
+    closeDepsFlyout?.();
     _bulkChanges = {};
     const select = bar.querySelector('.bulk-status-select');
     if (select) select.value = '';
@@ -4512,6 +4578,7 @@ export function updateBulkActionBar() {
   // (TPT9159) A hidden bar is a closed one: whatever was staged is discarded.
   const hide = () => {
     bar.hidden = true;
+    bar._closeBulkDepsFlyout?.();
     if (hasBulkChanges(_bulkChanges) || bar.querySelector('.bulk-assignee-input')?.value) bar._discardBulkChanges?.();
   };
   if (!isBulkBarTab()) { hide(); return; }
@@ -4530,7 +4597,6 @@ export function updateBulkActionBar() {
   clearBtn.setAttribute('aria-label', t('btn.clearSelection'));
   bar.querySelector('.bulk-delete').textContent = t('btn.delete');
   bar.querySelector('.btn-bulk-start').textContent = t('btn.start');
-  bar.querySelector('.btn-bulk-deps').textContent = t('bulk.deps');
   const applyBtn = bar.querySelector('.btn-bulk-apply');
   if (applyBtn) applyBtn.textContent = t('bulk.apply');
   const resetBtn = bar.querySelector('.btn-bulk-reset');
@@ -4613,8 +4679,7 @@ export function openAgentAssignModal(taskId, current, status, onLoadAndRender) {
   overlay.innerHTML = `
     <div class="agent-assign-modal">
       <h3 id="agent-assign-title">${t('modal.assignAgent')}</h3>
-      ${options.map((o, index) => `
-        ${o.id === 'pi' && options[index - 1]?.id !== 'pi' ? piEffortFieldHtml((current === 'pi' && card?.dataset.effort) || lastAgentPick('pi').effort) : ''}
+      ${options.map((o) => `
         <button class="agent-assign-option${_agentPickerOptionMatches(o, current, currentPiModel) ? ' agent-assign-option--active' : ''}" data-value="${escapeAttr(o.id)}" data-pi-model="${escapeAttr(o.piModel || '')}"${o.title ? ` title="${escapeAttr(o.title)}"` : ''}>
           ${o.icon}
           <span>${escapeAttr(o.label)}</span>
@@ -4636,10 +4701,18 @@ export function openAgentAssignModal(taskId, current, status, onLoadAndRender) {
       const piModel = choice === 'pi' ? (btn.dataset.piModel || null) : null;
       const patch = { agent_assignee: choice };
       if (choice === 'pi') {
-        const effort = overlay.querySelector('.pi-effort-select').value;
+        // (TPT9581) The dialog picks no level: the task keeps its own, as it does for every other
+        // agent, else gets the level remembered for this Pi model (piStartEffort()). With neither,
+        // the level is picked in Task Edit's Agent menu, which opens on the Pi row.
+        const effort = piStartEffort(card?.dataset.effort, piModel);
         const missing = piTaskPickError({ agentAssignee: choice, piModel, effort }, t);
-        if (missing) { showToast(missing, 'error'); return; }
-        rememberAgentPick('pi', { model: piModel, effort });
+        if (piModel) rememberAgentPick('pi', { model: piModel });
+        if (missing) {
+          showToast(missing, 'error');
+          close();
+          void openTaskAgentPicker(taskId);
+          return;
+        }
         Object.assign(patch, { pi_model: piModel, effort });
       }
       saving = true;
@@ -4672,7 +4745,6 @@ export function showBulkAgentStartModal(unassignedTasks, onConfirm, opts = {}) {
       <h3 id="bulk-agent-start-title">${tc('board.startTasks', n)}</h3>
       <p class="bulk-agent-start-sub" id="bulk-agent-start-desc">${tc('modal.tasksNeedAgent', n)}</p>
       <div class="bulk-agent-start-picker">${renderAgentPicker('bulkStartAgent', '', false, options)}</div>
-      ${agents.includes('pi') ? piEffortFieldHtml(lastAgentPick('pi').effort) : ''}
       <div class="bulk-agent-start-actions">
         <button type="button" class="bulk-agent-start-cancel">${t('btn.cancel')}</button>
         <button type="button" class="bulk-agent-start-confirm" disabled>${t('btn.start')}</button>
@@ -4684,14 +4756,11 @@ export function showBulkAgentStartModal(unassignedTasks, onConfirm, opts = {}) {
   const confirmBtn = overlay.querySelector('.bulk-agent-start-confirm');
   let chosenValue = '';
   let chosenModel;
-  const effortSelect = overlay.querySelector('.pi-effort-select');
-  if (effortSelect) effortSelect.parentElement.hidden = true;
 
   initAgentPicker(pickerEl, {
     onChange: (val, { piModel }) => {
       chosenValue = val;
       chosenModel = piModel;
-      if (effortSelect) effortSelect.parentElement.hidden = val !== 'pi';
       confirmBtn.disabled = !val;
     },
   });
@@ -4700,7 +4769,7 @@ export function showBulkAgentStartModal(unassignedTasks, onConfirm, opts = {}) {
   // list sits on <body> while it is open (initAgentPicker()), so it is one of the dialog's portals;
   // Escape closes an open list before the dialog, and a closing dialog takes the list with it.
   const listOpen = () => !!pickerEl._portaledDropdown;
-  const closeList = () => { if (listOpen()) _openAgentPickerClose?.(); };
+  const closeList = () => closeOpenAgentPicker(pickerEl);
   let closed = false;
   function close(canceled = false) {
     if (closed) return;
@@ -4722,91 +4791,106 @@ export function showBulkAgentStartModal(unassignedTasks, onConfirm, opts = {}) {
   });
   overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) close(true); });
   overlay.querySelector('.bulk-agent-start-cancel').addEventListener('click', () => close(true));
+  // picksFor(task) supplies the model and effort changes saved with the chosen agent.
+  // A task missing Pi's required picks keeps the dialog open.
   confirmBtn.addEventListener('click', () => {
     if (!chosenValue) return;
-    const effort = effortSelect?.value;
-    const missing = piTaskPickError({ agentAssignee: chosenValue, piModel: chosenModel, effort }, t);
+    const projectModel = configuredAgentModel(chosenValue);
+    const picks = new Map(unassignedTasks.map(task => [task.id, taskStartPicks(chosenValue, task, {
+      piModel: chosenModel, projectModel,
+    })]));
+    const missing = [...picks.values()]
+      .map(({ model, effort }) => piTaskPickError({ agentAssignee: chosenValue, piModel: model, effort }, t))
+      .find(Boolean);
     if (missing) { showToast(missing, 'error'); return; }
-    const picks = chosenValue === 'pi' ? { pi_model: chosenModel, effort } : {};
-    if (chosenValue === 'pi') rememberAgentPick('pi', { model: chosenModel, effort });
+    if (chosenValue === 'pi' && chosenModel) rememberAgentPick('pi', { model: chosenModel });
     close();
-    onConfirm(chosenValue, picks);
+    onConfirm(chosenValue, task => picks.get(task.id).patch);
   });
 }
 
-// Bulk "Set Dependencies" modal (C1076). REPLACE semantics: the caller applies
-// `onConfirm`'s picked keys as the exact dependency list for every task in
-// `taskIds`, wiping whatever deps each task had — the caller is responsible for
-// the destructive-action confirm(). Every id in `taskIds` is excluded from its
-// own candidate list, since none of them may depend on themselves or on each
-// other in a single bulk op (that stays an edit-modal operation).
-// C1093: cycle guard uses the plain (pre-apply) graph — a taskIds entry's own
-// stale out-edges never affect which candidates would cycle back to it (only
-// edges INTO it matter, see dep-graph.js), so no REPLACE-in-progress override
-// is needed here despite this modal's REPLACE semantics.
-export function showBulkDepsModal(taskIds, onConfirm, opts = {}) {
-  const n = taskIds.length;
-  _cachedProjectTaskList = null; // same rationale as openTaskEditModal — tasks change often
-  let picked = [];
-
-  const overlay = document.createElement('div');
-  overlay.className = 'bulk-deps-overlay';
-  overlay.innerHTML = `
-    <div class="bulk-deps-modal">
-      <h3 id="bulk-deps-title">${tc('bulk.depsTitle', n)}</h3>
-      <p class="bulk-deps-sub" id="bulk-deps-desc">${t('bulk.depsHint')}</p>
-      <div class="modal-deps bulk-deps-field">
-        <input class="modal-dep-input" type="text" placeholder="${escapeAttr(t('field.addDepPlaceholder'))}" autocomplete="off">
-      </div>
-      <div class="bulk-deps-actions">
-        <button type="button" class="bulk-deps-cancel">${t('btn.cancel')}</button>
-        <button type="button" class="bulk-deps-confirm">${t('btn.apply')}</button>
-      </div>
+// Anchor the non-modal picker to Deps, with the entire picker (including results) above the bar.
+function showBulkDepsFlyout(trigger, bar, { getExcludedIds, onUpdate, onClose }) {
+  if (!_bulkChanges.dependencies) _cachedProjectTaskList = null;
+  const flyout = document.createElement('div');
+  flyout.id = 'bulk-deps-flyout';
+  flyout.className = 'bulk-deps-flyout';
+  flyout.innerHTML = `
+    <label id="bulk-deps-label" for="bulk-deps-input">${t('bulk.depsFlyoutLabel')}</label>
+    <div class="modal-deps">
+      <input id="bulk-deps-input" class="modal-dep-input" type="text" placeholder="${escapeAttr(t('field.addDepPlaceholder'))}" autocomplete="off">
     </div>`;
-  document.body.appendChild(overlay);
+  trigger.after(flyout);
+  trigger.setAttribute('aria-expanded', 'true');
+  trigger.setAttribute('aria-controls', flyout.id);
 
-  const chipInput = _createDepsChipInput(overlay, {
-    scrollEl: overlay,
-    isAlive: () => overlay.isConnected,
-    getDeps: () => picked,
-    setDeps: (next) => { picked = next; },
-    getExcludedIds: () => taskIds,
+  const input = flyout.querySelector('.modal-dep-input');
+  const chipInput = _createDepsChipInput(flyout, {
+    dropdownHost: flyout,
+    isAlive: () => flyout.isConnected,
+    getDeps: () => _bulkChanges.dependencies || [],
+    setDeps: (next) => { _bulkChanges = stageBulkDependencies(_bulkChanges, next); },
+    getExcludedIds,
     getCandidates: () => [],
-    onResizeHandler: () => {}, // cleanup handled by chipInput.destroy()
-    onUpdate: () => {},
+    onUpdate,
   });
 
-  let closed = false;
-  function close(canceled = false) {
-    if (closed) return;
-    closed = true;
-    chipInput.destroy();
-    overlay.remove();
-    try {
-      if (canceled && opts.onCancel) opts.onCancel();
-    } finally {
-      dialog.release();
-    }
+  function position() {
+    const gap = 8;
+    const { left } = trigger.getBoundingClientRect();
+    const { top } = bar.getBoundingClientRect();
+    const width = flyout.getBoundingClientRect().width;
+    flyout.style.left = `${Math.max(gap, Math.min(left, window.innerWidth - width - gap))}px`;
+    flyout.style.bottom = `${window.innerHeight - top + gap}px`;
+    flyout.style.maxHeight = `${Math.max(0, top - 2 * gap)}px`;
   }
-  // (TPT9489) A modal dialog that opens in its dependency field: see openBoardDialog(). The
-  // typeahead's list sits on <body> while it is open, so it is one of the dialog's portals. While
-  // the list is open, Escape is the field's own: it dismisses only the list, and a second Escape
-  // closes the dialog.
-  const dialog = openBoardDialog(overlay, {
-    titleId: 'bulk-deps-title',
-    descId: 'bulk-deps-desc',
-    initialFocus: '.modal-dep-input',
-    portals: '.dep-typeahead-dropdown',
-    ownsEscape: () => !!document.querySelector('.dep-typeahead-dropdown'),
-    onEscape: () => close(true),
-  });
-  overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) close(true); });
-  overlay.querySelector('.bulk-deps-cancel').addEventListener('click', () => close(true));
-  overlay.querySelector('.bulk-deps-confirm').addEventListener('click', () => {
-    const chosen = picked.slice();
-    close();
-    onConfirm(chosen);
-  });
+
+  function isInside(target) {
+    return flyout.contains(target) || trigger.contains(target);
+  }
+
+  function onOutsideClick(event) {
+    if (!isInside(event.target)) close();
+  }
+
+  function onFocusOut(event) {
+    if (event.relatedTarget && !isInside(event.relatedTarget)) close();
+  }
+
+  function onEscape(event) {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    close(true);
+  }
+
+  function close(returnFocus = false) {
+    observer?.disconnect();
+    window.removeEventListener('resize', position);
+    document.removeEventListener('click', onOutsideClick, true);
+    trigger.removeEventListener('keydown', onEscape);
+    trigger.removeEventListener('focusout', onFocusOut);
+    chipInput.destroy();
+    flyout.remove();
+    trigger.setAttribute('aria-expanded', 'false');
+    trigger.removeAttribute('aria-controls');
+    onClose();
+    if (returnFocus) trigger.focus();
+  }
+
+  const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(position) : null;
+  observer?.observe(bar);
+  observer?.observe(trigger);
+  window.addEventListener('resize', position);
+  document.addEventListener('click', onOutsideClick, true);
+  trigger.addEventListener('keydown', onEscape);
+  trigger.addEventListener('focusout', onFocusOut);
+  flyout.addEventListener('keydown', onEscape);
+  flyout.addEventListener('focusout', onFocusOut);
+  chipInput.refreshChips();
+  position();
+  input.focus();
+  return close;
 }
 
 // Show the full ancestor chain, collapsing paths deeper than four levels to
@@ -4908,7 +4992,7 @@ export function renderParentTaskPane(parentTask, { fallback, children } = {}) {
     <div class="parent-task-pane-header">
       <span class="id-badge ${badgeClass}">${escapeAttr(key)}</span>
       <button type="button" class="parent-task-pane-title" data-task-id="${escapeAttr(key)}">${escapeAttr(title)}</button>
-      <span class="status" style="--status-color:${statusColor(parentTask.status)}">${statusLabel(parentTask.status)}</span>
+      <span class="status" style="--status-color:${statusColor(parentTask.status)}">${escapeAttr(statusLabel(parentTask.status))}</span>
       <span class="parent-task-pane-subtasks">${escapeAttr(subtasksLabel)}</span>
     </div>
     ${tags ? `<div class="card-tags parent-task-pane-tags">${tags}</div>` : ''}
@@ -4975,6 +5059,7 @@ function _normalizeAgentPickerOption(option) {
     label: option?.label || _AGENT_PICKER_LABELS[id] || id,
     title: option?.title || '',
     icon: option?.icon || _agentPickerIcon(id),
+    disabled: !!option?.disabled,
   };
 }
 
@@ -5030,7 +5115,7 @@ function _agentMenuModelName(rows, id) {
 // an agent without models. The trigger's effort tag describes the saved level. The current
 // model checks that level when set. Other models and tasks with no saved level check
 // their agent's remembered or system effort (agentPickChecks()).
-function taskAgentMenu(task, projectConfig) {
+export function taskAgentMenu(task, projectConfig) {
   const models = {};
   const saved = {};
   for (const [agent, field] of Object.entries(_TASK_MODEL_FIELDS)) {
@@ -5055,6 +5140,76 @@ function taskAgentMenu(task, projectConfig) {
   const agent = task?.agentAssignee;
   const effort = task?.effort || systemEffortPick(agent, agentModelDefaults(agent)?.effort);
   return agentFlyoutMenu({ models, model: field ? (task[field] || null) : undefined, effort, saved });
+}
+
+// (TPT9543) The level an objective turn of `agent` runs at with no effort picked: the server's
+// OBJECTIVE_EFFORT for Claude Code and Codex, none for Pi and Gemini.
+function _objectiveDefaultEffort(agent) {
+  return agent === 'claude' || agent === 'codex' ? OBJECTIVE_DEFAULT_EFFORT : undefined;
+}
+
+// (TPT9543) The New Objective Model field's provider rows (and (TPT9551) the task and project
+// chat's), named as the Task Edit Agent field names
+// the same agents (_AGENT_PICKER_LABELS, drawn with its icons by _normalizeAgentPickerOption());
+// a provider Task Edit does not offer (Gemini) keeps the server's label. An unavailable provider is
+// a disabled row titled with the server's reason.
+export function objectiveAgentOptions(providers = []) {
+  return providers.map(p => ({
+    id: p.id,
+    label: (Object.hasOwn(_AGENT_PICKER_LABELS, p.id) && p.id !== 'human' ? _AGENT_PICKER_LABELS[p.id] : '') || p.label,
+    disabled: !p.available,
+    title: p.available ? '' : p.reason,
+  }));
+}
+
+// (TPT9543) An objective provider's model rows, shown as the Task Edit menu shows the same models:
+// Claude Code and Codex rows named and titled from the model registry (_bulkModelSource()), Pi rows
+// by model name with the full id as title (_piModelOptions()), any other by its label (modelLabel()).
+function _objectiveModelRows(agent, values) {
+  if (agent === 'pi') return _piModelOptions(values);
+  const known = agent === 'claude' || agent === 'codex' ? _bulkModelSource(agent).models : [];
+  return values.map(value => known.find(row => row.value === value) || { value, label: modelLabel(agent, value) });
+}
+
+// (TPT9543) The New Objective Model field's menu (chat-ui.js buildModelSelectorHtml()), and
+// (TPT9551) the task and project chat's (task-chat.js renderSelector(), over the task chat
+// providers): the Task Edit menu's flyouts (agentFlyoutMenu()) over the offered providers — a
+// provider, its models, and for Claude Code, Codex and Pi a model's effort levels; Gemini has none.
+// `providers` are the selector's entries ({ id, models: [{ value }], defaultModel }), `agent` and
+// `model` the tab's selection, `effort` the level its turns are sent with (null: none picked). The
+// trigger shows the turn's effort. New Objective uses the tab's selection and the provider's
+// configured default for unpicked rows. Task and project chat also use the task pick history.
+export function objectiveAgentMenu(providers = [], { agent, model, effort = null, useTaskPicks = true } = {}) {
+  const models = {};
+  const saved = {};
+  let shownEffort = effort;
+  for (const provider of providers) {
+    const id = provider.id;
+    const values = (provider.models || []).map(m => m.value);
+    const current = id === agent;
+    const checkedModel = current ? model : (values.includes(provider.defaultModel) ? provider.defaultModel : values[0]);
+    models[id] = _objectiveModelRows(id, values);
+    if (!useTaskPicks) {
+      const fallback = provider.defaultEffort === undefined ? _objectiveDefaultEffort(id) : provider.defaultEffort;
+      const defaultEffort = id === 'codex' && fallback === 'xhigh' ? 'max' : fallback;
+      const pickForModel = (value) => ({ model: value, effort: (current && value === model ? effort : null) ?? defaultEffort });
+      saved[id] = { pick: pickForModel(checkedModel), modelPicks: Object.fromEntries(values.map(value => [value, pickForModel(value)])) };
+      if (current) shownEffort = saved[id].pick.effort;
+      continue;
+    }
+    saved[id] = agentPickChecks({
+      agent: id,
+      rows: values,
+      current,
+      model: checkedModel,
+      effort: current ? effort : undefined,
+      remembered: lastAgentPick(id),
+      defaults: { effort: _objectiveDefaultEffort(id) },
+      effortAgent: BULK_EFFORT_AGENTS.includes(id),
+    });
+  }
+  if (useTaskPicks) shownEffort ??= _objectiveDefaultEffort(agent);
+  return { ...agentFlyoutMenu({ models, model, effort: shownEffort, saved }), composer: true };
 }
 
 // Menu rows carry the model and effort resolved for the selected agent.
@@ -5189,7 +5344,8 @@ function _agentFlyoutHtml(menu, option, checks, effortMenuId) {
 // `efforts` names for it, else `effort` — (TPT9498) both menus pre-load it from the task or the
 // staged change and the remembered picks (taskAgentMenu(), bulkEffortMenu()).
 // (TPT9457) Both the bulk bar and the Task Edit modal's Agent field pass `menu`, built by
-// agentFlyoutMenu() (bulkEffortMenu(), taskAgentMenu()); in a menu the rows are agent ids, so
+// agentFlyoutMenu() (bulkEffortMenu(), taskAgentMenu()), and (TPT9543) so does the New Objective
+// Model field (objectiveAgentMenu(), `agents` its provider rows); in a menu the rows are agent ids, so
 // `currentPiModel` stays null and a Pi model rides in `menu.model`. A model row may have value
 // '' — the modal's "Project default", checked and named (its `tag`) when `menu.model` is null — and
 // a saved model no row offers is still named in the trigger. A disabled picker shows the same
@@ -5200,36 +5356,42 @@ function _agentFlyoutHtml(menu, option, checks, effortMenuId) {
 // (initAgentPicker(), _wireAgentMenu()), without flyouts.
 // (TPT9511) `triggerClass` adds a host's own classes to the trigger, e.g. the Task Edit modal's
 // shared field control; every lookup here keys on .agent-picker-trigger only.
+// (TPT9543) `menu.composer` marks a composer's Model field (objectiveAgentMenu(): New Objective's,
+// (TPT9551) the task and project chat's), otherwise the same menu: it always names an agent (no
+// "Unassigned" row), a locked composer disables its trigger, a Pi row carries no task pin hint,
+// and opening it closes the composer's other open menu (initAgentPicker(), embed-menu.js
+// holdOpenMenu()). An agent row whose
+// `o.disabled` is set (an unavailable provider) opens and picks nothing.
 export function renderAgentPicker(name, currentValue, disabled, agents, currentPiModel = null, { emptyLabel, menu = null, triggerClass = '' } = {}) {
-  const allOpts = [
-    { id: '', piModel: null, label: emptyLabel || t('agent.unassigned'), icon: '' },
-    ...agents.map(_normalizeAgentPickerOption),
-  ];
+  const composer = !!menu?.composer;
+  const empty = { id: '', piModel: null, label: emptyLabel || t('agent.unassigned'), icon: '' };
+  const allOpts = agents.map(_normalizeAgentPickerOption);
+  if (!composer) allOpts.unshift(empty);
   const cur = allOpts.find(o => _agentPickerOptionMatches(o, currentValue, currentPiModel))
     || (currentValue === 'pi'
       ? { id: 'pi', piModel: currentPiModel || null, label: currentPiModel ? shortModelName(currentPiModel) : _AGENT_PICKER_LABELS.pi, icon: _agentPickerIcon('pi') }
-      : allOpts[0]);
+      : empty);
   const disabledClass = disabled ? ' agent-picker--disabled' : '';
   const pinModel = menu ? (currentValue === 'pi' ? menu.model : null) : currentPiModel;
-  const pinHint = currentValue === 'pi' ? piTaskPinHint(state.objectiveProviders, pinModel, t) : '';
-  const title = [disabled ? t('tooltip.cannotReassign') : '', pinHint].filter(Boolean).join('\n');
+  const pinHint = !composer && currentValue === 'pi' ? piTaskPinHint(state.objectiveProviders, pinModel, t) : '';
+  const title = [disabled && !composer ? t('tooltip.cannotReassign') : '', pinHint].filter(Boolean).join('\n');
   const titleAttr = title ? ` title="${escapeAttr(title)}"` : '';
   const curModels = menu?.models?.[cur.id] || [];
   const modelTag = !menu || !cur.id || !Object.hasOwn(menu.models || {}, cur.id) ? ''
     : menu.model ? _modelTagHtml(curModels, menu.model)
       : menu.model === null && curModels.some(m => !m.value) ? _modelTagHtml(curModels, null) : '';
-  const effortTag = menu?.effortAgents?.includes(cur.id) && (menu.effort === 'inherit' || EFFORT_LEVELS.includes(menu.effort)) ? _effortTagHtml(menu, menu.effort, cur.id) : '';
+  const effortTag = menu?.effortAgents?.includes(cur.id) && (composer ? menu.effort : menu.effort === 'inherit' || EFFORT_LEVELS.includes(menu.effort)) ? _effortTagHtml(menu, menu.effort, cur.id) : '';
   // (TPT9497) One effort flyout per agent row, named by an id its model rows point at.
   const effortMenuId = (agent) => `agent-picker-${String(name).replace(/[^\w-]/g, '')}-${agent}-effort`;
   const option = (o) => {
     const active = _agentPickerOptionMatches(o, currentValue, currentPiModel);
     const checks = menu?.saved?.[o.id] || (active && menu ? { pick: { model: menu.model, effort: menu.effort } } : {});
-    const flyout = menu && o.id ? _agentFlyoutHtml(menu, o, checks, effortMenuId(o.id)) : '';
+    const flyout = menu && o.id && !o.disabled ? _agentFlyoutHtml(menu, o, checks, effortMenuId(o.id)) : '';
     const pickModel = checks.pick?.model;
     const modelAttr = pickModel === undefined ? '' : ` data-pick-model="${escapeAttr(pickModel ?? '')}"`;
     const effortAttr = menu?.effortAgents?.includes(o.id) ? _checkedEffortAttr(checks.pick) : '';
     const rowAttrs = menu
-      ? ` role="menuitem" tabindex="-1"${active ? ' aria-current="true"' : ''}${flyout ? ' aria-haspopup="menu" aria-expanded="false"' : ''}`
+      ? ` role="menuitem" tabindex="-1"${active ? ' aria-current="true"' : ''}${o.disabled ? ' aria-disabled="true"' : ''}${flyout ? ' aria-haspopup="menu" aria-expanded="false"' : ''}`
       : ` role="option" tabindex="-1" aria-selected="${active}"`;
     return `<li class="agent-picker-option${active ? ' active' : ''}${flyout ? ' agent-picker-option--has-flyout' : ''}" data-value="${escapeAttr(o.id)}" data-pi-model="${escapeAttr(o.piModel || '')}"${modelAttr}${effortAttr}${o.title ? ` title="${escapeAttr(o.title)}"` : ''}${rowAttrs}>${o.icon}<span>${escapeAttr(o.label)}</span>${flyout}</li>`;
   };
@@ -5238,8 +5400,8 @@ export function renderAgentPicker(name, currentValue, disabled, agents, currentP
     : disabled ? '' : ' aria-haspopup="listbox" aria-expanded="false"';
   const listAttrs = menu ? ' role="menu"' : ` role="listbox" aria-label="${escapeAttr(t('field.agent'))}"`;
   return `
-    <div class="agent-picker${disabledClass}${menu ? ' agent-picker--menu' : ''}" data-name="${escapeAttr(name)}" data-pi-model="${escapeAttr(currentPiModel || '')}"${titleAttr}>
-      <button type="button" class="agent-picker-trigger${triggerClass ? ` ${escapeAttr(triggerClass)}` : ''}"${disabled ? ' tabindex="-1"' : ''}${popupAttrs}${titleAttr}>
+    <div class="agent-picker${disabledClass}${menu ? ' agent-picker--menu' : ''}" data-name="${escapeAttr(name)}" data-pi-model="${escapeAttr(currentPiModel || '')}"${composer ? ' data-composer="true"' : ''}${titleAttr}>
+      <button type="button" class="agent-picker-trigger${triggerClass ? ` ${escapeAttr(triggerClass)}` : ''}"${disabled ? (composer ? ' disabled' : ' tabindex="-1"') : ''}${popupAttrs}${titleAttr}>
         ${cur.icon}<span class="agent-picker-label">${escapeAttr(cur.label)}</span>${modelTag}${effortTag}${_CARET_SVG}
       </button>
       <ul class="agent-picker-dropdown${menu ? ' agent-picker-dropdown--menu' : ''}"${listAttrs} hidden>
@@ -5250,20 +5412,34 @@ export function renderAgentPicker(name, currentValue, disabled, agents, currentP
 }
 
 let _agentPickerDocListenerAdded = false;
-let _openAgentPickerClose = null;
+let _openAgentPicker = null;
+
+export function closeOpenAgentPicker(within) {
+  if (_openAgentPicker && (!within || within.contains(_openAgentPicker.picker))) _openAgentPicker.close();
+}
 
 function _ensureAgentPickerDocListener() {
   if (_agentPickerDocListenerAdded) return;
   _agentPickerDocListenerAdded = true;
-  document.addEventListener('click', () => {
-    if (_openAgentPickerClose) {
-      _openAgentPickerClose();
-      _openAgentPickerClose = null;
-    }
-  });
+  document.addEventListener('click', () => closeOpenAgentPicker());
 }
 
-export function initAgentPicker(pickerEl, { onChange } = {}) {
+// Names a rendered picker from the host field and delegates picks to that field's handler.
+export function mountAgentPicker(picker, { labelId, triggerId, hint, hintId, onPick, useTaskPicks = true }) {
+  const trigger = picker?.querySelector('.agent-picker-trigger');
+  if (!trigger || picker.dataset.apInited) return trigger;
+  trigger.id = triggerId;
+  trigger.setAttribute('aria-labelledby', `${labelId} ${triggerId}`);
+  if (hint) {
+    if (hintId) trigger.setAttribute('aria-describedby', hintId);
+    trigger.title = [trigger.title, hint].filter(Boolean).join('\n');
+  }
+  picker.querySelector('.agent-picker-dropdown')?.setAttribute('aria-labelledby', labelId);
+  initAgentPicker(picker, { onChange: onPick, useTaskPicks });
+  return trigger;
+}
+
+export function initAgentPicker(pickerEl, { onChange, useTaskPicks = true } = {}) {
   if (!pickerEl || pickerEl.dataset.apInited) return;
   pickerEl.dataset.apInited = '1';
   _ensureAgentPickerDocListener();
@@ -5272,9 +5448,11 @@ export function initAgentPicker(pickerEl, { onChange } = {}) {
   const hiddenInput = pickerEl.querySelector('input[type="hidden"]');
   if (!trigger || !dropdown || !hiddenInput) return;
   if (pickerEl.classList.contains('agent-picker--disabled')) return;
+  const composer = pickerEl.dataset.composer === 'true';
 
   let _scrollHandler = null;
   let _resizeHandler = null;
+  let releaseMenuSlot = null;
   // (TPT9323) The keyboard, and a `menu` picker's flyouts (the 2-in-1 agent menu), wired below.
   // (TPT9493) A plain picker's list takes the same keys, without flyouts.
   let agentMenu = null;
@@ -5304,6 +5482,8 @@ export function initAgentPicker(pickerEl, { onChange } = {}) {
     }
     if (_scrollHandler) { window.removeEventListener('scroll', _scrollHandler, true); _scrollHandler = null; }
     if (_resizeHandler) { window.removeEventListener('resize', _resizeHandler); _resizeHandler = null; }
+    releaseMenuSlot?.();
+    releaseMenuSlot = null;
     dropdown.hidden = true;
     if (dropdown.dataset.portaled) {
       delete dropdown.dataset.portaled;
@@ -5319,12 +5499,13 @@ export function initAgentPicker(pickerEl, { onChange } = {}) {
       dropdown.style.top = '';
       dropdown.style.minWidth = '';
     }
-    if (_openAgentPickerClose === closeDropdown) _openAgentPickerClose = null;
+    if (_openAgentPicker?.picker === pickerEl) _openAgentPicker = null;
     if (refocus) trigger.focus();
   }
 
   function openDropdown() {
-    if (_openAgentPickerClose && _openAgentPickerClose !== closeDropdown) _openAgentPickerClose();
+    if (_openAgentPicker?.picker !== pickerEl) closeOpenAgentPicker();
+    if (composer) releaseMenuSlot = holdOpenMenu(trigger, closeDropdown);
     dropdown.dataset.portaled = '1';
     pickerEl._portaledDropdown = dropdown;
     document.body.appendChild(dropdown);
@@ -5336,7 +5517,7 @@ export function initAgentPicker(pickerEl, { onChange } = {}) {
     _resizeHandler = positionDropdown;
     window.addEventListener('scroll', _scrollHandler, true);
     window.addEventListener('resize', _resizeHandler);
-    _openAgentPickerClose = closeDropdown;
+    _openAgentPicker = { picker: pickerEl, close: closeDropdown };
     if (agentMenu) {
       trigger.setAttribute('aria-expanded', 'true');
       window.addEventListener('keydown', agentMenu.onWindowKeydown, true);
@@ -5356,12 +5537,13 @@ export function initAgentPicker(pickerEl, { onChange } = {}) {
   });
 
   // Model and effort selections ride along with piModel to onChange.
-  function pick(opt, extra) {
+  function pick(opt, extra, explicitEffort = false) {
+    if (opt.getAttribute('aria-disabled') === 'true') return;
     const value = opt.dataset.value;
     const piModel = value === 'pi' ? (opt.dataset.piModel || null) : null;
     // (TPT9498) A Pi row of a plain picker names its model: remembered like a menu's model row
     // (a menu's Pi row carries none here; its model rides in `extra`, see _wireAgentMenu()).
-    if (piModel) rememberAgentPick('pi', { model: piModel });
+    if (useTaskPicks && piModel) rememberAgentPick('pi', { model: piModel });
     hiddenInput.value = value;
     hiddenInput.dataset.piModel = piModel || '';
     pickerEl.dataset.piModel = piModel || '';
@@ -5387,7 +5569,8 @@ export function initAgentPicker(pickerEl, { onChange } = {}) {
         const effort = _rowEffort(opt);
         if (effort !== undefined) selected.effort = effort;
       }
-      onChange(value, selected);
+      if (useTaskPicks) onChange(value, selected);
+      else onChange(value, selected, explicitEffort);
     }
   }
 
@@ -5399,7 +5582,7 @@ export function initAgentPicker(pickerEl, { onChange } = {}) {
   });
 
   // (TPT9493) Every picker takes the keyboard; only a `menu` picker's rows have flyouts.
-  agentMenu = _wireAgentMenu({ trigger, dropdown, isOpen: () => !dropdown.hidden, open: openDropdown, close: closeDropdown, pick });
+  agentMenu = _wireAgentMenu({ trigger, dropdown, isOpen: () => !dropdown.hidden, open: openDropdown, close: closeDropdown, pick, useTaskPicks });
 }
 
 // (TPT9323) Flyouts and keyboard of the bulk bar's 2-in-1 agent menu (renderAgentPicker()
@@ -5431,7 +5614,7 @@ const FLYOUT_EDGE = 8;
 const FLYOUT_GAP = 3;
 const _FLYOUT_ITEM_SELECTOR = '.agent-picker-model, .agent-picker-effort';
 
-function _wireAgentMenu({ trigger, dropdown, isOpen, open, close, pick }) {
+function _wireAgentMenu({ trigger, dropdown, isOpen, open, close, pick, useTaskPicks }) {
   const rows = () => [...dropdown.children].filter(el => el.classList.contains('agent-picker-option'));
   // (TPT9497) A row's flyouts and chevron are its own children: its models first, then the effort
   // levels its model rows share.
@@ -5630,20 +5813,20 @@ function _wireAgentMenu({ trigger, dropdown, isOpen, open, close, pick }) {
     const agent = row.dataset.value;
     if (!item.classList.contains('agent-picker-model')) {
       const effort = item.dataset.effort;
-      rememberAgentPick(agent, { effort });
-      pick(row, { effort });
+      if (useTaskPicks) rememberAgentPick(agent, { effort });
+      pick(row, { effort }, true);
       return;
     }
     const model = item.dataset.model;
     const kept = _rowEffort(item);
-    rememberAgentPick(agent, { model });
+    if (useTaskPicks) rememberAgentPick(agent, { model });
     pick(row, kept === undefined ? { model } : { model, effort: kept });
   };
   const pickLevel = (row, level) => {
     if (!openModel) return;
     const picked = { model: openModel.dataset.model, effort: level.dataset.effort };
-    rememberAgentPick(row.dataset.value, picked);
-    pick(row, picked);
+    if (useTaskPicks) rememberAgentPick(row.dataset.value, picked);
+    pick(row, picked, true);
   };
 
   for (const row of rows()) {
@@ -6600,12 +6783,14 @@ function _depTitleFor(key, candidates = []) {
   return found?.title || state.taskTitleById.get(key) || '';
 }
 
+let depListId = 0;
+
 function _createDepsChipInput(root, opts) {
-  const { getDeps, setDeps, getExcludedIds, getCandidates, isAlive, scrollEl, onResizeHandler, onUpdate } = opts;
+  const { getDeps, setDeps, getExcludedIds, getCandidates, isAlive, scrollEl, onResizeHandler, onUpdate, dropdownHost } = opts;
   const getCycleRoots = opts.getCycleRoots || getExcludedIds;
   // (TPT9512) Optional: the Task Edit modal passes its read-only predicate. While it holds, every
   // chip this field renders keeps its remove button disabled and hidden (as the Tags field does),
-  // and no click, Backspace or pick changes the dependencies. New Task and Set Dependencies pass none.
+  // and no click, Backspace or pick changes the dependencies. New Task and the bulk flyout pass none.
   const isReadOnly = typeof opts.isReadOnly === 'function' ? opts.isReadOnly : () => false;
   const depsDiv = root.querySelector('.modal-deps');
   const input   = root.querySelector('.modal-dep-input');
@@ -6614,9 +6799,15 @@ function _createDepsChipInput(root, opts) {
   let options = [];
   let activeIndex = -1;
   let blurTimer = null;
+  const listId = dropdownHost ? `${dropdownHost.id}-options` : `dep-options-${++depListId}`;
+  const label = input.labels?.[0]?.textContent || t('field.dependencies');
+  input.setAttribute('role', 'combobox');
+  input.setAttribute('aria-label', label);
+  input.setAttribute('aria-autocomplete', 'list');
+  input.setAttribute('aria-expanded', 'false');
 
   function positionDropdown() {
-    if (!dropdown) return;
+    if (!dropdown || dropdownHost) return;
     const inputR = input.getBoundingClientRect();
     const rowR = depsDiv.getBoundingClientRect();
     dropdown.style.top   = `${inputR.bottom + 2}px`;
@@ -6626,7 +6817,7 @@ function _createDepsChipInput(root, opts) {
 
   const onScrollOrResize = () => positionDropdown();
   if (scrollEl) scrollEl.addEventListener('scroll', onScrollOrResize, true);
-  window.addEventListener('resize', onScrollOrResize);
+  if (!dropdownHost) window.addEventListener('resize', onScrollOrResize);
   if (onResizeHandler) onResizeHandler(onScrollOrResize);
 
   function refreshChips() {
@@ -6641,7 +6832,8 @@ function _createDepsChipInput(root, opts) {
       if (title) span.title = title;
       // (TPT9216) Same chip body as task-edit-modal.js _renderDepChip(): the struck-through key
       // span, then the undecorated remove button.
-      span.innerHTML = `${dependencyKeyMarkup(key)}<button class="chip-remove" type="button" data-dep="${escapeAttr(key)}"${readOnly ? ' disabled hidden' : ''}>&times;</button>`;
+      const removeLabel = escapeAttr(t('embed.strip.remove', { name: key }));
+      span.innerHTML = `${dependencyKeyMarkup(key)}<button class="chip-remove" type="button" data-dep="${escapeAttr(key)}" aria-label="${removeLabel}"${readOnly ? ' disabled hidden' : ''}>&times;</button>`;
       frag.appendChild(span);
     });
     depsDiv.insertBefore(frag, input);
@@ -6651,14 +6843,26 @@ function _createDepsChipInput(root, opts) {
     if (dropdown) dropdown.remove();
     dropdown = null;
     options = [];
+    reasonFor = null;
     activeIndex = -1;
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-controls');
+    input.removeAttribute('aria-activedescendant');
   }
 
-  function updateDropdownActive() {
+  function updateDropdownActive(scroll = false) {
     if (!dropdown) return;
-    dropdown.querySelectorAll('.dep-typeahead-option').forEach((option, i) => {
-      option.classList.toggle('active', i === activeIndex);
-    });
+    const previous = dropdown.querySelector('.active');
+    previous?.classList.remove('active');
+    previous?.setAttribute('aria-selected', 'false');
+    if (activeIndex >= dropdown.childElementCount) appendRows(activeIndex);
+    const row = dropdown.children[activeIndex];
+    if (row) {
+      row.classList.add('active');
+      row.setAttribute('aria-selected', String(!options[activeIndex].blocked));
+      input.setAttribute('aria-activedescendant', row.id);
+      if (scroll) row.scrollIntoView({ block: 'nearest' });
+    }
   }
 
   function addDep(key) {
@@ -6674,8 +6878,22 @@ function _createDepsChipInput(root, opts) {
 
   function selectOption(index) {
     const entry = options[index];
-    if (!entry?.id) return;
+    if (!entry || entry.blocked) return;
     addDep(entry.id);
+  }
+
+  // Keep every match reachable without building a project-sized DOM on each keystroke.
+  let reasonFor;
+  function appendRows(through = 0) {
+    const start = dropdown.childElementCount;
+    const end = Math.min(options.length, Math.max(start + 32, through + 1));
+    let html = '';
+    for (let i = start; i < end; i++) {
+      const entry = options[i];
+      const reason = entry.blocked ? `<small class="dep-block-reason">${escapeAttr(reasonFor(entry))}</small>` : '';
+      html += `<div class="dep-typeahead-option" id="${listId}-${i}" data-index="${i}" role="option" aria-selected="false"${entry.blocked ? ' aria-disabled="true"' : ''}>${escapeAttr(entry.id)}<small>${escapeAttr(entry.title || '')}</small>${reason}</div>`;
+    }
+    dropdown.insertAdjacentHTML('beforeend', html);
   }
 
   function renderDropdown() {
@@ -6686,17 +6904,28 @@ function _createDepsChipInput(root, opts) {
     if (!dropdown) {
       dropdown = document.createElement('div');
       dropdown.className = 'dep-typeahead-dropdown';
-      document.body.appendChild(dropdown);
-    }
-    dropdown.innerHTML = options.map((entry, i) =>
-      `<div class="dep-typeahead-option${i === activeIndex ? ' active' : ''}" data-index="${i}">${escapeAttr(entry.id)}<small>${escapeAttr(entry.title || '')}</small></div>`
-    ).join('');
-    dropdown.querySelectorAll('.dep-typeahead-option').forEach(option => {
-      option.addEventListener('mousedown', (e) => {
-        e.preventDefault();
-        selectOption(Number(option.dataset.index));
+      dropdown.id = listId;
+      dropdown.setAttribute('role', 'listbox');
+      dropdown.setAttribute('aria-label', label);
+      input.setAttribute('aria-controls', listId);
+      input.setAttribute('aria-expanded', 'true');
+      const pickRow = event => {
+        const row = event.target.closest('.dep-typeahead-option');
+        if (!row) return;
+        event.preventDefault();
+        selectOption(Number(row.dataset.index));
+      };
+      dropdown.addEventListener('mousedown', pickRow);
+      dropdown.addEventListener('click', pickRow); // Also support activation without a mousedown.
+      dropdown.addEventListener('scroll', () => {
+        if (dropdown && dropdown.scrollTop + dropdown.clientHeight >= dropdown.scrollHeight - 1) appendRows();
       });
-    });
+      (dropdownHost || document.body).appendChild(dropdown);
+    }
+    dropdown.replaceChildren();
+    appendRows();
+    dropdown.scrollTop = 0;
+    updateDropdownActive();
     positionDropdown();
   }
 
@@ -6709,33 +6938,42 @@ function _createDepsChipInput(root, opts) {
       return;
     }
     const list = await _ensureProjectTaskList();
-    if (!isAlive()) return;
+    if (!isAlive() || (dropdownHost && document.activeElement !== input)) return;
     if (query !== input.value.trim().toLowerCase()) {
       void refreshDropdown();
       return;
     }
-    const candidates = getCandidates();
-    const excluded = new Set(getExcludedIds());
-    const selected = new Set(getDeps().map(d => d.toLowerCase()));
-    const seen = new Set();
-    // C1093: candidates that already (transitively) depend on a root would close a
-    // cycle if picked — silently dropped, same treatment as completed/canceled below.
-    const graph = buildDepGraph(list);
-    const cycleBlocked = collectCycleBlocked(graph, getCycleRoots());
-    options = [...list, ...candidates]
-      .filter(entry => {
-        if (!entry?.id || seen.has(entry.id)) return false;
-        if (excluded.has(entry.id)) return false;
-        if (selected.has(entry.id.toLowerCase())) return false;
-        if (isClosedName(entry.status)) return false;
-        if (cycleBlocked.has(entry.id.toLowerCase())) return false;
-        const idMatch = entry.id.toLowerCase().includes(query);
-        const titleMatch = (entry.title || '').toLowerCase().includes(query);
-        if (!idMatch && !titleMatch) return false;
-        seen.add(entry.id);
-        return true;
-      })
-      .slice(0, 8);
+    const rows = new Map();
+    for (const entry of [...list, ...getCandidates()]) {
+      const key = entry?.id?.toLowerCase();
+      if (key && !rows.has(key)) rows.set(key, entry);
+    }
+    const excluded = new Set(getExcludedIds().map(id => id.toLowerCase()));
+    const selected = new Set(getDeps().map(id => id.toLowerCase()));
+    const next = cycleNextHops(buildDepGraph(list), getCycleRoots());
+    reasonFor = entry => {
+      if (entry.blocked === 'self') return t('field.depSelf');
+      if (entry.blocked === 'closed') return t('field.depClosed', { status: statusLabel(entry.status) });
+      const path = dependencyCyclePath(next, entry.id).map(key => rows.get(key)?.id || key);
+      return t('field.depCycle', { path: path.join(' → ') });
+    };
+    const exact = [], prefixes = [], keys = [], titles = [];
+    for (const [key, entry] of rows) {
+      if (selected.has(key)) continue;
+      let matches;
+      const number = key.match(/\d+$/)?.[0];
+      if (key === query || number === query) matches = exact;
+      else if (key.startsWith(query) || number?.startsWith(query)) matches = prefixes;
+      else if (key.includes(query)) matches = keys;
+      else if ((entry.title || '').toLowerCase().includes(query)) matches = titles;
+      else continue;
+      let blocked = null;
+      if (excluded.has(key)) blocked = 'self';
+      else if (next.has(key)) blocked = 'cycle';
+      else if (isClosedName(entry.status)) blocked = 'closed';
+      matches.push({ ...entry, blocked });
+    }
+    options = [...exact, ...prefixes, ...keys, ...titles];
     activeIndex = options.length ? 0 : -1;
     renderDropdown();
   }
@@ -6746,6 +6984,7 @@ function _createDepsChipInput(root, opts) {
     const key = btn.dataset.dep;
     setDeps(getDeps().filter(d => d !== key));
     refreshChips();
+    if (dropdownHost) input.focus();
     void refreshDropdown();
     onUpdate();
   }
@@ -6760,11 +6999,11 @@ function _createDepsChipInput(root, opts) {
     if (e.key === 'ArrowDown' && options.length) {
       e.preventDefault();
       activeIndex = (activeIndex + 1) % options.length;
-      updateDropdownActive();
+      updateDropdownActive(true);
     } else if (e.key === 'ArrowUp' && options.length) {
       e.preventDefault();
       activeIndex = (activeIndex - 1 + options.length) % options.length;
-      updateDropdownActive();
+      updateDropdownActive(true);
     } else if (e.key === 'Enter') {
       e.preventDefault();
       // No free-text add — a dependency must resolve to a real task/proposal.
@@ -6805,7 +7044,7 @@ function _createDepsChipInput(root, opts) {
     hideDropdown();
     if (blurTimer) clearTimeout(blurTimer);
     if (scrollEl) scrollEl.removeEventListener('scroll', onScrollOrResize, true);
-    window.removeEventListener('resize', onScrollOrResize);
+    if (!dropdownHost) window.removeEventListener('resize', onScrollOrResize);
     depsDiv.removeEventListener('click', onChipClick);
     input.removeEventListener('input', onInput);
     input.removeEventListener('keydown', onKeydown);
@@ -6876,7 +7115,10 @@ export function attachNewTaskFormHandlers(root, { onRerender } = {}) {
   if (agentPickerEl) {
     initAgentPicker(agentPickerEl, { onChange: (value, { piModel } = {}) => {
       const st = draft();
-      if (st.agentAssignee !== value) st.effort = newTaskEffort(value);
+      if (st.agentAssignee !== value) st.effort = newTaskEffort(value, undefined, piModel || null);
+      // (TPT9581) Another Pi row is another model: a draft without a level of its own takes the
+      // level remembered for that model.
+      else if (value === 'pi' && (st.piModel || null) !== (piModel || null)) st.effort = newTaskEffort(value, st.effort, piModel || null);
       _applyAgentPickerSelection(st, value, { piModel }, '');
       _applyModalAgentModelVisibility(fieldsRoot, value || '', st, _cachedProjectConfig || {});
       saveNewTaskDraft();
@@ -6934,7 +7176,7 @@ export function attachNewTaskFormHandlers(root, { onRerender } = {}) {
   });
 
   // Dependencies — third adapter over the host-agnostic factory (edit modal's
-  // _attachModalDepsInput and showBulkDepsModal are the other two).
+  // _attachModalDepsInput and showBulkDepsFlyout are the other two).
   _newTaskDepsInput = _createDepsChipInput(fieldsRoot, {
     scrollEl: document, // New Task tab scrolls the page, not an overlay
     isAlive: () => fieldsRoot.isConnected,
@@ -6958,50 +7200,77 @@ let _settingsFocus = null;
 // labels/hints — as [element id, i18n key]. template.html ships these elements empty (it is
 // server-rendered once, so baked-in English would never follow the project's language);
 // _localizeSettingsModal() fills them on every open, before the tab populators run. Text a
-// populator writes itself (captions with a badge, rows it builds) is not listed here.
+// populator writes itself (a caption with a live value in it, rows it builds) is not listed here.
 const _SETTINGS_TEXT = [
   ['settings-title', 'settings.title'],
   ['settings-general-tab-btn', 'settings.tabGeneral'],
+  // (TPT9539) The Agents and Presets tabs.
+  ['settings-agents-tab-btn', 'settings.tabAgents'],
+  ['settings-presets-tab-btn', 'settings.tabPresets'],
   ['settings-voice-tab-btn', 'settings.tabVoice'],
+  // (TPT9591) The Notifications tab.
+  ['settings-notifications-tab-btn', 'settings.tabNotifications'],
   ['settings-workflow-tab-btn', 'settings.workflow.tab'],
   ['settings-memory-tab-btn', 'settings.memory.tab'],
   ['settings-vcs-tab-btn', 'settings.vcs.tab'],
-  ['settings-profile-title', 'profile.title'],
-  ['settings-policy-title', 'policy.sectionTitle'],
+  // (TPT9559) General opens with its own rows, Language and the policy summary, under a title
+  // for assistive tech only that reads the tab's name (as on Agents and Presets below).
+  ['settings-general-title', 'settings.tabGeneral'],
+  ['settings-language-label', 'settings.language'],
+  ['settings-language-hint', 'settings.languageHint'],
   ['settings-policy-label', 'policy.label'],
   ['settings-policy-hint', 'policy.hint'],
-  ['settings-display-title', 'settings.sectionDisplay'],
-  ['settings-language-label', 'settings.language'],
-  ['settings-language-note', 'settings.projectWide'],
-  ['settings-language-hint', 'settings.languageTooltip'],
+  // (TPT9536) Identity and appearance: the identity rows and the project theme row.
+  ['settings-profile-title', 'settings.sectionIdentity'],
   ['settings-theme-label', 'settings.theme'],
-  ['settings-agents-title', 'settings.agents'],
+  ['settings-theme-hint', 'settings.themeHint'],
+  // (TPT9558) The Agents and Presets panes are one section each, titled for assistive tech only
+  // (template.html): the title reads the tab's own name, one term for the one thing.
+  ['settings-agents-title', 'settings.tabAgents'],
   ['settings-agents-label', 'settings.agentsSetup'],
   ['settings-agents-hint', 'settings.agentsSetupHint'],
   ['settings-agents-edit', 'settings.agentsEdit'],
-  ['settings-remote-control-title', 'settings.remoteControl.title'],
+  ['settings-presets-title', 'settings.tabPresets'],
+  // (TPT9559) This device: remote control and the performance log — kept on this machine only.
+  // The title says where they apply, so no row label or badge repeats it.
+  ['settings-device-title', 'settings.sectionDevice'],
   ['settings-remote-control-label', 'settings.remoteControl.label'],
-  ['settings-remote-control-scope', 'settings.remoteControl.scope'],
   ['settings-remote-control-hint', 'settings.remoteControl.hint'],
-  ['settings-notifications-title', 'settings.notifications'],
+  ['settings-debug-label', 'settings.debugPerfLog'],
+  ['settings-debug-perf-note', 'settings.debugPerfLogHint'],
+  ['settings-debug-perf-copy', 'settings.debugCopyPath'],
+  ['settings-debug-perf-reveal', 'settings.debugReveal'],
+  // (TPT9559) Voice: Recording and Transcription, the words the recording toasts and errors use.
+  ['settings-voice-input-title', 'settings.voiceSectionRecording'],
+  ['settings-voice-engine-title', 'settings.voiceSectionTranscription'],
+  // (TPT9591) Notifications is one section, the desktop notification row and the Show on Top
+  // switch, under a title for assistive tech only that reads the tab's name. The status badge,
+  // the Test / Enable label and both notices are written by _populateSettingsNotificationsRows().
+  ['settings-notifications-title', 'settings.tabNotifications'],
   ['settings-notifications-label', 'settings.notifDesktop'],
   ['settings-notifications-row-hint', 'settings.notifDesktopHint'],
   ['settings-notifications-test', 'settings.notifTest'],
   ['settings-notifications-ontop-label', 'settings.notifOnTop'],
   ['settings-notifications-ontop-hint', 'settings.notifOnTopHint'],
-  ['settings-debug-title', 'settings.debug'],
-  ['settings-debug-label', 'settings.debugPerfLog'],
-  ['settings-debug-perf-note', 'settings.debugPerfLogHint'],
-  ['settings-debug-perf-copy', 'settings.debugCopyPath'],
-  ['settings-debug-perf-reveal', 'settings.debugReveal'],
-  ['settings-voice-input-title', 'settings.voiceSectionInput'],
-  ['settings-voice-engine-title', 'settings.voiceSectionEngine'],
+  // (TPT9560) Workflow opens with its own rows, the permission default and parent tasks for
+  // objectives, under a title for assistive tech only that reads the tab's name; then Board,
+  // whose last row is the status table. Memory and Version Control open the same way: a one-row
+  // section never draws its title. The permission-mode row and the Show {noun} caption are
+  // written by their populators (the row is rebuilt on every save; the noun follows the select).
+  ['settings-workflow-title', 'settings.workflow.tab'],
+  ['settings-objective-grouping-caption', 'settings.workflow.objectiveGrouping'],
+  ['settings-objective-grouping-hint', 'settings.workflow.objectiveGroupingHint'],
   ['settings-workflow-board-title', 'settings.workflow.sectionBoard'],
-  ['settings-workflow-agents-title', 'settings.agents'],
-  ['settings-workflow-statuses-title', 'settings.workflow.sectionStatuses'],
-  ['settings-memory-kb-title', 'settings.memory.section'],
+  ['settings-task-group-label-caption', 'settings.workflow.groupLabel'],
+  ['settings-workflow-statuses-label', 'settings.workflow.statuses'],
+  ['settings-workflow-caption', 'settings.workflow.caption'],
+  ['settings-memory-kb-title', 'settings.memory.tab'],
+  ['settings-kb-sync-caption', 'settings.memory.syncAsYouGo'],
   ['settings-kb-sync-hint', 'settings.memory.syncAsYouGoHint'],
   ['settings-vcs-title', 'settings.vcs.tab'],
+  ['settings-vcs-type-label', 'settings.vcs.typeLabel'],
+  ['settings-vcs-caption', 'settings.vcs.caption'],
+  ['settings-vcs-git-title', 'settings.vcs.gitSection'],
 ];
 
 function _localizeSettingsModal() {
@@ -7469,7 +7738,7 @@ async function writeProjectLanguage(val, prev) {
   }
 }
 
-// (C1271) Persist task_group_label — project-wide setting, DB-only (unlike language,
+// (C1271) Persist task_group_label — an effective project preference, DB-only (unlike language,
 // there's no local .tipatask/config.json half to write). Uses a toast, not alert(), on
 // both success and failure — matches every other write in the Workflow tab, not the
 // General tab's language row.
@@ -7495,7 +7764,7 @@ async function writeProjectGroupLabel(val, prev) {
   }
 }
 
-// (C1332) Persist sprints_enabled — project-wide, DB-only, same idiom as
+// (C1332) Persist sprints_enabled — effective project preference, DB-only, same idiom as
 // writeProjectGroupLabel() above (toast not alert, tiptask:reload on success). On success
 // or failure, re-populate the row so the Group Tasks Into row's visibility (which this
 // value controls) tracks whatever actually got saved.
@@ -7521,7 +7790,7 @@ async function writeProjectSprintsEnabled(val, prev) {
   }
 }
 
-// (C1558/C1460) Persist use_objective_grouping — project-wide, DB-only, same idiom as
+// (C1558/C1460) Persist use_objective_grouping — effective project preference, DB-only, same idiom as
 // writeProjectSprintsEnabled() above (toast not alert, tiptask:reload on success). The board
 // filter is C1460's board-count-domain.js#tasksVisibleUnderGrouping, read live via
 // getObjectiveGroupingEnabled() on every render — the reload is what makes flipping this
@@ -7549,7 +7818,7 @@ async function writeProjectObjectiveGrouping(val, prev) {
   }
 }
 
-// (C1490) Persist kb_sync_as_you_go — project-wide, DB-only, same idiom as
+// (C1490) Persist kb_sync_as_you_go — effective project preference, DB-only, same idiom as
 // writeProjectSprintsEnabled() above (toast not alert on both outcomes). No
 // tiptask:reload dispatch here — unlike sprints/group-label, nothing on the board reads
 // this value.
@@ -8189,16 +8458,13 @@ function _populateSettingsWorkflowAddForm() {
   if (addBtn) addBtn.textContent = t('settings.workflow.addBtn');
 }
 
-// (C1271) Group Tasks Into select — populates the caption + rebuilds the option list
-// from TASK_GROUP_LABELS each open (locale can have changed since last open), then sets
-// the value from the already-loaded group-label.js state (loadGroupLabel() is awaited by
-// the caller, _populateSettingsWorkflowTab(), before this runs).
+// (C1271) Group Tasks Into select — rebuilds the option list from TASK_GROUP_LABELS each
+// open (locale can have changed since last open), then sets the value from the
+// already-loaded group-label.js state (loadGroupLabel() is awaited by the caller,
+// _populateSettingsWorkflowTab(), before this runs). The caption is fixed text
+// (_SETTINGS_TEXT).
 function _populateSettingsGroupLabelRow() {
-  const caption = document.getElementById('settings-task-group-label-caption');
   const sel = document.getElementById('settings-task-group-label');
-  if (caption) {
-    caption.innerHTML = `${escapeAttr(t('settings.workflow.groupLabel'))} <small class="settings-row-note">${escapeAttr(t('settings.workflow.groupLabelNote'))}</small>`;
-  }
   if (sel) {
     sel.innerHTML = TASK_GROUP_LABELS
       .map((label) => `<option value="${escapeAttr(label)}">${escapeAttr(groupPluralFor(label))}</option>`).join('');
@@ -8216,23 +8482,18 @@ function _populateSettingsSprintsRow() {
   const caption = document.getElementById('settings-sprints-enabled-caption');
   const toggle = document.getElementById('settings-sprints-enabled-toggle');
   const enabled = getSprintsEnabled();
-  if (caption) {
-    caption.innerHTML = `${escapeAttr(t('settings.workflow.sprintsEnabled', { label: groupPluralFor(getGroupLabel()) }))} <small class="settings-row-note">${escapeAttr(t('settings.workflow.sprintsEnabledNote'))}</small>`;
-  }
+  if (caption) caption.textContent = t('settings.workflow.sprintsEnabled', { label: groupPluralFor(getGroupLabel()) });
   if (toggle) toggle.checked = enabled;
   const groupRow = document.getElementById('settings-task-group-label-row');
   if (groupRow) groupRow.hidden = !enabled;
 }
 
-// (C1558) Use Objective Tasks Grouping checkbox — value from the already-loaded
+// (C1558) Parent task for objectives checkbox — value from the already-loaded
 // group-label.js state (loadGroupLabel() is awaited by the caller before this runs, same
-// idiom as the sprints/group-label rows above).
+// idiom as the sprints/group-label rows above). Caption and hint are fixed text
+// (_SETTINGS_TEXT).
 function _populateSettingsObjectiveGroupingRow() {
-  const caption = document.getElementById('settings-objective-grouping-caption');
   const toggle = document.getElementById('settings-objective-grouping-toggle');
-  if (caption) {
-    caption.innerHTML = `${escapeAttr(t('settings.workflow.objectiveGrouping'))} <small class="settings-row-note">${escapeAttr(t('settings.workflow.objectiveGroupingNote'))}</small>`;
-  }
   if (toggle) toggle.checked = getObjectiveGroupingEnabled();
 }
 
@@ -8245,10 +8506,11 @@ function _populateSettingsPermissionModeRow() {
   _settingsPermissionControl?.destroy();
   const options = buildProjectModeOptions(projectPermissionMode(), t);
   const hint = options.find(row => row.selected)?.hint || '';
-  // (TPT9111) host is a .settings-row: label + mode hint + project note, then the select.
+  // (TPT9111) host is a .settings-row: label + mode hint + which tasks use it, then the select.
+  // (TPT9560) The label is the one term the task form and the card shield use.
   host.innerHTML = `
     <div class="settings-row-label">
-      <label for="settings-agent-permission-mode">${escapeAttr(t('settings.workflow.agentPermissions'))}</label>
+      <label for="settings-agent-permission-mode">${escapeAttr(t('field.permissionMode'))}</label>
       <p class="settings-row-hint">${escapeAttr(hint)}</p>
       <p class="settings-row-hint">${escapeAttr(t('permissionMode.projectNote'))}</p>
     </div>
@@ -8282,14 +8544,12 @@ function _populateSettingsPermissionModeRow() {
 async function _populateSettingsWorkflowTab() {
   const tabBtn = document.getElementById('settings-workflow-tab-btn');
   const list = document.getElementById('settings-workflow-list');
-  const caption = document.getElementById('settings-workflow-caption');
   const head = document.getElementById('settings-workflow-head');
   if (!tabBtn || !list) return;
   tabBtn.textContent = t('settings.workflow.tab');
-  // Caption + stage header (C1192) — filled via t() here, not frozen at module load, so a
-  // live locale switch (setLocale()) re-populating this tab picks up the new language, same
-  // discipline as every other t() call in this file.
-  if (caption) caption.textContent = t('settings.workflow.caption');
+  // Stage header (C1192) — filled via t() here, not frozen at module load, so a live locale
+  // switch (setLocale()) re-populating this tab picks up the new language, same discipline as
+  // every other t() call in this file. The table's label and hint are fixed text (_SETTINGS_TEXT).
   if (head) {
     head.innerHTML = `
       <span class="settings-wf-head-spacer"></span>
@@ -8328,13 +8588,9 @@ async function _populateSettingsWorkflowTab() {
 // load error (checkbox defaults checked), matching the flag's own fail-open default.
 async function _populateSettingsMemoryTab() {
   const tabBtn = document.getElementById('settings-memory-tab-btn');
-  const caption = document.getElementById('settings-kb-sync-caption');
   const toggle = document.getElementById('settings-kb-sync-toggle');
   if (!tabBtn) return;
   tabBtn.textContent = t('settings.memory.tab');
-  if (caption) {
-    caption.innerHTML = `${escapeAttr(t('settings.memory.syncAsYouGo'))} <small class="settings-row-note">${escapeAttr(t('settings.memory.syncAsYouGoNote'))}</small>`;
-  }
   try {
     const s = await api.project.settings();
     if (toggle) toggle.checked = s?.kbSyncAsYouGo !== false;
@@ -8357,17 +8613,11 @@ let _vcsSettings = { type: '', flags: {} };
 // the tab is reopened.
 async function _populateSettingsVersionControlTab() {
   const tabBtn = document.getElementById('settings-vcs-tab-btn');
-  const typeLabel = document.getElementById('settings-vcs-type-label');
-  const caption = document.getElementById('settings-vcs-caption');
   const typeOptions = document.getElementById('settings-vcs-type-options');
   const gitOptions = document.getElementById('settings-vcs-git-options');
   const hint = document.getElementById('settings-vcs-hint');
   if (!tabBtn) return;
   tabBtn.textContent = t('settings.vcs.tab');
-  if (typeLabel) {
-    typeLabel.innerHTML = `${escapeAttr(t('settings.vcs.typeLabel'))} <small class="settings-row-note">${escapeAttr(t('settings.vcs.note'))}</small>`;
-  }
-  if (caption) caption.textContent = t('settings.vcs.caption');
   // (TPT9111) The type radios are the segments of the row's .settings-segmented control.
   if (typeOptions) {
     typeOptions.innerHTML = VCS_TYPES.map((opt) => `
@@ -8376,20 +8626,23 @@ async function _populateSettingsVersionControlTab() {
         <span>${escapeAttr(t(opt.labelKey))}</span>
       </label>`).join('');
   }
-  // The git-only section: its title plus one .settings-row per flag (label + hint, switch).
+  // The git-only section: one .settings-row per flag (label + hint, switch) after the section's
+  // own title (template.html, _SETTINGS_TEXT), replacing the rows of the previous open.
   if (gitOptions) {
-    gitOptions.innerHTML = `
-      <h3 class="settings-section-title">${escapeAttr(t('settings.vcs.gitSection'))}</h3>
-      ${VCS_GIT_FLAGS.map((f) => `
+    [...gitOptions.children].filter(el => el.classList.contains('settings-row')).forEach(el => el.remove());
+    gitOptions.insertAdjacentHTML('beforeend', VCS_GIT_FLAGS.map((f) => {
+      const id = `settings-vcs-flag-${escapeAttr(f.field)}`;
+      return `
       <div class="settings-row">
         <div class="settings-row-label">
-          <label for="settings-vcs-flag-${escapeAttr(f.field)}">${escapeAttr(t(f.labelKey))}</label>
-          <p class="settings-row-hint">${escapeAttr(t(f.hintKey))}</p>
+          <label for="${id}">${escapeAttr(t(f.labelKey))}</label>
+          <p class="settings-row-hint" id="${id}-hint">${escapeAttr(t(f.hintKey))}</p>
         </div>
         <div class="settings-row-control">
-          <input type="checkbox" id="settings-vcs-flag-${escapeAttr(f.field)}" data-field="${escapeAttr(f.field)}">
+          <input type="checkbox" id="${id}" data-field="${escapeAttr(f.field)}" aria-describedby="${id}-hint">
         </div>
-      </div>`).join('')}`;
+      </div>`;
+    }).join(''));
   }
   if (hint) hint.hidden = true;
   try {
@@ -8440,7 +8693,7 @@ function _applyVcsControls() {
   }
 }
 
-// Persist vcs_type/vcs_*_enabled — project-wide, DB-only, same idiom as
+// Persist vcs_type/vcs_*_enabled — effective project preferences, DB-only, same idiom as
 // writeProjectKbSyncAsYouGo() above (toast not alert, no tiptask:reload — nothing on the
 // board reads this value). buildVcsPatchBody() is the single source of the dormant-flag
 // rule (omit the four flags entirely unless nextType === 'git') — never hand-build this
@@ -8527,7 +8780,7 @@ function _wireSettingsWorkflowTab() {
       showToast(t('settings.workflow.renamed', { from: prev, to: next }), 'success');
     } catch (err) {
       input.value = prev;
-      showToast(err.message || t('settings.workflow.saveFailed'), 'error');
+      showToast(statusWriteErrorText(err, t, errorDetail), 'error');
     }
     input.disabled = false;
   });
@@ -8550,7 +8803,7 @@ function _wireSettingsWorkflowTab() {
         if (row) row.color = color;
         seedStatuses(_workflowStatuses);
       } catch (err) {
-        showToast(err.message || t('settings.workflow.saveFailed'), 'error');
+        showToast(statusWriteErrorText(err, t, errorDetail), 'error');
       }
       _renderWorkflowRows();
       return;
@@ -8567,7 +8820,7 @@ function _wireSettingsWorkflowTab() {
         _workflowStatuses = await api.statuses.list();
         seedStatuses(_workflowStatuses);
       } catch (err) {
-        showToast(err.message || t('settings.workflow.saveFailed'), 'error');
+        showToast(statusWriteErrorText(err, t, errorDetail), 'error');
       }
       _renderWorkflowRows();
       return;
@@ -8601,7 +8854,7 @@ function _wireSettingsWorkflowTab() {
       seedStatuses(_workflowStatuses);
       showToast(t('settings.workflow.deleted', { name: current.name }), 'success');
     } catch (err) {
-      showToast(err.message || t('settings.workflow.saveFailed'), 'error');
+      showToast(statusWriteErrorText(err, t, errorDetail), 'error');
       btn.disabled = false;
     }
     _renderWorkflowRows();
@@ -8678,7 +8931,7 @@ function _wireSettingsWorkflowTab() {
       _workflowStatuses = await api.statuses.reorder(ids);
       seedStatuses(_workflowStatuses);
     } catch (err) {
-      showToast(err.message || t('settings.workflow.saveFailed'), 'error');
+      showToast(statusWriteErrorText(err, t, errorDetail), 'error');
       try {
         _workflowStatuses = await api.statuses.list();
         seedStatuses(_workflowStatuses);
@@ -8705,7 +8958,7 @@ function _wireSettingsWorkflowTab() {
         _renderWorkflowRows();
         showToast(t('settings.workflow.added', { name }), 'success');
       } catch (err) {
-        showToast(err.message || t('settings.workflow.saveFailed'), 'error');
+        showToast(statusWriteErrorText(err, t, errorDetail), 'error');
       }
       addBtn.disabled = false;
     });
@@ -8846,7 +9099,8 @@ function _notifStatusKey(status) {
 // Populate the Notifications status row in the Settings modal. Called each time the modal opens
 // so it reflects the current transport/permission state, which can change between opens (a Test
 // press, or the OS permission being flipped in System Settings).
-// (C1259) Settings ▸ Debug row — checkbox state + the log-path hint underneath it.
+// (C1259) Settings ▸ General ▸ This device ▸ Performance log row — checkbox state + the log-path
+// hint underneath it.
 // state.debugPerfLog is already hydrated at boot/project-switch (applyProjectDebugPerfLog());
 // this only reads the log PATH, which needs a round-trip (Electron IPC or a tiny GET) since
 // it's server-computed (USER_DATA_ROOT isn't known client-side). Called on modal open and
@@ -8875,13 +9129,13 @@ function _populateSettingsDebugRow() {
   })();
 }
 
-// "Always-on-top notifications" (#settings-notifications-ontop) — the Show on Top flag main
+// "Show on top of other apps" (#settings-notifications-ontop) — the Show on Top flag main
 // persists, also written by View ▸ Notifications and the banner's "Show" box. Electron only:
 // browser mode has no always-on-top banner, so the row stays hidden there. In Electron it always
 // shows, whatever the delivery status says, and never waits for it: the status read waits for
 // the bundle-health check (seconds) while the flag is off. The switch shows the saved choice as
-// notifications.js last heard it (on: desktop banners; off: system notifications, never
-// banners) and is disabled only while main reports none (no desktop-notification controller).
+// notifications.js last heard it (on: shown on top of other apps; off: system notifications,
+// never on top) and is disabled only while main reports none (no desktop-notification controller).
 function _renderSettingsOnTopSwitch() {
   const row = document.getElementById('settings-notifications-ontop-row');
   const toggle = document.getElementById('settings-notifications-ontop');
@@ -9010,6 +9264,10 @@ async function _populateSettingsNotificationsRows() {
 // (TPT9111) Renders one .settings-row per enabled agent (summarizeAgents()'s `entries`): the
 // agent's label, a badge on the default one new tasks start with, and its configured model(s)
 // in the control column. The Edit row after them is static markup.
+// (TPT9539) The rows live on the Agents tab. This read is also what tells the dialog whether a
+// project is bound to the window, so it shows or hides the Agents and Presets tabs.
+// (TPT9558) The section's title (#settings-agents-title) is visually hidden, so the first agent
+// row is the first thing drawn under the tab strip.
 async function _populateSettingsAgentsRow(agentsSummary) {
   const section = document.getElementById('settings-agents-section');
   const list = document.getElementById('settings-agents-summary');
@@ -9019,7 +9277,11 @@ async function _populateSettingsAgentsRow(agentsSummary) {
     try {
       if (window.electronAPI?.api) {
         const ctx = await window.electronAPI.api.project.config();
-        if (!ctx) { section.hidden = true; return; } // no project bound to this window
+        if (!ctx) { // no project bound to this window
+          section.hidden = true;
+          _setProjectSettingsTabs(false);
+          return;
+        }
         agents = ctx.agents;
       } else {
         const r = await fetch('/api/agents-config', { cache: 'no-store' });
@@ -9028,6 +9290,7 @@ async function _populateSettingsAgentsRow(agentsSummary) {
     } catch (err) { console.error('[settings] Failed to load agents summary:', err.message); }
   }
   section.hidden = false;
+  _setProjectSettingsTabs(true);
   const entries = Array.isArray(agents?.entries) ? agents.entries : [];
   list.innerHTML = entries.length
     ? entries.map((entry) => `
@@ -9042,6 +9305,55 @@ async function _populateSettingsAgentsRow(agentsSummary) {
         <div class="settings-row-label">${escapeAttr(agents?.summary || t('settings.agentsNone'))}</div>
         <div class="settings-row-control"></div>
       </div>`;
+}
+
+// (TPT9539) The Agents and Presets tabs hold settings of the project bound to this window. With
+// none bound both tab buttons hide, as the Agents section once did on General; if one of them
+// is the active tab, General takes its place, and keyboard focus follows only when it was on
+// that tab or in its pane, so it is never stranded on a hidden element.
+function _setProjectSettingsTabs(bound) {
+  const modal = document.getElementById('settings-modal');
+  if (!modal) return;
+  for (const name of ['agents', 'presets']) {
+    const btn = modal.querySelector(`.modal-tab-btn[data-tab="${name}"]`);
+    if (!btn) continue;
+    btn.hidden = !bound;
+    if (bound || !btn.classList.contains('active')) continue;
+    const pane = modal.querySelector(`.modal-tab-panel[data-tab="${name}"]`);
+    const focused = btn === document.activeElement || !!pane?.contains(document.activeElement);
+    const general = modal.querySelector('.modal-tab-btn[data-tab="general"]');
+    if (general) _activateSettingsTab(modal, general, { focus: focused });
+  }
+}
+
+// (C1178) Settings tab switching — same pattern as the task-edit modal's switchTab(),
+// simplified. Panels are `.settings-body.modal-tab-panel` siblings of `.modal-tabs`, not nested
+// inside a shared wrapper (see template.html's C1178 comment for why), so this queries the modal
+// root directly rather than a `.settings-body` ancestor. Every tab button's click runs it
+// (initSettingsModal()); `focus: false` leaves keyboard focus where it is.
+function _activateSettingsTab(modal, btn, { focus = true } = {}) {
+  // (TPT9110) Re-clicking the active tab leaves its pane where the user scrolled it.
+  const switching = !btn.classList.contains('active');
+  modal.querySelectorAll('.modal-tab-btn').forEach(b => b.classList.toggle('active', b === btn));
+  modal.querySelectorAll('.modal-tab-panel').forEach(panel => {
+    panel.hidden = panel.dataset.tab !== btn.dataset.tab;
+    // (TPT9110) The dialog box is fixed-size and each pane scrolls on its own (styles.css
+    // § Settings modal); a newly shown pane starts at its top, not at a stale offset.
+    if (switching && !panel.hidden) panel.scrollTop = 0;
+  });
+  // (TPT9110) Focus stays on the activated tab. A click that leaves focus elsewhere (a
+  // scripted click, or an engine that does not focus buttons on click) would strand it in
+  // the pane just hidden; the browser drops it to <body> and dialog-focus.js then sends the
+  // next Tab to the dialog's first control instead of into this tab's pane.
+  if (focus && document.activeElement !== btn) btn.focus({ preventScroll: true });
+  // (C1204) _populateSettingsVoiceTab() (called once per modal OPEN, not per tab switch)
+  // only allows the label-unlock capture when Voice is already the active tab at that
+  // moment — switching to Voice afterward needs its own trigger, now that the panel is
+  // actually visible. Re-reads config rather than caching it — cheap, same "reflect
+  // reality on demand" idiom as the rest of this tab.
+  if (btn.dataset.tab === 'voice') {
+    readProjectVoiceSettings().then(s => _populateVoiceInputDeviceSelect(s.voiceInputDeviceId, { allowUnlock: true }));
+  }
 }
 
 let _settingsModalWired = false;
@@ -9067,36 +9379,10 @@ export function initSettingsModal() {
   // Project menu (Project → Settings…, ⌘,), wired through onProjectMenu() in template.html.
   modal.querySelector('.settings-close')?.addEventListener('click', closeSettingsModal);
   initRemoteControlSettings();
-  // (C1178) General/Voice tab switching — same pattern as the task-edit modal's
-  // switchTab() (~line 3379), simplified: no per-tab side effects needed here. Panels are
-  // `.settings-body.modal-tab-panel` siblings of `.modal-tabs`, not nested inside a shared
-  // wrapper (see template.html's C1178 comment for why), so this queries the modal root
-  // directly rather than a `.settings-body` ancestor.
+  // (C1178) Tab switching: General, Agents, Presets, Voice, Notifications, Workflow, Memory,
+  // Version Control.
   modal.querySelectorAll('.modal-tab-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      // (TPT9110) Re-clicking the active tab leaves its pane where the user scrolled it.
-      const switching = !btn.classList.contains('active');
-      modal.querySelectorAll('.modal-tab-btn').forEach(b => b.classList.toggle('active', b === btn));
-      modal.querySelectorAll('.modal-tab-panel').forEach(panel => {
-        panel.hidden = panel.dataset.tab !== btn.dataset.tab;
-        // (TPT9110) The dialog box is fixed-size and each pane scrolls on its own (styles.css
-        // § Settings modal); a newly shown pane starts at its top, not at a stale offset.
-        if (switching && !panel.hidden) panel.scrollTop = 0;
-      });
-      // (TPT9110) Focus stays on the activated tab. A click that leaves focus elsewhere (a
-      // scripted click, or an engine that does not focus buttons on click) would strand it in
-      // the pane just hidden; the browser drops it to <body> and dialog-focus.js then sends the
-      // next Tab to the dialog's first control instead of into this tab's pane.
-      if (document.activeElement !== btn) btn.focus({ preventScroll: true });
-      // (C1204) _populateSettingsVoiceTab() (called once per modal OPEN, not per tab switch)
-      // only allows the label-unlock capture when Voice is already the active tab at that
-      // moment — switching to Voice afterward needs its own trigger, now that the panel is
-      // actually visible. Re-reads config rather than caching it — cheap, same "reflect
-      // reality on demand" idiom as the rest of this tab.
-      if (btn.dataset.tab === 'voice') {
-        readProjectVoiceSettings().then(s => _populateVoiceInputDeviceSelect(s.voiceInputDeviceId, { allowUnlock: true }));
-      }
-    });
+    btn.addEventListener('click', () => _activateSettingsTab(modal, btn));
   });
   _wireVoiceAssemblyaiRow();
   _wireVoiceKeyButtons();
@@ -9145,7 +9431,8 @@ export function initSettingsModal() {
       openAgentsModal({ onSaved: (agents) => _populateSettingsAgentsRow(agents) });
     });
   }
-  // Language select — project-wide setting; value repopulated on each open.
+  // Language select — an effective project preference (the creator's default or a member's own
+  // copy unless a policy rule locks it, TPT9559); value repopulated on each open.
   const languageSelect = modal.querySelector('#settings-language-select');
   if (languageSelect) {
     let _prevLanguage = languageSelect.value || 'en';
@@ -9156,7 +9443,7 @@ export function initSettingsModal() {
       writeProjectLanguage(e.target.value, prev);
     });
   }
-  // (C1271) Group Tasks Into select — Workflow tab, project-wide setting; value
+  // (C1271) Group Tasks Into select — Workflow tab, effective project preference; value
   // repopulated on each open by _populateSettingsGroupLabelRow(). Same
   // focus-captures-prev / change idiom as the language select above.
   const groupLabelSelect = modal.querySelector('#settings-task-group-label');
@@ -9169,17 +9456,17 @@ export function initSettingsModal() {
       writeProjectGroupLabel(e.target.value, prev);
     });
   }
-  // (C1332) Show Sprints checkbox — Workflow tab, project-wide setting; value/caption
+  // (C1332) Show Sprints checkbox — Workflow tab, effective project preference; value/caption
   // repopulated on each open by _populateSettingsSprintsRow(). Same wired-once idiom as the
-  // debug toggle below, but writes through the API (project-wide) like the group-label select.
+  // debug toggle below, but writes through the API like the group-label select.
   const sprintsToggle = modal.querySelector('#settings-sprints-enabled-toggle');
   if (sprintsToggle) {
     sprintsToggle.addEventListener('change', (e) => {
       writeProjectSprintsEnabled(e.target.checked, !e.target.checked);
     });
   }
-  // (C1558) Use Objective Tasks Grouping checkbox — Workflow tab, project-wide setting;
-  // value/caption repopulated on each open by _populateSettingsObjectiveGroupingRow(). Same
+  // (C1558) Parent task for objectives checkbox — Workflow tab, effective project preference;
+  // value repopulated on each open by _populateSettingsObjectiveGroupingRow(). Same
   // wired-once idiom as the sprints toggle above.
   const objectiveGroupingToggle = modal.querySelector('#settings-objective-grouping-toggle');
   if (objectiveGroupingToggle) {
@@ -9187,7 +9474,7 @@ export function initSettingsModal() {
       writeProjectObjectiveGrouping(e.target.checked, !e.target.checked);
     });
   }
-  // (C1490) Sync as you go checkbox — Memory tab, project-wide setting; value/caption
+  // (C1490) Sync as you go checkbox — Memory tab, effective project preference; value
   // repopulated on each open by _populateSettingsMemoryTab(). Same wired-once idiom as the
   // sprints toggle above.
   const kbSyncToggle = modal.querySelector('#settings-kb-sync-toggle');
@@ -9235,7 +9522,7 @@ export function initSettingsModal() {
       _populateSettingsNotificationsRows();
     });
   }
-  // "Always-on-top notifications": this switch, View ▸ Notifications and the banner's "Show" box
+  // "Show on top of other apps": this switch, View ▸ Notifications and the banner's "Show" box
   // write one app-level flag (TPT487/TPT505). The switch applies on change. A write that never
   // reached the flag puts the switch back (notifications.js reads the choice main kept); one
   // that applied but could not be saved for the next launch keeps it and says so.
@@ -9318,7 +9605,7 @@ configureTaskEditModal({
   refreshProjectMembers, _ensureProjectTags, _ensureProjectTaskList,
   unregisteredProjectTags, invalidateProjectTags,
   _projectTaskIndex, _projectTagName, _depTitleFor, _createDepsChipInput, dependencyKeyMarkup,
-  renderAgentPicker, initAgentPicker, _taskAgentMenuIds, taskAgentMenu, _applyAgentMenuPick,
+  renderAgentPicker, mountAgentPicker, closeOpenAgentPicker, _taskAgentMenuIds, taskAgentMenu, _applyAgentMenuPick,
   taskAgentModelAndEffort,
   isAgentLocked,
   showReiterateModal, showDeleteConfirmModal, terminateSessionFromCard,

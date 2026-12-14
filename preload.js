@@ -223,8 +223,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
     statuses: {
       list:    ()                   => inv('api:statuses.list'),
-      create:  (fields)             => inv('api:statuses.create', fields),
-      update:  (id, fields)         => inv('api:statuses.update', { id, fields }),
+      create:  (fields, opts)       => inv('api:statuses.create', opts ? { fields, opts } : fields), // (TPT9564) opts.errorAsValue
+      update:  (id, fields, opts)   => inv('api:statuses.update', { id, fields, opts }), // (TPT9564) opts.errorAsValue
       remove:  (id)                 => inv('api:statuses.remove', id),
       reorder: (ids)                => inv('api:statuses.reorder', ids),
     },

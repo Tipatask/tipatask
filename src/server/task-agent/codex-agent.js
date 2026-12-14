@@ -369,12 +369,17 @@ class CodexAgent extends BaseTaskAgent {
     } finally { rpc.close(); }
   }
 
-  // Codex's catalog is server-fetched and versioned by the CLI itself (etag/fetched_at), not
-  // tied to a local binary path the way Claude's is — a coarse day-bucket key is enough to
-  // keep "once per day" honest without invalidating a still-fresh in-memory cache on every
-  // single check.
-  getModelProbeKey() {
-    return new Date().toISOString().slice(0, 10);
+  // Codex refreshes its catalog independently of TipATask and of CLI upgrades.
+  // Stat its mirror on registry reads; leave parsing the catalog to probeModels().
+  getModelProbeKey(config) {
+    const { globalCodexDir } = getCodexPaths(config.PROJECT_ROOT || process.cwd());
+    const day = new Date().toISOString().slice(0, 10);
+    let revision = 'unavailable';
+    try {
+      const { mtimeMs, size } = fs.statSync(path.join(globalCodexDir, 'models_cache.json'));
+      revision = `${mtimeMs}:${size}`;
+    } catch { /* With no readable mirror the daily probe still runs. */ }
+    return `${globalCodexDir}:${day}:${revision}`;
   }
 
   // argv via winExecSpec(): a Windows codex.cmd launcher runs through cmd.exe (Node >= 22

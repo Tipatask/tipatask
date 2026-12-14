@@ -131,47 +131,10 @@ test('the four spec task titles match ORIGINAL_SPEC_STARTER_TITLES in order (gat
   assert.deepEqual(titles, ORIGINAL_SPEC_STARTER_TITLES);
 });
 
-// C1142/C1482: real wiring check — stub the HTTP layer and run seedPresetTasks for
-// real, asserting the exact reserve call + PATCH bodies (priority/dependencies) it
-// sends, not just the static PRESET_TASKS shape asserted above. Keys now come from
-// one POST /tasks/reserve call (C1482), not a locally-guessed "C{n}" sequence — the
-// mock hands back keys in the same C1..C5 shape so the rest of the assertions read
-// the same way, but the production code path no longer computes them itself.
 test('seedPresetTasks reserves keys then PATCHes the resolved dependencies and priorities for original-specification', async (t) => {
-  const http = require('./http');
-  const reserveCalls = [];
-  const patches = [];
-  t.mock.method(http, 'request', async (url, opts = {}) => {
-    if (opts.method === 'POST' && url.endsWith('/tasks/reserve')) {
-      reserveCalls.push(JSON.parse(JSON.stringify(opts.body)));
-      const count = opts.body.count;
-      const tasks = Array.from({ length: count }, (_, i) => ({ task_key: `C${i + 1}` }));
-      return { status: 201, data: { tasks } };
-    }
-    if (opts.method === 'PATCH') {
-      const m = url.match(/\/tasks\/([^/]+)$/);
-      patches.push({ task_key: decodeURIComponent(m[1]), ...JSON.parse(JSON.stringify(opts.body)) });
-      return { status: 200, data: { id: 1 } };
-    }
-    return { status: 200, data: { tasks: [] } };
-  });
-
-  delete require.cache[require.resolve('./seed-setup-tasks')];
-  const fresh = require('./seed-setup-tasks');
-  try {
-    await fresh.seedPresetTasks('original-specification', {
-      apiBaseUrl: 'http://example.invalid',
-      token: 'test-token',
-      projectId: 1,
-      // no projectRoot — skips applyPresetTemplate, so no filesystem writes
-    });
-  } finally {
-    delete require.cache[require.resolve('./seed-setup-tasks')];
-  }
-
-  assert.equal(reserveCalls.length, 1);
-  assert.deepEqual(reserveCalls[0], { count: 5, category: 'CODING', priority: 0 });
-
+  const { result, reserve, patches } = await runPreset(t, 'original-specification');
+  assert.deepEqual(result, { seeded: 5, failed: 0 });
+  assert.deepEqual(reserve, [{ count: 5, category: 'CODING', priority: 0 }]);
   assert.equal(patches.length, 5);
   assert.deepEqual(patches.map(p => p.task_key), ['C1', 'C2', 'C3', 'C4', 'C5']);
   assert.deepEqual(patches.map(p => p.priority), [1, 2, 2, 2, 3]);
@@ -181,6 +144,20 @@ test('seedPresetTasks reserves keys then PATCHes the resolved dependencies and p
   assert.deepEqual(patches[3].dependencies, ['C1']);
   assert.deepEqual(patches[4].dependencies, ['C1', 'C2', 'C3', 'C4']);
   assert.equal(patches[4].title, 'Choose tech stack');
+});
+
+test('a failed code-scan PATCH leaves the research tasks startable with repository check instructions', async (t) => {
+  const { result, patches } = await runPreset(t, 'original-specification', {
+    patch: key => key === 'C1' ? { status: 500, data: { error: 'write failed' } } : undefined,
+  });
+
+  assert.deepEqual(result, { seeded: 4, failed: 1 });
+  assert.deepEqual(patches.map(p => p.dependencies), [[], [], [], [], ['C2', 'C3', 'C4']]);
+  for (const { title, description } of patches.slice(1)) {
+    assert.match(description, /If the section is missing, empty, or contains only a placeholder/, title);
+    assert.match(description, /List the project root and first-level directories/, title);
+    assert.doesNotMatch(description, /already inventoried|there is no code to read/i, title);
+  }
 });
 
 test('seedPresetTasks fails the whole preset (no PATCHes) when key reservation itself fails', async (t) => {
@@ -237,13 +214,13 @@ test('every preset def is startable: non-empty title and a description over 200 
   }
 });
 
-test('every preset def has a numeric priority and only in-range dependsOn indexes (TPT203)', () => {
+test('every preset def has a numeric priority and depends only on earlier starter tasks', () => {
   for (const [preset, defs] of Object.entries(PRESET_TASKS)) {
     defs.forEach(([title, , extra = {}], i) => {
       assert.ok(Number.isFinite(extra.priority), `${preset} "${title}" has no numeric priority`);
+      if (extra.dependsOnCodeScan) assert.ok(i > 0, `${preset} "${title}" must follow the code scan`);
       for (const idx of extra.dependsOn ?? []) {
-        assert.ok(Number.isInteger(idx) && idx >= 0 && idx < defs.length, `${preset} "${title}" dependsOn index ${idx} is out of range`);
-        assert.notEqual(idx, i, `${preset} "${title}" depends on itself`);
+        assert.ok(Number.isInteger(idx) && idx >= 0 && idx < i, `${preset} "${title}" must follow dependency index ${idx}`);
       }
     });
   }
@@ -325,10 +302,18 @@ test('BACKLOG_BLOCK lives only on Choose tech stack, not on the other three spec
   assert.ok(techStackDescription.includes(BACKLOG_BLOCK));
 });
 
-test('discoveryBlock no longer unconditionally claims the project is greenfield, and points at Existing Code (D2 regression)', () => {
-  const block = discoveryBlock([]);
-  assert.ok(!block.includes('This is a greenfield project — there is no code to read'));
-  assert.ok(block.includes('Existing Code'));
+test('discoveryBlock reuses scan findings and checks for source and manifests when findings are missing', () => {
+  const question = 'what the user needs';
+  const block = discoveryBlock([question]);
+  assert.match(block, /"## Existing Code" section of @ai\/architecture\/GENERAL\.md/);
+  assert.match(block, /Use the recorded findings, including an explicit "No pre-existing code found\." result/);
+  assert.match(block, /If the section is missing, empty, or contains only a placeholder, do a read-only check before asking questions/);
+  assert.match(block, /source files \(including loose files at the root\) and manifests/);
+  assert.match(block, /read the relevant READMEs, manifests, and entry points/);
+  assert.match(block, /If you find none, tell the user what you checked/);
+  assert.match(block, /skipping node_modules, dist, build/);
+  assert.match(block, /Tipatask-owned ai, \.tipatask, \.claude, \.codex/);
+  assert.ok(block.includes(`   - ${question}`));
 });
 
 test('the three research spec tasks have unique, sequential step numbers 1-3 (no gate)', () => {
@@ -765,6 +750,7 @@ test('a PATCH whose response is still flagged is_reservation is a hard error: co
       : undefined,
   });
   assert.deepEqual(rec.result, { seeded: 4, failed: 1 });
+  assert.deepEqual(rec.patches[4].dependencies, ['C1', 'C2', 'C4']);
   const text = rec.out.join('\n');
   assert.match(text, /Failed to seed .*\(C3\).*is_reservation/);
   assert.match(text, /left as blank placeholders: C3/);

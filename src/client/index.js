@@ -63,6 +63,8 @@ window.electronAPI?.onProjectExport?.((msg) => handleProjectExportStatus(msg));
 // Expose modules globally so the inline <script> in template.html can access them.
 window.TipTask = { constants, i18n, statusRegistry, groupLabel, state, utils, wsClient, objectiveTabs, subtaskCount, subtaskChain, taskCard, taskBoard, ...consoleModal, ...recipeSidebar, chatUI, chatTaskPreview, specChat, taskChat, setupModal, notifications, attentionNotifications, completionNotifications, humanTaskRows, attentionWs, attentionState, taskActivity, activityNotifications, notificationCenter, apiConnection, projectCreationWizard, projectOpenFlow, dialogFocus, audioRecorder, perfLog, tagMatch, statusFilterSelect, newTaskSprint, agentQuota, mergeBranchesModal, taskFetch };
 window.TipTask.agentAssignee = agentAssignee;
+// The merge panel's launch bridge saves and opens the terminal after the selector resolves.
+window.TipTask.openAgentSelectorModal = taskCard.startTaskWithAgentSelector;
 window.TipTask.objectiveModal = objectiveModal;
 window.TipTask.createFlyout = createFlyout;
 window.TipTask.embedMenu = { attachEmbedMenu, attachFileDrop, renderAttachmentStrip };

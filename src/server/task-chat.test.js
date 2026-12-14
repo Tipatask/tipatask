@@ -47,6 +47,33 @@ test('(TPT469) buildProjectChatTitle summarizes the first message in a few words
   assert.equal(buildProjectChatTitle(''), '');
 });
 
+test('(TPT9622) buildProjectChatTitle leaves images out and keeps link labels', () => {
+  const screenshot = '![img](https://web.tipatask.com/api/projects/2/images/539)';
+  const ask = 'Let in-progress new objective chat button have same size';
+  // A screenshot on a line of its own is no title line.
+  assert.equal(buildProjectChatTitle(`${screenshot}\n${ask}`), 'Let in-progress new objective chat button have…');
+  assert.equal(buildProjectChatTitle(`${screenshot}\n\n${screenshot}\nWhy is this red?`), 'Why is this red?');
+  // A screenshot and the question on one line: the question alone.
+  assert.equal(buildProjectChatTitle(`${screenshot} ${ask}`), 'Let in-progress new objective chat button have…');
+  assert.equal(buildProjectChatTitle(`Before${screenshot}after`), 'Before after');
+  // A file link first reads as its label.
+  assert.equal(buildProjectChatTitle('[invoice.pdf](https://web.tipatask.com/api/projects/2/files/77)\nExport it'), 'invoice.pdf');
+  assert.equal(buildProjectChatTitle('[invoice.pdf](https://web.tipatask.com/api/projects/2/files/77) Export it'), 'invoice.pdf Export it');
+  // Only images: the first image label that says something, else nothing.
+  assert.equal(buildProjectChatTitle(screenshot), 'img');
+  assert.equal(buildProjectChatTitle('![](u1)\n![ ](u2)\n![Billing   page.png](u3) ![img](u4)'), 'Billing page.png');
+  assert.equal(buildProjectChatTitle('![](u1)'), '');
+  // Brackets that are no link stay as they are.
+  assert.equal(buildProjectChatTitle('A [b] (c) and [d] e'), 'A [b] (c) and [d] e');
+});
+
+test('(TPT9622) buildProjectChatTitle reads a long pasted document in linear time', () => {
+  const started = Date.now();
+  const title = buildProjectChatTitle(`Summarize this\n${'[a'.repeat(200000)}`);
+  assert.equal(title, 'Summarize this');
+  assert.ok(Date.now() - started < 2000, `took ${Date.now() - started} ms`);
+});
+
 test('project chat ids contain a positive project id and no task key', () => {
   assert.equal(isProjectChatId('projectChat:2'), true);
   assert.equal(projectIdFromChatId('projectChat:2'), '2');
