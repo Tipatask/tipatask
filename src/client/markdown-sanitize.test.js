@@ -186,18 +186,46 @@ test('a description cut for the card keeps its Trello appendix block', () => wit
   assert.equal(truncateMarkdownAtParagraph(before, 1000).endsWith('… (truncated)'), true);
 }));
 
-test('a text of many Trello start markers renders within a few seconds', () => withRenderer(() => {
+// The fastest of a few runs: a busy runner can only ever make a run slower.
+function fastestMs(fn, runs = 3) {
+  let best = Infinity;
+  for (let i = 0; i < runs; i++) {
+    const started = process.hrtime.bigint();
+    fn();
+    best = Math.min(best, Number(process.hrtime.bigint() - started) / 1e6);
+  }
+  return best;
+}
+
+test('a text of many Trello start markers renders in linear time', () => withRenderer(() => {
   // A description can be any teammate's text. Pairing each start marker by reading the rest of
-  // the HTML again for an end marker held this text for more than a minute, and marked's own
-  // walkTokens option, once per token, for about fifteen seconds. The renderer takes well under a
-  // second. The budget sits far from both.
-  const text = `${TRELLO_START}\n`.repeat(190000) + 'Card text';
-  const started = process.hrtime.bigint();
+  // the text again for an end marker held such a text for more than a minute. The bound is
+  // relative to the runner's own speed, so the test never races a fixed delay (tt-ci.md § Writing
+  // tests that pass on GitHub, item 16): the marker text may take at most four times as long as
+  // the same number of other HTML comment lines, which marked renders in linear time and no
+  // marker pairing ever reads. A pairing that searches the rest of the document from every start
+  // marker misses that bound about ninety times over.
+  const lines = 47500;
+  const text = `${TRELLO_START}\n`.repeat(lines) + 'Card text';
+  const ordinary = '<!-- trello:other -->\n'.repeat(lines) + 'Card text';
+  const render = input => {
+    renderMarkdown(input, { cache: false });
+    truncateMarkdownAtParagraph(input, 6000);
+  };
+  render(ordinary);
+  render(text);
+  const ordinaryMs = fastestMs(() => render(ordinary));
+  const markerMs = fastestMs(() => render(text));
+  assert.ok(markerMs <= ordinaryMs * 4,
+    `the start markers took ${markerMs.toFixed(0)} ms, the other comments ${ordinaryMs.toFixed(0)} ms`);
+
+  // marked's walkTokens option slows every text with many blocks alike, so no ratio sees it: it
+  // visits each token and gathers the callbacks' results, about fifteen seconds for this text at
+  // four times the length. The renderer registers none.
+  assert.equal(realMarked.defaults.walkTokens ?? null, null);
+
   const html = renderMarkdown(text, { cache: false });
-  const preview = truncateMarkdownAtParagraph(text, 6000);
-  const elapsed = Number(process.hrtime.bigint() - started) / 1e6;
-  assert.ok(elapsed < 5000, `rendering the text took ${elapsed.toFixed(0)} ms`);
   assert.equal(html.includes('trello-appendix'), false);
   assert.equal(html.startsWith('&lt;!-- trello:start --&gt;'), true);
-  assert.equal(preview.endsWith('… (truncated)'), true);
+  assert.equal(truncateMarkdownAtParagraph(text, 6000).endsWith('… (truncated)'), true);
 }));
