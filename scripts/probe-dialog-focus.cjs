@@ -164,6 +164,35 @@ async function main() {
   await wait('document.querySelector("#task-edit-modal").hidden');
   assert.match(await active(), /card-edit-btn/, 'confirmed discard returns to card action');
 
+  await run('document.querySelector(".card-edit-btn").click()');
+  await wait('!!document.querySelector(".modal-desc-expand")');
+  await run('document.querySelector(".modal-edit-btn[data-edit-field=description]").click()');
+  await run('document.querySelector(".modal-desc-textarea").select()');
+  await wc.debugger.sendCommand('Input.insertText', { text: '# Unsaved draft\n\nFirst line\nsecond line.' });
+  await run('document.querySelector(".modal-desc-expand").focus()');
+  await key('Enter');
+  assert.match(await active(), /modal-desc-reader-close/, 'reader focuses Close');
+  assert.equal(await run('document.querySelector("#task-edit-modal").inert'), true);
+  assert.equal(await run('document.querySelector(".modal-desc-reader-page h1").textContent'), 'Unsaved draft');
+  assert.equal(await run('!!document.querySelector(".modal-desc-reader-page p br")'), false, 'prose uses document line breaks');
+  await key('Tab', true);
+  assert.match(await active(), /modal-desc-reader-scroll/, 'Shift+Tab reaches the keyboard-scrollable page');
+  await key('Tab');
+  assert.match(await active(), /modal-desc-reader-close/, 'Tab wraps inside the reader');
+  await key('Escape');
+  assert.match(await active(), /modal-desc-expand/, 'Escape returns to Expand');
+  assert.equal(await run('document.querySelector("#task-edit-modal").inert || !!document.querySelector(".modal-overlay--over-modal")'), false);
+  assert.equal(await run('document.querySelector(".modal-desc-display h1").textContent'), 'Unsaved draft');
+  assert.equal(await run('document.querySelector(".btn-modal-save").disabled'), false, 'the draft is still unsaved');
+  await key('Enter');
+  await key('Enter');
+  assert.match(await active(), /modal-desc-expand/, 'Close returns to Expand');
+  assert.equal(await run('!!document.querySelector(".modal-desc-reader")'), false);
+  await key('Enter');
+  await run('window.probe.closeTaskEditModal(true)');
+  assert.equal(await run('document.querySelector("#task-edit-modal").hidden && !document.querySelector(".modal-desc-reader")'), true,
+    'replacing the workspace also removes its reader');
+
   await run('window.probe.openReadOnly()');
   await wait('!!document.querySelector(".task-edit-panel")');
   assert.equal(await run('document.querySelector(".modal-title-input").readOnly'), true);
@@ -176,6 +205,19 @@ async function main() {
   await run('document.querySelector(".btn-modal-cancel").focus()');
   await key('Enter');
   await wait('document.querySelector("#task-edit-modal").hidden');
+
+  for (const [locale, label] of [['en', 'Expand'], ['uk', 'Розгорнути'], ['zh', '展开'], ['es', 'Expandir']]) {
+    await run(`window.probe.setLocale(${JSON.stringify(locale)}); window.probe.openReadOnly()`);
+    assert.equal(await run('document.querySelector(".modal-desc-expand").textContent'), label);
+    await run('document.querySelector(".modal-desc-expand").focus()');
+    await key('Enter');
+    assert.equal(await run('document.querySelector(".modal-desc-reader-page").textContent.trim()'), 'Original description');
+    assert.equal(await run('document.querySelector(".modal-desc-reader-close").textContent === window.probe.t("btn.close")'), true);
+    await key('Escape');
+    assert.match(await active(), /modal-desc-expand/, 'the read-only reader returns focus');
+    await key('Escape');
+    await wait('document.querySelector("#task-edit-modal").hidden');
+  }
 
   // (TPT9613) Compare view, in English and Ukrainian: the PROPOSED title and description are text,
   // and their Edit title / Edit description buttons, named by their visible text, open the editors
@@ -204,6 +246,10 @@ async function main() {
         assert.deepEqual(await editButton(field), [true, label], `${locale}: Escape returns to the ${field} Edit button`);
       }
     }
+    await run('document.querySelector(".modal-desc-expand").focus()');
+    await key('Enter');
+    assert.equal(await run('document.querySelector(".modal-desc-reader-page").textContent.trim()'), 'Proposed description');
+    await key('Escape');
     await run('window.probe.closeTaskEditModal(true)');
     await wait('document.querySelector("#task-edit-modal").hidden');
   }

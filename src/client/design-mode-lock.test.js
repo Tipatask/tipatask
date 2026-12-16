@@ -47,9 +47,9 @@ test('local and live status changes share the lock re-sync', () => {
   const end = editModalSrc.indexOf('\n  });', start);
   const body = editModalSrc.slice(start, end === -1 ? undefined : end);
   assert.match(body, /_syncModalStatusControls\(modal, statusSelect\)/);
-  const refresh = sliceFunctionBody(editModalSrc, 'async function refreshTaskEditSnapshot(');
+  const refresh = sliceFunctionBody(editModalSrc, 'function _rebaseTaskEditSnapshot(');
   assert.match(refresh, /_syncModalStatusControls\(modal, select\)/);
   const sync = sliceFunctionBody(editModalSrc, 'function _syncModalStatusControls(');
   assert.match(sync, /_applyModalLockState\(modal, draft\)/);
-  assert.match(sync, /_syncModalAgentPicker\(modal\)/);
+  assert.match(sync, /_refreshModalAgentFields\(modal,/);
 });

@@ -779,7 +779,7 @@ export function initSprintCombobox(combo, { onSelect }) {
     const items = getItems();
     const match = items.find(el => el.dataset.value === String(val));
     if (match) return match.textContent;
-    return '';
+    return Number(val) > 0 ? groupTitle(val) : '';
   }
 
   function positionDropdown() {
@@ -891,6 +891,12 @@ export function initSprintCombobox(combo, { onSelect }) {
   input.addEventListener('blur', () => {
     setTimeout(() => { if (!dropdown.hidden) close(); }, 150);
   });
+  return {
+    setValue(value) {
+      combo.dataset.current = String(value ?? '');
+      if (dropdown.hidden) input.value = getLabelForValue(value);
+    },
+  };
 }
 
 export function refreshSprintComboboxItems(combo, keys, { includeBacklog = false, globalMaxKey } = {}) {

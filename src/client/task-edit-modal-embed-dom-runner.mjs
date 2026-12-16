@@ -160,12 +160,14 @@ try {
   const editor = () => modal().querySelector('.modal-desc-textarea');
   const status = () => embedRow().querySelector('.modal-desc-embed-status');
 
-  // 1. The Embed row sits under the description card (after its Show description toggle), above
-  // the tab strip, with the composer's trigger: paperclip, "File", caret, a tooltip of its own.
+  // 1. The description actions sit between the description and tabs. The File trigger keeps its
+  // paperclip, label, caret and tooltip beside the reading controls.
   await board.openTaskEditModal('TPT1');
-  const body = [...modal().querySelector('.modal-scroll-body').children].map(el => el.classList[0]);
-  assert.equal(body.indexOf('modal-desc-embed'), body.indexOf('modal-desc-toggle') + 1);
-  assert.equal(body.indexOf('modal-tabs'), body.indexOf('modal-desc-embed') + 1);
+  const actions = modal().querySelector('.modal-scroll-body > .modal-desc-display + .modal-desc-actions');
+  assert.ok(actions?.nextElementSibling.classList.contains('modal-tabs'));
+  assert.deepEqual([...actions.children].map(el => el.classList[0]), [
+    'modal-desc-toggle', 'modal-desc-embed', 'modal-desc-expand',
+  ]);
   assert.equal(embedRow().hidden, false);
   assert.equal(trigger().querySelector('.embed-menu-label').textContent, 'File');
   assert.equal(trigger().title, 'Attach a file, image, or project artifact to the description');
@@ -369,7 +371,7 @@ try {
     compareTask: task('TPT1'),
     onSavePreview: async draft => { previewSaved = structuredClone(draft); },
   });
-  assert.equal(modal().querySelector('.modal-scroll-body > .diff-header-row + .modal-desc-embed') !== null, true);
+  assert.ok(modal().querySelector('.modal-scroll-body > .diff-header-row + .modal-desc-actions > .modal-desc-embed'));
   assert.equal(modal().querySelectorAll('.modal-desc-embed').length, 1);
   openMenu();
   click(menuRows()[0]);

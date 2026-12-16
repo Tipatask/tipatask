@@ -438,21 +438,30 @@ function _syncSubscribedCheckbox(modal) {
 }
 
 async function _loadModalComments(taskId) {
+  const st = _modalState;
+  const request = st.commentRefreshRequest = {};
+  const previous = new Map(st.comments.map(comment => [comment.id, comment]));
   try {
     const comments = await api.tasks.comments.list(taskId);
-    if (!_modalState || _modalState.taskId !== taskId) return;
-    const loaded = (comments || []).slice().reverse();
-    const loadedIds = new Set(loaded.map(c => c.id));
-    const pending = (_modalState.comments || []).filter(c => !loadedIds.has(c.id));
-    _modalState.comments = _sortModalComments([...pending, ...loaded]);
-    _modalState.commentsLoading = false;
-    _modalState.commentsError = '';
+    if (_modalState !== st || st.commentRefreshRequest !== request) return;
+    // A local post or edit may have succeeded after this list read began.
+    const local = new Map(st.comments.filter(comment => previous.get(comment.id) !== comment)
+      .map(comment => [comment.id, comment]));
+    const loaded = (comments || []).slice().reverse().map(comment => {
+      const updated = local.get(comment.id);
+      local.delete(comment.id);
+      return updated || comment;
+    });
+    const next = _sortModalComments([...local.values(), ...loaded]);
+    if (!st.commentsLoading && !st.commentsError && JSON.stringify(st.comments) === JSON.stringify(next)) return;
+    st.comments = next;
+    st.commentsError = '';
   } catch (err) {
-    if (!_modalState || _modalState.taskId !== taskId) return;
-    _modalState.commentsLoading = false;
-    _modalState.commentsError = err.message || t('comments.errLoad');
+    if (_modalState !== st || st.commentRefreshRequest !== request || !st.commentsLoading) return;
+    st.commentsError = err.message || t('comments.errLoad');
   }
-  _renderModalComments(document.getElementById('task-edit-modal'));
+  st.commentsLoading = false;
+  _renderModalComments(document.getElementById('task-edit-modal'), { preserveFocus: true });
 }
 
 function _commentUserName(comment) {
@@ -507,8 +516,44 @@ function _mentionCandidates() {
 // currently comment bodies (_renderCommentContent below) and the modal description
 // display (_renderDescriptionHtml). Diff mode deliberately does NOT use this — see
 // _applyModalDiffHighlights, which splits the same text nodes into <ins>/<del>.
-function _renderDescriptionHtml(raw) {
-  return _withPendingImages(raw, text => sanitizeMarkdownHtml(highlightMentionsInHtml(renderMarkdown(text), _mentionCandidates())));
+function _renderDescriptionHtml(raw, options) {
+  return _withPendingImages(raw, text => sanitizeMarkdownHtml(highlightMentionsInHtml(renderMarkdown(text, options), _mentionCandidates())));
+}
+
+function openDescriptionReader(opener) {
+  const st = _modalState;
+  if (!st || st._closeDescriptionReader || !_modalDialogFocus?.isTop()) return;
+  const raw = st._descEditor?.ta.value ?? st.draft.description;
+  const reader = document.createElement('div');
+  reader.className = 'modal-desc-reader';
+  reader.setAttribute('role', 'dialog');
+  reader.setAttribute('aria-modal', 'true');
+  reader.setAttribute('aria-labelledby', 'modal-desc-reader-title');
+  reader.innerHTML = `
+    <header class="modal-desc-reader-header">
+      <h2 id="modal-desc-reader-title">${escapeAttr(t('field.description'))}</h2>
+      <button type="button" class="modal-desc-reader-close">${escapeAttr(t('btn.close'))}</button>
+    </header>
+    <div class="modal-desc-reader-scroll" role="region" aria-labelledby="modal-desc-reader-title" tabindex="0">
+      <article class="modal-desc-reader-page task-chat-md">${_renderDescriptionHtml(raw, { breaks: false })}</article>
+    </div>`;
+  document.body.appendChild(reader);
+  const focus = activateDialogFocus({ root: reader, initialFocus: '.modal-desc-reader-close', returnFocus: opener });
+  const close = () => {
+    document.removeEventListener('keydown', onEscape, true);
+    reader.remove();
+    focus.close();
+    st._closeDescriptionReader = null;
+  };
+  const onEscape = (event) => {
+    if (event.key !== 'Escape' || event.isComposing || !focus.isTop()) return;
+    event.preventDefault();
+    event.stopPropagation();
+    close();
+  };
+  st._closeDescriptionReader = close;
+  document.addEventListener('keydown', onEscape, true);
+  reader.querySelector('.modal-desc-reader-close').addEventListener('click', close);
 }
 
 // (TPT9346) An image still uploading into the description is a `![…](blob:…)` placeholder, and the
@@ -666,7 +711,7 @@ function _renderCommentItem(comment) {
     </div>`;
 }
 
-function _renderModalComments(modal) {
+function _renderModalComments(modal, { preserveFocus = false } = {}) {
   if (!modal || !_modalState) return;
   const list = modal.querySelector('.comments-list');
   if (!list) return;
@@ -682,6 +727,8 @@ function _renderModalComments(modal) {
     return;
   }
   const comments = _modalState.comments || [];
+  const focusedEditor = list.querySelector('.comment-edit-input:focus');
+  const selection = focusedEditor && [focusedEditor.selectionStart, focusedEditor.selectionEnd, focusedEditor.selectionDirection];
   list.innerHTML = comments.length
     ? comments.map(_renderCommentItem).join('')
     : `<div class="comment-empty">${t('comments.empty')}</div>`;
@@ -693,8 +740,10 @@ function _renderModalComments(modal) {
   const editTa = list.querySelector('.comment-edit-input');
   if (editTa) {
     _attachMentionTypeahead(editTa);
-    editTa.focus();
-    editTa.setSelectionRange(editTa.value.length, editTa.value.length);
+    if (!preserveFocus || focusedEditor) {
+      editTa.focus({ preventScroll: preserveFocus });
+      editTa.setSelectionRange(...(selection || [editTa.value.length, editTa.value.length]));
+    }
   }
 }
 
@@ -1042,6 +1091,7 @@ async function _openTaskEditModalImpl(taskId, callbacks = {}) {
     // Notifications sub-tabs — reset when General shows, see _syncDescCollapse().
     expandedComments: new Set(),
     descExpanded: false,
+    editHeight: null,
     discussLocked,
     // (TPT466) Workspace panes — see _switchPane(). `panes` holds the mounted terminal/chat
     // handles ({ show, hide, dispose }); `pendingTerminal` the launch args for the next mount.
@@ -1173,6 +1223,7 @@ function _clearTaskActivityOnOpen(taskId) {
 // paints the rail itself once its state is in place — no in-between repaint with nothing open.
 export function closeTaskEditModal(force = false, { keepRail = false } = {}) {
   if (!_modalState) return;
+  _modalState._closeDescriptionReader?.();
   document.removeEventListener('keydown', _onSaveShortcut, true); // (TPT9224)
   // (TPT466) Detach the terminal and chat before the DOM goes: their server-side session and
   // chat keep running, only this window's xterm and socket are released.
@@ -1398,9 +1449,19 @@ function _editFieldButtonHtml(field, hidden = false) {
   return `<button type="button" class="modal-edit-btn" data-edit-field="${field}"${hidden ? ' hidden' : ''}>${_EDIT_FIELD_SVG}<span class="modal-edit-btn-label">${escapeAttr(label)}</span></button>`;
 }
 
+function _descriptionEmbedHtml(locked) {
+  return `
+    <div class="modal-desc-embed"${locked ? ' hidden' : ''}>
+      <span class="modal-desc-embed-status" role="status" aria-live="polite" hidden></span>
+      ${_editFieldButtonHtml('description', locked)}
+      ${embedMenuHtml({ title: t('modal.embedTooltip') })}
+    </div>`;
+}
+
 function _renderTaskEditModal() {
   const modal = document.getElementById('task-edit-modal');
   if (!modal) return;
+  _modalState._closeDescriptionReader?.();
   _modalState._permissionModeSelect?.destroy();
   closeOpenEmbedMenu(); // (TPT9346) the description's Embed menu lives on <body>
   commands.closeOpenAgentPicker(modal);
@@ -1433,16 +1494,7 @@ function _renderTaskEditModal() {
   // Agent model select
   const projectConfig = _modalState.projectConfig || {};
 
-  const tagsHtml = (draft.tags || []).map(tag =>
-    `<span class="tag-chip modal-tag-chip" data-tag="${escapeAttr(tag)}"${state.tagDescriptions.get(tag) ? ` title="${escapeAttr(state.tagDescriptions.get(tag))}"` : ''}>${escapeAttr(tag)}<button class="chip-remove" type="button" data-tag="${escapeAttr(tag)}"${readOnly ? ' disabled hidden' : ''}>&times;</button></span>`
-  ).join('');
-
   const depsHtml = (draft.dependencies || []).map(key => _renderDepChip(key, { readOnly })).join('');
-  const readOnlyBannerHtml = readOnly
-    ? `<div class="modal-readonly-banner">${escapeAttr(commands.isTaskReadOnly(draft)
-        ? _editLockBannerText(draft)
-        : t('modal.readOnlyDiscuss'))}</div>`
-    : '';
 
   const hideActions = !!_modalState.callbacks.hideActions;
   const showStart = _shouldShowModalStart(draft);
@@ -1489,11 +1541,11 @@ function _renderTaskEditModal() {
   // title / Edit description button does the same from the keyboard. Edit title ends the PROPOSED
   // column's label row, above the title; Edit description leads the row under the description,
   // before File.
-  const descEmbedHtml = readOnly ? '' : `
-    <div class="modal-desc-embed">
-      <span class="modal-desc-embed-status" role="status" aria-live="polite" hidden></span>
-      ${_editFieldButtonHtml('description', !canEditText)}
-      ${embedMenuHtml({ title: t('modal.embedTooltip') })}
+  const descActionsHtml = `
+    <div class="modal-desc-actions">
+      ${isDiffMode ? '' : `<button type="button" class="modal-desc-toggle" aria-controls="modal-desc-display" aria-expanded="false" hidden><span class="modal-desc-toggle-label">${t('modal.showDescription')}</span>${_CITATION_CHEVRON_SVG}</button>`}
+      ${readOnly ? '' : _descriptionEmbedHtml(!canEditText)}
+      <button type="button" class="modal-desc-expand" aria-haspopup="dialog">${escapeAttr(t('modal.expandDescription'))}</button>
     </div>`;
   const clickToEdit = canEditText ? ' data-click-to-edit' : '';
   const titleDescHtml = isDiffMode ? `
@@ -1510,13 +1562,12 @@ function _renderTaskEditModal() {
         <div class="modal-desc-display task-desc-md" data-diff-side="new"${clickToEdit}></div>
       </div>
     </div>
-    ${descEmbedHtml}
+    ${descActionsHtml}
     <div class="diff-meta-row" hidden></div>
   ` : `
     <input class="modal-title-input" type="text" aria-label="${escapeAttr(t('field.title'))}" value="${escapeAttr(draft.title)}">
     <div class="modal-desc-display task-desc-md" id="modal-desc-display"${clickToEdit}>${_renderDescriptionHtml(draft.description)}</div>
-    <button type="button" class="modal-desc-toggle" aria-controls="modal-desc-display" aria-expanded="false" hidden><span class="modal-desc-toggle-label">${t('modal.showDescription')}</span>${_CITATION_CHEVRON_SVG}</button>
-    ${descEmbedHtml}
+    ${descActionsHtml}
   `;
 
   _disconnectCommentSeenObserver();
@@ -1545,7 +1596,6 @@ function _renderTaskEditModal() {
         </div>
         <div class="task-modal-pane task-modal-pane--edit" id="task-modal-pane-edit"${tabs ? ' role="tabpanel" aria-labelledby="task-modal-tab-edit"' : ''}${pane !== 'edit' ? ' hidden' : ''}>
         <div class="modal-scroll-body">
-        ${readOnlyBannerHtml}
         ${cachedForEdit ? `<div class="modal-readonly-banner" role="status">${escapeAttr(t('modal.cachedForEdit'))}</div>` : ''}
         ${titleDescHtml}
         <div class="modal-tabs">
@@ -1569,7 +1619,7 @@ function _renderTaskEditModal() {
             <section class="modal-field-group modal-field-group--wide" data-group="links">
             <div class="modal-field-row"><label>${t('field.tags')}</label>
               <div class="modal-tags ${FIELD_CONTROL_CHIPS}">
-                ${tagsHtml}
+                ${_modalTagsHtml(draft.tags, readOnly)}
                 <input class="modal-tag-input" type="text" placeholder="${escapeAttr(t('field.addTagPlaceholder'))}" autocomplete="off"${readOnly ? ' disabled' : ''}>
               </div>
             </div>
@@ -1611,11 +1661,12 @@ function _renderTaskEditModal() {
           ${showStart ? `<button type="button" data-action="start" data-session-mode="${sessionBtn.mode}" class="${startBlocked ? 'deps-blocked' : ''}" title="${escapeAttr(startTitle)}"${startBlocked ? ' disabled' : ''}>${sessionBtn.icon}<span class="btn-label">${startLabel}</span></button>` : ''}
           ${showStart && hasActiveSession ? `<button type="button" data-action="stop" title="${escapeAttr(t('tooltip.stopSession'))}">${commands.STOP_ICON}<span class="btn-label">${t('btn.stop')}</span></button>` : ''}
           </div>
-          ${readOnly || hideActions || cachedForEdit ? '' : `<div class="modal-actions-manage">
+          ${hideActions || cachedForEdit ? '' : `<div class="modal-actions-manage"${readOnly ? ' hidden' : ''}>
           <button type="button" data-action="reiterate" title="${escapeAttr(t('tooltip.reiterate'))}">${_WAND_SVG}<span class="btn-label">${t('btn.reiterate')}</span></button>
           <button type="button" data-action="delete" title="${escapeAttr(t('tooltip.deleteTask'))}">${_DELETE_SVG}<span class="btn-label">${t('btn.delete')}</span></button>
           </div>`}
         </div>
+        ${isDiffMode ? '' : '<div class="modal-resize-handle" aria-hidden="true"></div>'}
         </div>
         ${tabs ? `<div class="task-modal-pane task-modal-pane--terminal" id="task-modal-pane-terminal" role="tabpanel" aria-labelledby="task-modal-tab-terminal" hidden></div>
         <div class="task-modal-pane task-modal-pane--chat" id="task-modal-pane-chat" role="tabpanel" aria-labelledby="task-modal-tab-chat" hidden></div>` : ''}
@@ -1884,6 +1935,7 @@ export function applyTaskStartAgentPatch({ id, ...fields }) {
   Object.assign(_modalState.draft, fields);
   Object.assign(_modalState.original, fields);
   Object.assign(_modalState.lastSaved, fields);
+  if (_modalState.taskRefreshRequest) void refreshTaskEditSnapshot();
   const modal = document.getElementById('task-edit-modal');
   if (!modal) return;
   _refreshModalAgentFields(modal, { refresh: false });
@@ -1891,31 +1943,66 @@ export function applyTaskStartAgentPatch({ id, ...fields }) {
   _modalUpdateButtonStates(modal.querySelector('.btn-modal-save'), modal.querySelector('.btn-modal-reset'));
 }
 
-const LIVE_TASK_EDIT_FIELDS = ['status', 'title'];
+// Editable draft fields and their PATCH keys. Priority also writes sprint_id for Backlog.
+const TASK_EDIT_PATCH_KEYS = {
+  title: 'title', description: 'description', status: 'status', priority: 'priority',
+  assignee: 'assignee', agentAssignee: 'agent_assignee',
+  claudeModel: 'claude_model', codexModel: 'codex_model', piModel: 'pi_model', effort: 'effort',
+  claudeDesignMode: 'claude_design_mode', agentPermissionMode: 'agent_permission_mode',
+  cowboyMode: 'cowboy_mode', tags: 'tags', dependencies: 'dependencies',
+};
 
-// Rebase the status and the workspace header's title without remounting the form or its panes.
-// A save/reset uses the latest server values as its baseline even if the user edited one of them.
+function _sameTaskField(a, b) {
+  return a === b || (Array.isArray(a) && Array.isArray(b)
+    && a.length === b.length && a.every((value, index) => value === b[index]));
+}
+
+// Frames arrive through multiple channels and carry no revision. Treat a matching frame as an
+// invalidation so a delayed frame can't replace the snapshot from the authoritative task read.
 export async function refreshTaskEditSnapshot(update) {
   const st = _modalState;
   if (!st || st.cachedForEdit || st.callbacks.preloadedTask || st.compareTask
       || (update && update.id !== st.taskId)) return;
   const request = st.taskRefreshRequest = {};
-  const task = update?.status ? update : (await loadTaskForAction(st.taskId, 'modal.errOpen')).task;
-  if (_modalState !== st || st.taskRefreshRequest !== request || task?.id !== st.taskId || !task.status) return;
+  const { task } = await loadTaskForAction(st.taskId, 'modal.errOpen');
+  if (_modalState !== st || st.taskRefreshRequest !== request) return;
+  st.taskRefreshRequest = null;
+  if (task?.id !== st.taskId || !task.status) return;
+  _rebaseTaskEditSnapshot(st, task);
+}
 
+function _rebaseTaskEditSnapshot(st, task, baseline = st.original) {
   const { draft, original, lastSaved } = st;
-  for (const field of LIVE_TASK_EDIT_FIELDS) {
+  const changed = new Set();
+  const previousDescription = draft.description;
+  for (const field of [...Object.keys(TASK_EDIT_PATCH_KEYS), 'canEdit', 'category']) {
     if (task[field] === undefined) continue;
-    if (draft[field] === original[field]) draft[field] = task[field];
-    original[field] = lastSaved[field] = task[field];
+    if (_sameTaskField(draft[field], baseline[field]) && !_sameTaskField(draft[field], task[field])) {
+      draft[field] = structuredClone(task[field]);
+      changed.add(field);
+    }
+    original[field] = lastSaved[field] = structuredClone(task[field]);
   }
   const modal = document.getElementById('task-edit-modal');
   if (!modal) return;
-  const titleInput = modal.querySelector('.modal-title-input');
-  if (titleInput) setValueKeepingCaret(titleInput, draft.title);
-  const headerTitle = modal.querySelector('.modal-head-title');
-  if (headerTitle && headerTitle.textContent !== draft.title) {
-    headerTitle.textContent = headerTitle.title = draft.title;
+  if (changed.has('title')) {
+    const titleInput = modal.querySelector('.modal-title-input');
+    if (titleInput) setValueKeepingCaret(titleInput, draft.title);
+    const headerTitle = modal.querySelector('.modal-head-title');
+    if (headerTitle) headerTitle.textContent = headerTitle.title = draft.title;
+  }
+  if (changed.has('description')) {
+    const editor = st._descEditor?.ta;
+    if (editor?.isConnected) {
+      setValueKeepingCaret(editor, draft.description || '');
+      renderAttachmentStrip(editor);
+      if (st.pane === 'edit') _growDescTextarea(editor, false);
+    } else {
+      _paintClosedDescription(st, previousDescription);
+    }
+  }
+  if (changed.has('priority')) {
+    st._sprintCombo?.setValue(taskHasNullSprint(draft) ? 'null' : draft.priority);
   }
   const select = modal.querySelector('.modal-status-select');
   if (select && select.value !== draft.status) {
@@ -1927,8 +2014,27 @@ export async function refreshTaskEditSnapshot(update) {
       select.append(option);
     }
     select.value = draft.status;
-    _syncModalStatusControls(modal, select);
   }
+  const lockChanged = changed.has('status') || changed.has('canEdit') || changed.has('assignee');
+  if (lockChanged) {
+    if (!_isModalReadOnly(draft)) st._mountDescriptionEmbed?.();
+    _syncModalStatusControls(modal, select);
+  } else if (['agentAssignee', 'claudeModel', 'codexModel', 'piModel', 'effort'].some(field => changed.has(field))) {
+    _refreshModalAgentFields(modal, { refresh: false });
+  }
+  if (changed.has('assignee')) st._memberCombo?.refresh();
+  if (changed.has('claudeDesignMode')) {
+    const designMode = modal.querySelector('.modal-claude-design-mode');
+    if (designMode) designMode.checked = !!draft.claudeDesignMode;
+  }
+  if (changed.has('agentPermissionMode') && st._permissionModeSelect) {
+    st._permissionModeSelect.value = draft.agentPermissionMode || '';
+  }
+  if (changed.has('agentPermissionMode') || changed.has('cowboyMode')) {
+    _syncCowboyModeRow(modal, draft);
+  }
+  if (changed.has('tags')) st._refreshTagChips?.();
+  if (changed.has('dependencies')) st._depsInput?.refreshChips();
   _syncModalStartVisibility();
   _modalUpdateButtonStates(modal.querySelector('.btn-modal-save'), modal.querySelector('.btn-modal-reset'));
 }
@@ -1937,7 +2043,7 @@ function _syncModalStatusControls(modal, select) {
   const { draft, _memberCombo } = _modalState;
   select.style.setProperty('--status-color', statusColor(draft.status));
   _applyModalLockState(modal, draft);
-  _syncModalAgentPicker(modal);
+  _refreshModalAgentFields(modal, { refresh: false });
   _memberCombo?.setDisabled(commands.isAgentLocked(draft.status) || _isModalReadOnly(draft));
 }
 
@@ -1996,12 +2102,8 @@ function _editLockBannerText(draft) {
 }
 
 function _applyModalLockState(modal, draft) {
-  // (C1407) A teammate's task (commands.isTaskReadOnly) locks title/desc/sprint the same as an
-  // in-progress task does — plus status/tags/deps/save/reset/chain/reiterate/delete,
-  // all handled at render time in _renderTaskEditModal() (readOnly/agentLocked locals
-  // there) since those don't need live re-sync on a status change the way title/desc/
-  // sprint do here. Comment composer deliberately stays live either way.
-  const locked = isInProgressName(draft.status) || _isModalReadOnly(draft);
+  const readOnly = _isModalReadOnly(draft);
+  const locked = isInProgressName(draft.status) || readOnly;
   const titleInput = modal.querySelector('.modal-title-input');
   // C1095: in diff mode there are two .modal-desc-display elements (old + new) —
   // the lock only ever applies to the editable (new/no-diff-attr) one; the old side
@@ -2028,8 +2130,10 @@ function _applyModalLockState(modal, draft) {
   const editTitleBtn = modal.querySelector('.modal-edit-btn[data-edit-field="title"]');
   if (editTitleBtn) editTitleBtn.hidden = locked || !titleInput?.hidden;
   if (descTextarea) {
+    const wasLocked = descTextarea.readOnly;
     descTextarea.readOnly = locked;
     descTextarea.classList.toggle('field-locked', locked);
+    if (locked !== wasLocked) renderAttachmentStrip(descTextarea);
   }
   if (sprintInput) {
     sprintInput.disabled = locked;
@@ -2047,11 +2151,35 @@ function _applyModalLockState(modal, draft) {
   // prior in_progress/canceled/read-only render. Re-derive and reapply here so status changes
   // take effect immediately; the call from _renderTaskEditModal() itself is a no-op since it
   // recomputes the identical value the markup already used.
-  const agentLocked = commands.isAgentLocked(draft.status) || _isModalReadOnly(draft);
+  const agentLocked = commands.isAgentLocked(draft.status) || readOnly;
   const designModeCb = modal.querySelector('.modal-claude-design-mode');
   if (designModeCb) designModeCb.disabled = agentLocked;
   // (TPT95) Same live re-sync as the checkbox above.
   modal.querySelectorAll('.modal-browser-tool').forEach(cb => { cb.disabled = agentLocked; });
+  modal.querySelector('.task-edit-panel').setAttribute('aria-label',
+    t(readOnly ? 'modal.taskDetails' : 'modal.editTask', { id: draft.id }));
+  let banner = modal.querySelector('.modal-edit-lock');
+  if (readOnly) {
+    if (!banner) {
+      banner = document.createElement('div');
+      banner.className = 'modal-readonly-banner modal-edit-lock';
+      modal.querySelector('.modal-scroll-body').prepend(banner);
+    }
+    banner.textContent = commands.isTaskReadOnly(draft)
+      ? _editLockBannerText(draft) : t('modal.readOnlyDiscuss');
+  } else {
+    banner?.remove();
+  }
+  modal.querySelector('.modal-status-select').disabled = readOnly || !!_modalState.cachedForEdit;
+  for (const input of modal.querySelectorAll('.modal-tag-input, .modal-dep-input, .modal-cowboy-mode')) {
+    input.disabled = readOnly;
+  }
+  for (const button of modal.querySelectorAll('.modal-tags .chip-remove, .modal-deps .chip-remove')) {
+    button.disabled = button.hidden = readOnly;
+  }
+  const manage = modal.querySelector('.modal-actions-manage');
+  if (manage) manage.hidden = readOnly;
+  if (_modalState._permissionModeSelect) _modalState._permissionModeSelect.disabled = readOnly;
   _syncDescEmbed(modal); // (TPT9346) the description's Embed row follows the description lock
 }
 
@@ -2059,7 +2187,8 @@ function _applyModalLockState(modal, draft) {
 // at 4 call sites (closeTaskEditModal, initial render, button-state sync, Start branch).
 function _isModalDirty() {
   if (!_modalState) return false;
-  return JSON.stringify(_modalState.draft) !== JSON.stringify(_modalState.original);
+  const { draft, original } = _modalState;
+  return Object.keys(TASK_EDIT_PATCH_KEYS).some(field => !_sameTaskField(draft[field], original[field]));
 }
 
 // (TPT9001/TPT660) Failure toast for every task write this modal makes, and (TPT665) for the
@@ -2118,8 +2247,55 @@ function _growDescTextarea(ta, isDiff) {
   ta.scrollTop = scrollTop;
 }
 
+function _bindHeightResize(modal) {
+  const handle = modal.querySelector('.modal-resize-handle');
+  if (!handle) return;
+  const panel = modal.querySelector('.task-edit-panel');
+  const body = modal.querySelector('.modal-scroll-body');
+  const st = _modalState;
+  const setHeight = (height) => panel.style.setProperty('--task-edit-height', `min(${height}px, 100%)`);
+  if (st.editHeight != null) setHeight(st.editHeight);
+
+  let drag = null;
+  handle.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0 || drag) return;
+    const height = panel.getBoundingClientRect().height;
+    // Start with space in use, including any fixed content overflowing the body in a short window.
+    // Subtract only the space the visible flex regions can give up before hitting their floors.
+    let minHeight = height + Math.max(0, body.scrollHeight - body.clientHeight);
+    for (const child of body.children) {
+      const style = getComputedStyle(child);
+      const min = Number.parseFloat(style.minHeight);
+      if (style.display !== 'none' && Number(style.flexShrink) > 0 && min > 0) {
+        minHeight -= child.getBoundingClientRect().height - min;
+      }
+    }
+    // Keep focus in the description editor while dragging its containing panel.
+    event.preventDefault();
+    handle.setPointerCapture(event.pointerId);
+    drag = { pointerId: event.pointerId, y: event.clientY, height, minHeight, moved: false };
+  });
+  handle.addEventListener('pointermove', (event) => {
+    if (drag?.pointerId !== event.pointerId || (!drag.moved && event.clientY === drag.y)) return;
+    // A centered standalone panel moves its bottom edge by half the height change.
+    const scale = st.tabs ? 1 : 2;
+    setHeight(Math.max(drag.minHeight, drag.height + (event.clientY - drag.y) * scale));
+    drag.moved = true;
+  });
+  handle.addEventListener('lostpointercapture', (event) => {
+    if (drag?.pointerId !== event.pointerId) return;
+    if (drag.moved && panel.getAttribute('data-pane') === 'edit') {
+      // Save the rendered height after the existing frame cap has been applied.
+      st.editHeight = panel.getBoundingClientRect().height;
+      setHeight(st.editHeight);
+    }
+    drag = null;
+  });
+}
+
 function _attachModalHandlers(modal) {
   const overlay  = modal.querySelector('.task-edit-overlay');
+  _bindHeightResize(modal);
   const titleInput = modal.querySelector('.modal-title-input');
   // C1095: in diff mode there are two .modal-desc-display elements (old + new) — the
   // editable one is always the one WITHOUT data-diff-side="old" (either the plain
@@ -2414,7 +2590,8 @@ function _attachModalHandlers(modal) {
       // up, and the picked file goes in at this editor's caret. (TPT9433) And under the image
       // preview a strip tile opens (image-lightbox.js), which takes the focus while it is up and
       // gives it back to that tile.
-      if (micHandle?.isActive || st._descPickerOpen || isImageLightboxOpen()) { upd(); return; }
+      if (micHandle?.isActive || st._descPickerOpen || isImageLightboxOpen()
+          || st.pane !== 'edit' || e.relatedTarget?.closest('.task-modal-tab')) { upd(); return; }
       // (TPT9410) Tab onto a tile in the attachment strip keeps the editor open.
       if (e.relatedTarget && strip?.contains(e.relatedTarget)) { upd(); return; }
       editor.close();
@@ -2424,7 +2601,8 @@ function _attachModalHandlers(modal) {
     strip?.addEventListener('focusout', (e) => {
       if (closed || _modalState !== st || !ta.isConnected) return;
       if (e.relatedTarget && (e.relatedTarget === ta || strip.contains(e.relatedTarget))) return;
-      if (micHandle?.isActive || st._descPickerOpen || isImageLightboxOpen()) return;
+      if (micHandle?.isActive || st._descPickerOpen || isImageLightboxOpen()
+          || st.pane !== 'edit' || e.relatedTarget?.closest('.task-modal-tab')) return;
       editor.close();
     });
     strip?.addEventListener('keydown', (e) => {
@@ -2446,17 +2624,17 @@ function _attachModalHandlers(modal) {
   descDisplay.addEventListener('click', editDescription);
   // (TPT9613) The keyboard way in is the Edit description button: the description takes no keys of
   // its own, so Enter on one of its links follows the link and Space scrolls a long description.
-  modal.querySelector('.modal-edit-btn[data-edit-field="description"]')
-    ?.addEventListener('click', () => { editDescription(null); });
-
   // (TPT9346) The Embed control under the description (embed-menu.js) and files dropped on the
   // rendered description. The menu moves to <body> — the scroll body would clip it; pressing the
   // trigger or a row leaves an open editor focused, and the editor stays open while the file
   // dialog is up. No row for a read-only task. (TPT9469) A locked description takes no drop: it
   // stays readable and scrollable (styles.css .modal-desc-display.field-locked), so the lock is
   // asked here on every drag rather than left to pointer-events.
-  const embedWrap = modal.querySelector('.modal-desc-embed .embed-menu-wrap');
-  if (embedWrap) {
+  const wireDescriptionEmbed = () => {
+    const embedWrap = modal.querySelector('.modal-desc-embed .embed-menu-wrap');
+    if (!embedWrap) return;
+    modal.querySelector('.modal-edit-btn[data-edit-field="description"]')
+      .addEventListener('click', () => { editDescription(null); });
     attachEmbedMenu(embedWrap, descTarget, {
       ...descUploads,
       portal: true,
@@ -2469,7 +2647,15 @@ function _attachModalHandlers(modal) {
       accepts: () => _modalState === formState
         && !isInProgressName(formState.draft.status) && !_isModalReadOnly(formState.draft),
     });
-  }
+  };
+  wireDescriptionEmbed();
+  formState._mountDescriptionEmbed = () => {
+    if (modal.querySelector('.modal-desc-embed')) return;
+    modal.querySelector('.modal-desc-expand')
+      .insertAdjacentHTML('beforebegin', _descriptionEmbedHtml(isInProgressName(formState.draft.status)));
+    wireDescriptionEmbed();
+  };
+  modal.querySelector('.modal-desc-expand').addEventListener('click', event => openDescriptionReader(event.currentTarget));
 
   // (TPT9340) Show description / Hide description under the description clamped on the Comments
   // and Notifications sub-tabs. A render always starts on General, so the first sync resets it.
@@ -2501,7 +2687,7 @@ function _attachModalHandlers(modal) {
 
   // Sprint
   if (sprintCombo) {
-    initSprintCombobox(sprintCombo, { onSelect: (raw) => {
+    _modalState._sprintCombo = initSprintCombobox(sprintCombo, { onSelect: (raw) => {
       _modalState.draft.priority = raw === 'null'
         ? 0
         : raw === '__new__'
@@ -2643,6 +2829,7 @@ function _attachModalHandlers(modal) {
       return true;
     }
     const submitted = structuredClone(draft);
+    const sprintChanged = 'priority' in patch || 'sprint_id' in patch;
     // (TPT623) Tags the project registry doesn't have yet: the server registers them with a
     // description written by the default LLM instead of failing the save. That takes seconds,
     // so the Save button says so meanwhile.
@@ -2682,15 +2869,23 @@ function _attachModalHandlers(modal) {
     // succeeded, so report success, but skip the board-DOM/baseline bookkeeping below
     // since _modalState no longer refers to this save.
     if (_modalState !== st) return true;
-    // An unrelated write can finish after a live update. Keep the newer baseline for
-    // fields this PATCH did not write, and retire old reads for a status/title we saved.
-    for (const field of LIVE_TASK_EDIT_FIELDS) {
-      if (field in patch) st.taskRefreshRequest = null;
-      else submitted[field] = st.lastSaved[field];
+    // Advance the baseline for the fields this PATCH wrote, leaving other fields at
+    // their live baseline. A draft edited again during the write keeps its newer text.
+    const saved = {};
+    for (const [field, key] of Object.entries(TASK_EDIT_PATCH_KEYS)) {
+      if (key in patch || (field === 'priority' && sprintChanged)) {
+        saved[field] = updateResult?.[field] !== undefined ? updateResult[field] : submitted[field];
+      }
     }
+    if (typeof updateResult?.canEdit === 'boolean') saved.canEdit = updateResult.canEdit;
+    if (st.taskRefreshRequest) {
+      st.taskRefreshRequest = null;
+      if (!updateResult?._pendingSync) void refreshTaskEditSnapshot();
+    }
+    _rebaseTaskEditSnapshot(st, saved, submitted);
     // Sprint change: immediately move card to its new tier (or reload for edge cases).
-    if (submitted.priority !== original.priority) {
-      const r = commands.regroupCardToSprint(taskId, submitted.priority, taskHasNullSprint(submitted));
+    if (sprintChanged) {
+      const r = commands.regroupCardToSprint(taskId, st.lastSaved.priority, taskHasNullSprint(st.lastSaved));
       // TPT3 — the server only ever emits parent_rescheduled when this PATCH actually
       // changed priority, so gating the cascade check inside this same branch is correct.
       const parentTouched = updateResult?.parentRescheduled
@@ -2701,7 +2896,7 @@ function _attachModalHandlers(modal) {
       const card = document.querySelector(`.card[data-id="${CSS.escape(taskId)}"]`);
       if (card) {
         card.querySelector('.agent-badge')?.remove();
-        const newAssignee = submitted.agentAssignee || '';
+        const newAssignee = st.lastSaved.agentAssignee || '';
         card.dataset.agentAssignee = newAssignee;
         card.classList.toggle('has-agent-badge', !!newAssignee);
         if (newAssignee) {
@@ -2710,23 +2905,13 @@ function _attachModalHandlers(modal) {
         }
       }
     }
-    // (TPT9417) A save can change who may edit the task (a reassignment): the draft takes the API's
-    // fresh can_edit before the card patch below, so the card's status select follows it.
     if (typeof updateResult?.canEdit === 'boolean') submitted.canEdit = draft.canEdit = updateResult.canEdit;
     // Patch card in-place so title/description/tags/status update immediately.
     // Required in Electron mode where the board WS is not connected and
     // task:updated broadcasts never reach the renderer. Safe no-op when the
     // card was detached by the sprint-move above (priority changed case).
-    commands.refreshCard(submitted);
-    _modalState.original  = structuredClone(submitted);
-    _modalState.lastSaved = structuredClone(submitted);
-    _modalState.hasSavedOnce = true;
-    // (TPT374) _modalSessionButton() reads the just-updated lastSaved.status, not draft — do
-    // this after the assignment above so a saved status change (e.g. Start's own in_progress
-    // write) repaints this modal's own footer button, not just the board card.
-    // (TPT568) A saved agent/category change can also add or remove Start itself.
-    _syncModalStartVisibility();
-    upd();
+    commands.refreshCard(st.lastSaved);
+    st.hasSavedOnce = true;
     return true;
     } catch (err) { console.error('[modal] Save failed:', err); _toastSaveFailure(err); return false; }
   };
@@ -2992,17 +3177,23 @@ function _setClosedDescription(st, next, caret = null) {
   const prev = st.draft.description || '';
   if (next === prev) return;
   st.draft.description = next;
-  if (caret) st.descCaret = caret;
-  else if (Array.isArray(st.descCaret)) st.descCaret = st.descCaret.map(caretMapper(prev, next));
+  _paintClosedDescription(st, prev, caret);
   const modal = document.getElementById('task-edit-modal');
-  const display = modal?.querySelector('.modal-desc-display:not([data-diff-side="old"])');
-  if (display && display.style.display !== 'none') {
-    if (st.compareTask) _applyModalDiffHighlights(modal);
-    else display.innerHTML = _renderDescriptionHtml(next);
-  }
   const saveBtn = modal?.querySelector('.btn-modal-save');
   const resetBtn = modal?.querySelector('.btn-modal-reset');
   if (saveBtn && resetBtn) _modalUpdateButtonStates(saveBtn, resetBtn);
+}
+
+function _paintClosedDescription(st, previous, caret = null) {
+  const next = st.draft.description || '';
+  if (caret) st.descCaret = caret;
+  else if (Array.isArray(st.descCaret)) st.descCaret = st.descCaret.map(caretMapper(previous || '', next));
+  const modal = document.getElementById('task-edit-modal');
+  const display = modal?.querySelector('.modal-desc-display:not([data-diff-side="old"])');
+  if (!display || display.style.display === 'none') return;
+  if (st.compareTask) _applyModalDiffHighlights(modal);
+  else display.innerHTML = _renderDescriptionHtml(next);
+  _syncDescCollapse(modal);
 }
 
 // The textarea an attachment reference goes into, resolved when it is inserted (embed-menu.js):
@@ -3524,6 +3715,12 @@ function _observeDiffDescriptions(modal) {
   for (const display of displays) _descResizeObserver.observe(display);
 }
 
+function _modalTagsHtml(tags, readOnly) {
+  return (tags || []).map(tag =>
+    `<span class="tag-chip modal-tag-chip" data-tag="${escapeAttr(tag)}"${state.tagDescriptions.get(tag) ? ` title="${escapeAttr(state.tagDescriptions.get(tag))}"` : ''}>${escapeAttr(tag)}<button class="chip-remove" type="button" data-tag="${escapeAttr(tag)}"${readOnly ? ' disabled hidden' : ''}>&times;</button></span>`
+  ).join('');
+}
+
 function _attachModalTagInput(modal, onUpdate) {
   const tagsDiv = modal.querySelector('.modal-tags');
   const input   = modal.querySelector('.modal-tag-input');
@@ -3550,18 +3747,9 @@ function _attachModalTagInput(modal, onUpdate) {
 
   function refreshChips() {
     tagsDiv.querySelectorAll('.modal-tag-chip').forEach(c => c.remove());
-    const frag = document.createDocumentFragment();
-    (_modalState.draft.tags || []).forEach(tag => {
-      const span = document.createElement('span');
-      span.className = 'tag-chip modal-tag-chip';
-      span.dataset.tag = tag;
-      const desc = state.tagDescriptions.get(tag);
-      if (desc) span.title = desc;
-      span.innerHTML = `${escapeAttr(tag)}<button class="chip-remove" type="button" data-tag="${escapeAttr(tag)}">&times;</button>`;
-      frag.appendChild(span);
-    });
-    tagsDiv.insertBefore(frag, input);
+    input.insertAdjacentHTML('beforebegin', _modalTagsHtml(_modalState.draft.tags, _isModalReadOnly(_modalState.draft)));
   }
+  _modalState._refreshTagChips = refreshChips;
 
   function hideDropdown() {
     if (dropdown) dropdown.remove();
@@ -3578,6 +3766,7 @@ function _attachModalTagInput(modal, onUpdate) {
   }
 
   function addTag(raw) {
+    if (_isModalReadOnly(_modalState.draft)) return;
     const tag = raw.trim();
     if (!tag) return;
     const tags = _modalState.draft.tags = _modalState.draft.tags || [];
@@ -3643,7 +3832,7 @@ function _attachModalTagInput(modal, onUpdate) {
 
   tagsDiv.addEventListener('click', (e) => {
     const btn = e.target.closest('.chip-remove');
-    if (!btn) return;
+    if (!btn || _isModalReadOnly(_modalState.draft)) return;
     const tag = btn.dataset.tag;
     _modalState.draft.tags = (_modalState.draft.tags || []).filter(t => t !== tag);
     refreshChips();
@@ -3674,7 +3863,8 @@ function _attachModalTagInput(modal, onUpdate) {
     } else if (e.key === 'Escape') {
       e.preventDefault();
       hideDropdown();
-    } else if (e.key === 'Backspace' && !input.value && (_modalState.draft.tags || []).length) {
+    } else if (e.key === 'Backspace' && !input.value && (_modalState.draft.tags || []).length
+        && !_isModalReadOnly(_modalState.draft)) {
       _modalState.draft.tags.pop();
       refreshChips();
       void refreshDropdown();
@@ -3696,7 +3886,8 @@ function _attachModalTagInput(modal, onUpdate) {
 // read-only rule is the render's: the chips it rebuilds once the task list lands (after this
 // render) keep no remove button, and it changes nothing, while _isModalReadOnly() holds.
 function _attachModalDepsInput(modal, onUpdate) {
-  commands._createDepsChipInput(modal, {
+  _modalState._depsInput?.destroy();
+  _modalState._depsInput = commands._createDepsChipInput(modal, {
     scrollEl: modal.querySelector('.task-edit-overlay'),
     isAlive: () => modal.isConnected && !!_modalState,
     isReadOnly: () => !_modalState || _isModalReadOnly(_modalState.draft),
@@ -3871,14 +4062,20 @@ function _switchPane(name, { focus = true } = {}) {
   }
   if (name === 'terminal') _showTerminalPane(modal, { focus });
   else if (name === 'chat') _showChatPane(modal, { focus });
-  else if (prev !== 'edit') {
-    if (_modalState === st && prev === 'terminal') {
-      void refreshTaskEditSnapshot();
+  else if (prev !== 'edit' && _modalState === st) {
+    void refreshTaskEditSnapshot();
+    void _loadModalComments(st.taskId);
+    if (prev === 'terminal') {
       // A reconnect may also have missed the process exit. The footer reads both
       // the saved workflow status and the live/retained session inventory.
       void window.TipTask?.fetchActiveSessions?.().then(commands.updateClaudeButtons);
     }
-    if (focus) _modalDialogFocus?.focusFirst();
+    const editor = st._descEditor?.ta;
+    if (editor?.isConnected) _growDescTextarea(editor, false);
+    if (focus) {
+      if (editor?.isConnected && !editor.readOnly) editor.focus({ preventScroll: true });
+      else _modalDialogFocus?.focusFirst();
+    }
   }
 }
 

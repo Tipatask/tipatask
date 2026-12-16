@@ -11,7 +11,7 @@ import { Window } from 'happy-dom';
 
 const window = new Window({ url: 'http://localhost:4455/' });
 for (const key of [
-  'document', 'location', 'HTMLElement', 'HTMLImageElement', 'Event', 'CustomEvent',
+  'document', 'location', 'HTMLElement', 'HTMLImageElement', 'Event', 'MouseEvent', 'CustomEvent',
   'MutationObserver', 'localStorage', 'sessionStorage', 'getComputedStyle', 'CSS', 'Node',
 ]) Object.defineProperty(globalThis, key, { value: window[key], configurable: true });
 for (const key of ['window', 'self']) Object.defineProperty(globalThis, key, { value: window, configurable: true });
@@ -743,24 +743,43 @@ try {
 
     const id = 'TPT9631';
     let savedTask = task(id, { status: 'in_progress', agentAssignee: 'codex' });
+    let savedComments = [];
     let reads = 0;
+    let commentReads = 0;
     let delayedRead;
+    let delayedComments;
     const getTask = api.tasks.get;
+    const listComments = api.tasks.comments.list;
     api.tasks.get = key => {
       if (key !== id) return getTask(key);
       reads += 1;
-      return delayedRead || Promise.resolve({ ...savedTask });
+      const pending = delayedRead;
+      delayedRead = null;
+      return pending || Promise.resolve(structuredClone(savedTask));
+    };
+    api.tasks.comments.list = key => {
+      if (key !== id) return listComments(key);
+      commentReads += 1;
+      const pending = delayedComments;
+      delayedComments = null;
+      return pending || Promise.resolve(structuredClone(savedComments));
     };
     const sendTask = update => forwardTaskStateMessage({ type: 'task:updated', task: update });
     await board.openTaskEditModal(id);
     await tick();
     state.activeSessions.add(id);
     board.updateClaudeButtons();
-    const select = modal().querySelector('.modal-status-select');
-    const save = modal().querySelector('.btn-modal-save');
-    const titleInput = modal().querySelector('.modal-title-input');
-    const mode = () => modal().querySelector('[data-action="start"]').dataset.sessionMode;
-    const stop = () => modal().querySelector('[data-action="stop"]');
+    const find = selector => modal().querySelector(selector);
+    const select = find('.modal-status-select');
+    const save = find('.btn-modal-save');
+    const titleInput = find('.modal-title-input');
+    const mode = () => find('[data-action="start"]').dataset.sessionMode;
+    const stop = () => find('[data-action="stop"]');
+    const chips = (selector, key) => [...modal().querySelectorAll(selector)].map(chip => chip.dataset[key]);
+    const input = (element, value) => {
+      element.value = value;
+      element.dispatchEvent(new Event('input', { bubbles: true }));
+    };
     assert.equal(select.value, 'in_progress');
     assert.equal(mode(), 'running');
     assert.ok(stop());
@@ -770,53 +789,131 @@ try {
     assert.equal(reads, 1);
 
     savedTask = { ...savedTask, status: 'completed', title: 'Renamed during the run' };
+    const olderFrame = { ...savedTask, status: 'in_progress' };
     sendTask(savedTask);
-    assert.equal(select.value, 'completed', 'a status frame updates even while Edit is hidden');
+    await tick();
+    assert.equal(select.value, 'completed', 'a matching frame refreshes even while Edit is hidden');
     assert.equal(modal().querySelector('.modal-head-title').textContent, savedTask.title);
     assert.equal(titleInput.value, savedTask.title);
     assert.equal(titleInput.readOnly, false);
     assert.equal(mode(), 'resume');
     assert.ok(stop(), 'the process can stay live after the task is completed');
     assert.equal(save.disabled, true);
-    assert.equal(reads, 1, 'a status frame needs no GET');
+    assert.equal(reads, 2);
     tab('edit').click();
     await tick();
-    assert.equal(reads, 2);
+    assert.equal(reads, 3);
+    assert.equal(commentReads, 2);
     assert.equal(modal().querySelector('.modal-status-select'), select, 'the editor stayed mounted');
 
     savedTask = { ...savedTask, status: 'in_progress' };
     sendTask({ id });
     await tick();
-    assert.equal(reads, 3, 'a partial frame rereads the task');
+    assert.equal(reads, 4, 'a partial frame rereads the task');
     assert.equal(select.value, 'in_progress');
     tab('terminal').click();
-    savedTask = { ...savedTask, status: 'completed' };
+    savedTask = {
+      ...savedTask, status: 'completed', description: 'Terminal wrote a fresh description',
+      priority: 37, assignee: 2, agentAssignee: 'claude', claudeModel: 'opus',
+      effort: 'high', claudeDesignMode: true, agentPermissionMode: 'bypass',
+      cowboyMode: 'related', tags: ['from-terminal'], dependencies: ['TPT2'],
+    };
+    savedComments = [{ id: 101, content: 'Resolution from terminal', user: { id: 1, name: 'Alice' } }];
     window.TipTask.fetchActiveSessions = async () => { state.activeSessions.delete(id); };
     tab('edit').click();
     await tick();
     assert.equal(select.value, 'completed', 'return catches a completion whose frame was missed');
-    assert.equal(mode(), 'start');
+    assert.equal(find('.modal-desc-display').textContent.trim(), savedTask.description);
+    assert.equal(find('.sprint-combo').dataset.current, '37');
+    assert.match(find('.sprint-combo-input').value, /37/);
+    assert.match(find('.assignee-combobox-selection').textContent, /Bob/);
+    assert.match(find('#modal-agent-trigger').textContent, /Claude.*Opus.*High/is);
+    assert.equal(find('.modal-claude-design-mode').checked, true);
+    assert.equal(permissionValue(), 'bypass');
+    assert.equal(find('.modal-cowboy-mode').value, 'related');
+    assert.deepEqual(chips('.modal-tag-chip', 'tag'), ['from-terminal']);
+    assert.deepEqual(chips('.modal-dep-chip', 'dep'), ['TPT2']);
+    assert.match(find('.comments-list').textContent, /Resolution from terminal/);
+    sendTask(olderFrame);
+    await tick();
+    assert.equal(select.value, 'completed', 'an old frame cannot roll back the fresh status');
     assert.equal(stop(), null);
     assert.equal(save.disabled, true);
 
-    titleInput.value = 'Unsaved title';
-    titleInput.dispatchEvent(new Event('input', { bubbles: true }));
+    input(titleInput, 'Unsaved title');
     select.value = 'on_fire';
     select.dispatchEvent(new Event('change', { bubbles: true }));
-    let finishRead;
+    input(find('.modal-tag-input'), 'draft-tag');
+    find('.modal-tag-input').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    const composer = find('.comment-input');
+    input(composer, 'Unsent comment');
+    find('.modal-edit-btn[data-edit-field="description"]').click();
+    const desc = find('.modal-desc-textarea');
+    input(desc, 'Unsaved description');
+    desc.setSelectionRange(2, 7);
+    tab('chat').focus();
+    tab('chat').click();
+    let finishRead, finishComments;
     delayedRead = new Promise(resolve => { finishRead = resolve; });
-    sendTask({ id });
-    savedTask = { ...savedTask, title: 'New saved title', status: 'pending' };
-    sendTask(savedTask);
-    finishRead({ ...savedTask, status: 'in_progress', title: 'Stale read' });
+    delayedComments = new Promise(resolve => { finishComments = resolve; });
+    tab('edit').click();
+    tab('chat').click();
+    savedTask = {
+      ...savedTask, status: 'pending', title: 'New saved title', description: 'Description from chat',
+      priority: 0, assignee: null, agentAssignee: 'codex', codexModel: 'gpt-5.2',
+      effort: 'medium', claudeDesignMode: false, agentPermissionMode: null,
+      cowboyMode: 'disabled', tags: ['from-chat'], dependencies: [],
+    };
+    savedComments = [{ ...savedComments[0], content: 'Resolution edited from chat' }];
+    tab('edit').click();
     await tick();
-    assert.equal(select.value, 'on_fire');
+    finishRead(olderFrame);
+    finishComments([{ ...savedComments[0], content: 'Stale comment' }]);
+    await tick();
+    assert.equal(find('.modal-desc-textarea'), desc, 'switching panes preserves the open editor');
+    assert.equal(desc.value, 'Unsaved description');
+    assert.deepEqual([desc.selectionStart, desc.selectionEnd], [2, 7]);
     assert.equal(titleInput.value, 'Unsaved title');
+    assert.equal(select.value, 'on_fire');
+    assert.deepEqual(chips('.modal-tag-chip', 'tag'), ['from-terminal', 'draft-tag']);
+    assert.deepEqual(chips('.modal-dep-chip', 'dep'), []);
+    assert.equal(find('.sprint-combo').dataset.current, 'null');
+    assert.match(find('#modal-agent-trigger').textContent, /Codex.*Medium/is);
+    assert.equal(permissionValue(), '');
+    assert.equal(find('.modal-cowboy-mode-row').hidden, true);
+    assert.match(find('.comments-list').textContent, /Resolution edited from chat/);
+    assert.equal(composer.value, 'Unsent comment');
     assert.equal(save.disabled, false);
-    modal().querySelector('.btn-modal-reset').click();
-    assert.equal(modal().querySelector('.modal-status-select').value, 'pending');
-    assert.equal(modal().querySelector('.modal-title-input').value, 'New saved title');
-    assert.equal(modal().querySelector('.btn-modal-save').disabled, true);
+    find('.btn-modal-reset').click();
+    assert.equal(find('.modal-status-select').value, 'pending');
+    assert.equal(find('.modal-title-input').value, 'New saved title');
+    assert.equal(find('.modal-desc-display').textContent.trim(), 'Description from chat');
+    assert.deepEqual(chips('.modal-tag-chip', 'tag'), ['from-chat']);
+    assert.equal(find('.btn-modal-save').disabled, true);
+
+    // A clean open editor takes new text without losing its textarea or caret.
+    find('.modal-edit-btn[data-edit-field="description"]').click();
+    const cleanEditor = find('.modal-desc-textarea');
+    cleanEditor.setSelectionRange(0, 11);
+    tab('terminal').focus();
+    tab('terminal').click();
+    savedTask = { ...savedTask, description: 'Description from another run', canEdit: false };
+    tab('edit').click();
+    await tick();
+    assert.equal(find('.modal-desc-textarea'), cleanEditor);
+    assert.equal(cleanEditor.value, savedTask.description);
+    assert.deepEqual([cleanEditor.selectionStart, cleanEditor.selectionEnd], [0, 11]);
+    assert.equal(cleanEditor.readOnly, true);
+    assert.equal(find('.modal-status-select').disabled, true);
+    assert.equal(find('.modal-tag-input').disabled, true);
+    assert.equal(find('.modal-tags .chip-remove').hidden, true);
+    assert.equal(find('.modal-edit-lock').hidden, false);
+    savedTask = { ...savedTask, canEdit: true };
+    sendTask({ id });
+    await tick();
+    assert.equal(cleanEditor.readOnly, false);
+    assert.equal(find('.modal-status-select').disabled, false);
+    assert.equal(find('.modal-edit-lock'), null);
 
     const updateTask = api.tasks.update;
     let finishSave;
@@ -829,13 +926,30 @@ try {
     nextTitle.value = 'Saved after the update';
     nextTitle.dispatchEvent(new Event('input', { bubbles: true }));
     modal().querySelector('.btn-modal-save').click();
-    sendTask({ ...savedTask, status: 'completed' });
+    savedTask = { ...savedTask, status: 'completed', tags: ['concurrent-change'] };
+    sendTask(savedTask);
+    await tick();
     finishSave({});
     await tick();
     assert.equal(modal().querySelector('.modal-status-select').value, 'completed');
+    assert.deepEqual(chips('.modal-tag-chip', 'tag'), ['concurrent-change']);
     assert.equal(modal().querySelector('.btn-modal-save').disabled, true, 'a concurrent save keeps the live status baseline');
+
+    board.closeTaskEditModal(true);
+    savedTask = { ...savedTask, status: 'pending', canEdit: false };
+    await board.openTaskEditModal(id);
+    assert.equal(find('.modal-desc-embed'), null);
+    tab('chat').click();
+    savedTask = { ...savedTask, canEdit: true };
+    tab('edit').click();
+    await tick();
+    const editDescription = find('.modal-edit-btn[data-edit-field="description"]');
+    assert.equal(editDescription.hidden, false);
+    editDescription.click();
+    assert.equal(find('.modal-desc-textarea').value, savedTask.description);
     api.tasks.update = updateTask;
     api.tasks.get = getTask;
+    api.tasks.comments.list = listComments;
     document.removeEventListener('tiptask:task-state-update', onTaskState);
     board.closeTaskEditModal(true);
     delete window.TipTask;

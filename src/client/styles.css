@@ -14770,6 +14770,7 @@ img.agent-picker-icon {
   margin-top: max(0px, calc((100vh - 940px) / 2));
 }
 .task-edit-panel--tabs:not([data-pane="edit"]) { height: min(900px, calc(100vh - 40px)); }
+.task-edit-panel[data-pane="edit"] { height: var(--task-edit-height, auto); }
 .task-edit-panel--tabs .modal-scroll-body,
 .task-edit-panel--tabs .modal-context-btns {
   padding-left: max(18px, calc((100% - 960px) / 2));
@@ -14788,6 +14789,18 @@ body.left-nav-collapsed .task-edit-overlay--rail { left: 56px; }
   flex: 1 1 auto; min-height: 0;
 }
 .task-modal-pane[hidden] { display: none; }
+.modal-resize-handle {
+  display: grid; place-items: center;
+  flex: 0 0 12px; cursor: ns-resize;
+  touch-action: none; user-select: none;
+}
+.modal-resize-handle::after {
+  content: ''; width: 32px; height: 3px;
+  border-radius: 3px; background: var(--c-text-muted);
+}
+.modal-resize-handle:hover::after,
+.modal-resize-handle:active::after { background: var(--c-primary); }
+.task-edit-panel:has(.task-chat-panel--with-drawer) .modal-resize-handle { display: none; }
 .task-modal-pane--chat { border-top: 1px solid var(--c-border); }
 .task-modal-pane--terminal {
   position: relative;
@@ -14951,6 +14964,9 @@ body.left-nav-collapsed .task-edit-overlay--rail { left: 56px; }
 .modal-desc-edit-wrap > .modal-desc-textarea {
   flex: 1 1 auto; min-height: 0;
 }
+/* Keep the description's gap outside the 6rem floor in both modes. */
+.modal-scroll-body > .modal-desc-edit-wrap { margin-bottom: 12px; }
+.modal-scroll-body > .modal-desc-edit-wrap > .modal-desc-textarea { margin-bottom: 0; }
 .modal-scroll-body .modal-desc-textarea { max-height: none; resize: none; }
 .modal-scroll-body > .modal-tab-panel[data-tab="comments"],
 .modal-scroll-body > .modal-tab-panel[data-tab="notifications"] {
@@ -15005,12 +15021,12 @@ body.left-nav-collapsed .task-edit-overlay--rail { left: 56px; }
   .modal-desc-toggle svg,
   .comment-clamp-toggle svg { transition: none; }
 }
-/* Hangs off the card's bottom-right corner: 4px under it (its margin-bottom is 12px), 8px above
-   the tab strip. */
-.modal-scroll-body > .modal-desc-toggle {
-  flex-shrink: 0; align-self: flex-end;
-  margin: -8px 0 8px;
+/* View controls stay available when the Edit and File controls are locked. */
+.modal-desc-actions {
+  display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px;
+  flex-shrink: 0; min-width: 0; margin: -6px 0 10px;
 }
+.modal-desc-actions > .modal-desc-toggle { margin-inline-end: auto; }
 /* (TPT9346) The description's Embed control (embed-menu.js): the composer's trigger in the task
    chat's compact size, right-aligned under the description card — 6px below it, 10px above the
    tab strip; in diff mode under both columns, so right below the PROPOSED description.
@@ -15019,7 +15035,7 @@ body.left-nav-collapsed .task-edit-overlay--rail { left: 56px; }
    row. */
 .modal-desc-embed {
   display: flex; align-items: center; justify-content: flex-end; gap: 8px;
-  flex-shrink: 0; min-width: 0; margin: -6px 0 10px;
+  min-width: 0;
 }
 .modal-desc-embed[hidden] { display: none; }
 .modal-desc-embed .embed-menu-wrap { flex: 0 0 auto; }
@@ -15042,7 +15058,9 @@ body.left-nav-collapsed .task-edit-overlay--rail { left: 56px; }
    that open the compare view's PROPOSED title and the description in their editors. They look like
    the File control beside the description — the composer's trigger in the same compact size — with
    the pencil of a card's Edit action. */
-.modal-edit-btn {
+.modal-edit-btn,
+.modal-desc-expand,
+.modal-desc-reader-close {
   display: inline-flex; align-items: center; gap: 0.35rem; flex: 0 0 auto;
   box-sizing: border-box; min-height: 28px; padding: 0 10px;
   border: 1px solid var(--c-border); border-radius: 6px;
@@ -15051,9 +15069,51 @@ body.left-nav-collapsed .task-edit-overlay--rail { left: 56px; }
   cursor: pointer; transition: color 0.15s, background 0.15s;
 }
 .modal-edit-btn[hidden] { display: none; }
-.modal-edit-btn:hover { color: var(--c-primary-text); background: var(--c-primary-light); }
+.modal-edit-btn:hover,
+.modal-desc-expand:hover,
+.modal-desc-reader-close:hover { color: var(--c-primary-text); background: var(--c-primary-light); }
 .modal-edit-btn:focus-visible { outline: 2px solid var(--c-primary-border); outline-offset: 2px; }
 .modal-edit-btn svg { width: 14px; height: 14px; flex-shrink: 0; }
+.modal-desc-expand:focus-visible,
+.modal-desc-reader-close:focus-visible { outline: 2px solid var(--c-primary-border); outline-offset: 2px; }
+
+/* The reader fills the board while its document stays centred in a scrollable page. */
+.modal-desc-reader {
+  position: fixed; inset: 0 0 0 200px; z-index: 3210;
+  display: flex; flex-direction: column;
+  background: var(--c-bg); color: var(--c-text);
+  transition: left 0.2s ease;
+}
+body.left-nav-collapsed .modal-desc-reader { left: 56px; }
+@media (max-width: 768px) {
+  .modal-desc-reader { left: 56px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .modal-desc-reader { transition: none; }
+}
+.modal-desc-reader-header {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  flex-shrink: 0; padding: 12px clamp(12px, 3vw, 28px);
+  border-bottom: 1px solid var(--c-border); background: var(--c-bg-card);
+}
+.modal-desc-reader-header h2 { font-size: 1rem; font-weight: 600; }
+.modal-desc-reader-scroll {
+  flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain;
+  scrollbar-gutter: stable both-edges;
+  padding: clamp(10px, 3vw, 32px);
+}
+.modal-desc-reader-scroll:focus-visible { outline: 2px solid var(--c-primary-border); outline-offset: -2px; }
+.modal-desc-reader-page {
+  box-sizing: border-box; max-width: 52rem; min-height: 100%; margin-inline: auto;
+  padding: clamp(16px, 5vw, 64px);
+  border: 1px solid var(--c-border); border-radius: 4px;
+  background: var(--c-bg-card); box-shadow: 0 2px 8px var(--c-shadow);
+  font-size: 1rem; line-height: 1.65; overflow-wrap: anywhere;
+}
+.modal-desc-reader-page pre { padding-inline-end: 0.85rem; overflow-wrap: normal; }
+.modal-desc-reader-page table { overflow-wrap: normal; }
+.modal-desc-reader-page img { height: auto; }
+
 /* (TPT307) Key badge + status pill sit together on the left of the header, the way a card's
    id-badge and status pill do; Reset/Save are the only primary actions on the right. */
 .modal-head-meta {
@@ -15598,9 +15658,10 @@ body.left-nav-collapsed .task-edit-overlay--rail { left: 56px; }
   margin-top: 0; padding: 10px 18px 12px; border-top: 1px solid var(--c-border);
 }
 .modal-context-btns[hidden],
-.modal-context-btns:not(:has(button)) { display: none; }
+.modal-context-btns:not(:has(.modal-actions-run button, .modal-actions-manage:not([hidden]) button)) { display: none; }
 .modal-actions-run, .modal-actions-manage { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .modal-actions-manage { margin-left: auto; }
+.modal-actions-manage[hidden] { display: none; }
 .modal-context-btns button {
   box-sizing: border-box; height: var(--modal-ctrl-h);
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;

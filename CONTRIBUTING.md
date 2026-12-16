@@ -19,6 +19,10 @@ debugging the web layer only.
 
 ## Pull requests
 
+TipΔTask is developed in a private repository together with the back office and synced here in
+batches, at least once per release. Pull requests are welcome: we apply them there and they come
+back in the next sync with your authorship kept.
+
 - Keep a pull request to one change, and describe what it does and why.
 - Add or update tests next to the code you change (`*.test.js`).
 - Match the surrounding code: naming, comment density, module style.

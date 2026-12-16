@@ -76,7 +76,7 @@ test('task-edit-modal.js: hideActions drops Start and the manage actions, onSave
   assert.match(editModal, /const hideActions = !!_modalState\.callbacks\.hideActions;/);
   assert.match(editModal, /const showStart = _shouldShowModalStart\(draft\);/);
   assert.match(editModal, /function _shouldShowModalStart\(task\) \{[\s\S]*?!callbacks\.hideActions/);
-  assert.match(editModal, /\$\{readOnly \|\| hideActions \|\| cachedForEdit \? '' : `<div class="modal-actions-manage">/);
+  assert.match(editModal, /\$\{hideActions \|\| cachedForEdit \? '' : `<div class="modal-actions-manage"/);
   const update = editModal.indexOf('updateResult = await api.tasks.update(taskId, patch);');
   const saved = editModal.indexOf('callbacks.onSaved?.(taskId)');
   const stale = editModal.indexOf('if (_modalState !== st) return true;', saved);
