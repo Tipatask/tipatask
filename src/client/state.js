@@ -72,6 +72,17 @@ const state = {
   // Tag filters
   activeTagFilters: new Set(),
 
+  // (TPT9661) Objectives filter — the ticked objectives' task ids (dbId, Number). Empty Set = off.
+  // Narrows the root board to the subtasks of those objectives in every sprint, so ticking one makes
+  // _boardTaskCacheContext() (template.html) fetch the full window. Unlike statusFilter it is judged
+  // against the loaded rows: an id with no parent row among them filters nothing
+  // (board-count-domain.js resolveObjectiveFilter()).
+  objectiveFilter: new Set(),
+  // (TPT9661) The rows the Objectives dropdown lists from: the full-window rows while the board's own
+  // fetch is windowed (loaded when the dropdown opens, template.html ensureObjectiveRows()), else
+  // null — the dropdown then lists from the rows the board holds (_lastVisibleTasks).
+  objectiveRows: null,
+
   // Load More — whether all steps are shown
   allStepsLoaded: false,
   extraStepsLoaded: 0,

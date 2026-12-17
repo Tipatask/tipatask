@@ -51,6 +51,7 @@ import { handleProjectExportStatus } from './project-export.js';
 import * as firstProjectPrompt from './first-project-prompt.js'; // (TPT9319) a new project's first-open prompt
 import * as objectiveModal from './objective-modal.js'; // (TPT9389) Create modal shell; template.html renders New Objective / New Task into it
 import * as createFlyout from './create-flyout.js'; // (TPT9390) the left menu's Create flyout; template.html mounts it on the Create item
+import * as sessionTick from './session-tick.js'; // (TPT9667) the ready tick; template.html draws it on the Create item and the burger menu's Create row
 import { attachImportMenu } from './import-menu.js'; // (TPT9484) the composer's Import… menu; template.html attaches it
 
 notifications.requestPermission();
@@ -67,6 +68,7 @@ window.TipTask.agentAssignee = agentAssignee;
 window.TipTask.openAgentSelectorModal = taskCard.startTaskWithAgentSelector;
 window.TipTask.objectiveModal = objectiveModal;
 window.TipTask.createFlyout = createFlyout;
+window.TipTask.sessionTick = sessionTick;
 window.TipTask.embedMenu = { attachEmbedMenu, attachFileDrop, renderAttachmentStrip };
 window.TipTask.importMenu = { attachImportMenu };
 // Terminal task-title links need a page-level bridge: task-board.js owns the modal,

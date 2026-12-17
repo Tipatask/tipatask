@@ -459,22 +459,23 @@ test('OBJECTIVE_SYSTEM_PROMPT derives tag vocabulary from get_project_tags, not 
   assert.match(systemPrompt, /"new_tags":.*"name": "config", "description": "[^"]+" \}\]/);
 });
 
-// C1558: projects.use_objective_grouping gates parent-task creation project-wide. The
-// default (opts omitted, or groupingEnabled:true) must stay BYTE-IDENTICAL to pre-C1558
-// output — the systemPrompt is the cached --append-system-prompt prefix, and any drift on
-// the common case would invalidate the CLI prompt cache for every default project.
-test('OBJECTIVE_SYSTEM_PROMPT is byte-identical by default and states the grouping-off rule when disabled (C1558)', () => {
+// C1558/TPT9662: the planner prompt is the cached --append-system-prompt prefix, so it must not
+// drift between calls — and, with no project setting for the parent task any more, it never
+// describes a "grouping OFF" mode. A web-origin handoff (C1559) is the only variant of it.
+test('OBJECTIVE_SYSTEM_PROMPT is byte-identical across calls and never mentions a grouping-off mode (C1558, TPT9662)', () => {
   const { systemPrompt: defaultPrompt } = buildObjectivePrompt('any objective', null, null);
-  const { systemPrompt: explicitOnPrompt } = buildObjectivePrompt('any objective', null, null, { groupingEnabled: true });
-  const { systemPrompt: offPrompt } = buildObjectivePrompt('any objective', null, null, { groupingEnabled: false });
+  const { systemPrompt: again } = buildObjectivePrompt('other objective', null, null, {});
 
-  assert.equal(explicitOnPrompt, defaultPrompt);
+  assert.equal(again, defaultPrompt);
   assert.match(defaultPrompt, /auto-created ONLY when this objective proposes more than one new task/);
+  assert.doesNotMatch(defaultPrompt, /grouping turned OFF/);
+  assert.doesNotMatch(defaultPrompt, /saved standalone, never wrapped in a parent container/);
+});
 
-  assert.notEqual(offPrompt, defaultPrompt);
-  assert.doesNotMatch(offPrompt, /auto-created ONLY when this objective proposes more than one new task/);
-  assert.match(offPrompt, /grouping turned OFF/);
-  assert.match(offPrompt, /every proposed task is saved standalone, never wrapped in a parent container/);
+test('buildObjectivePrompt: a stale groupingEnabled option no longer changes the prompt (TPT9662)', () => {
+  const { systemPrompt: defaultPrompt } = buildObjectivePrompt('any objective', null, null);
+  const { systemPrompt: staleOff } = buildObjectivePrompt('any objective', null, null, { groupingEnabled: false });
+  assert.equal(staleOff, defaultPrompt);
 });
 
 // C1559: a web-origin "Start in Task App" handoff seeds the chat with cs.originTaskKey set.
@@ -490,13 +491,10 @@ test('OBJECTIVE_SYSTEM_PROMPT is byte-identical by default and states the origin
 
   // Never emit a stray `modified` card against the origin itself.
   assert.match(originPrompt, /NEVER propose "type":"modified" with "id":"C900"/);
-  // States both resolution branches, independent of the grouping setting.
+  // States both resolution branches.
   assert.match(originPrompt, /REFINING the existing task C900/);
-  assert.match(originPrompt, /regardless of this project's grouping setting/);
-  // Origin mode wins even when grouping is explicitly off — the flag never governs it.
-  const { systemPrompt: originOffPrompt } = buildObjectivePrompt('any objective', null, null, { groupingEnabled: false, originTaskKey: 'C900' });
-  assert.match(originOffPrompt, /REFINING the existing task C900/);
-  assert.doesNotMatch(originOffPrompt, /grouping turned OFF/);
+  assert.doesNotMatch(originPrompt, /grouping setting/);
+  assert.doesNotMatch(originPrompt, /grouping turned OFF/);
 });
 
 // C1482: setup seeding was generating tasks with descriptive-slug keys (e.g.

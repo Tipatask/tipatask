@@ -8,6 +8,9 @@ const { createHash, randomUUID } = require('node:crypto');
 const { readAccount, decodeTokenPayload, normalizeBaseUrl, userDataRoot, assertTokenProject } = require('./account-store');
 const { identityBrandColors } = require('../brand-colors.mjs');
 
+// The API's effective preferences, field for field. `use_objective_grouping` stays listed although
+// nothing in the Task App shows, reads or writes it any more (TPT9662): the API still stores it, and
+// listing it keeps the creator's raw copy out of the project row (api-backend.js getProjectSettings()).
 const PROJECT_SETTING_FIELDS = Object.freeze([
   'language', 'vcs_type', 'vcs_worktree_enabled', 'vcs_commit_enabled',
   'vcs_pr_enabled', 'vcs_merge_enabled', 'task_group_label', 'color_scheme',

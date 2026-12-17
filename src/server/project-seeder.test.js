@@ -165,9 +165,8 @@ test('project metadata takes precedence and an unavailable backend uses the link
   const root = scratchProject(t);
   require('./project-config').writeProjectConfig(root, { projectPresets: ['home'] });
   const { readProjectHarness } = require('./project-seeder');
-  const online = await readProjectHarness({ getProjectSettings: async () => ({ projectPresets: ['sales'], use_objective_grouping: 0 }) }, root);
+  const online = await readProjectHarness({ getProjectSettings: async () => ({ projectPresets: ['sales'] }) }, root);
   assert.equal(online.harness.entries[0].id, 'sales');
-  assert.equal(online.groupingEnabled, false);
   const offline = await readProjectHarness({ getProjectSettings: async () => { throw new Error('offline'); } }, root);
   assert.equal(offline.harness.entries[0].id, 'home');
 });

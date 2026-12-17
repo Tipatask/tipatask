@@ -150,6 +150,14 @@
     --c-code-string: var(--c-success);
     --c-code-builtin: var(--c-danger);
     --c-code-comment: color-mix(in srgb, var(--c-text-muted) 85%, var(--c-text));
+    /* (TPT9670) The band behind the source lines a chat link cites (.file-preview-line-mark):
+       a highlighter's yellow, the warning ground the palette already has, and the bar on its
+       left edge in the warning hue, the cue that does not rest on the tint. .theme-dark keeps
+       the band at the card's own lightness and only warms it, so every syntax colour keeps the
+       contrast it has on the card. theme-default.test.js guards 4.5:1 for the --c-code-*
+       tokens and the text colour on the band, and 3:1 for the bar, in every palette. */
+    --c-line-mark: var(--c-warning-bg);
+    --c-line-mark-edge: var(--c-warning);
     /* (TPT9422) Secondary brand accents. brand-accents.js sets them inline on <html> from a
        project's second and third brand colors (the first one drives the whole --c-primary
        family); unset, each falls back to the accent before it, so a project without brand
@@ -695,6 +703,9 @@
     --c-voice-wave-from: #a993f5;
     --c-voice-wave-to: #e27fbd;
     --c-voice-stop: #ea9ccb;
+    /* (TPT9670) See :root. A lighter band would take the light syntax colours under 4.5:1 (nord's
+       title blue has 4.78:1 on its card), so the band keeps the card's lightness, warmed. */
+    --c-line-mark: oklch(from var(--c-bg-card) l 0.05 95);
   }
 
   /* (TPT276) Per-palette dark danger. .theme-dark above is the shared fallback; each dark id
@@ -946,11 +957,13 @@
   }
 
   /* (TPT9435) The Create item shows one activity mark at a time, and its + icon never changes:
-     the spinner arc while an objective turn streams (.loading), or the dot once proposals wait
-     unseen with the Create modal closed (.ready). template.html never sets the two together, and
-     the dot's selector refuses a .loading or .running item, so a stale class cannot paint both.
-     Both marks are pseudo-elements of .left-nav-icon (position: relative), so neither moves the
-     icon, in the expanded menu or the collapsed rail.
+     the spinner arc while an objective turn streams (.loading), or — (TPT9667) the green tick a
+     ready session shows on its tab header and its flyout row (session-tick.js) — once proposals
+     wait unseen with the Create modal closed (.ready). template.html never sets the two
+     together, and the tick's selector refuses a .loading or .running item, so a stale class
+     cannot paint both. Both are drawn on .left-nav-icon (position: relative) — the arc as its
+     ::after, the tick as a span in the item's markup that stays hidden until .ready — so neither
+     moves the icon, in the expanded menu or the collapsed rail.
      The arc is --c-primary-border, the non-text accent: 3:1 on the card, the hover tint and the
      active row's ground in every palette (raw --c-primary falls to ~1.6:1 on nord's hover). */
   .left-nav-btn--primary.loading .left-nav-icon::after {
@@ -970,43 +983,50 @@
     color: var(--c-text);
   }
 
-  /* (TPT9435) Proposals waiting unseen with the Create modal closed: a dot on the icon's corner,
-     the item's only mark in that state, popping in once when it appears. Shown in the collapsed
-     rail too, where the icon is all there is. --c-success, the colour of a session's ready dot in
-     the flyout and on its tab header, clears 3:1 on the card and the hover tint in every palette;
-     the ring around it is --c-bg-card, the rail's own surface, so it reads as a badge. */
-  .left-nav-btn--primary.ready:not(.loading):not(.running) .left-nav-icon::before {
-    content: '';
+  /* (TPT9667) Proposals waiting unseen with the Create modal closed: the ready tick on the icon's
+     top-right corner, the item's only mark in that state, popping in once when it appears. Shown
+     in the collapsed rail too, where the icon is all there is. It is the shape session-tick.js
+     draws for a ready session everywhere — a bold check, no circle, no disc, no ring — in
+     --c-success, the colour of that session's tick on its tab header and its flyout row, which
+     clears 3:1 on the card and the hover tint in every palette. It is 12px — its stroke 1.95px,
+     still bold — and sits in the corner the + leaves empty (the cross's arms run along the icon's
+     middle lines): its ink keeps 2px from both arms and reaches 2.5px past the icon's right edge,
+     into the collapsed rail's margin and short of the label in the expanded menu, which starts
+     6.4px from the icon.
+     Its svg is sized by this rule, not by .session-tick: `.left-nav-icon svg` above would make
+     it the icon's own 20px. */
+  .left-nav-ready-tick { display: none; }
+  .left-nav-btn--primary.ready:not(.loading):not(.running) .left-nav-ready-tick {
+    display: block;
     position: absolute;
-    top: -4px;
-    right: -5px;
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--c-success);
-    box-shadow: 0 0 0 2px var(--c-bg-card);
+    top: -3px;
+    right: -3.5px;
+    width: 12px;
+    height: 12px;
+    color: var(--c-success);
     animation: left-nav-ready-in 0.2s ease-out;
     pointer-events: none;
   }
+  .left-nav-ready-tick .session-tick { width: 100%; height: 100%; }
   @keyframes left-nav-ready-in {
     from { opacity: 0; transform: scale(0.4); }
   }
   @media (prefers-reduced-motion: reduce) {
     .left-nav-btn--primary.loading .left-nav-icon::after { animation-duration: 2.4s; }
-    .left-nav-btn--primary.ready:not(.loading):not(.running) .left-nav-icon::before { animation: none; }
+    .left-nav-btn--primary.ready:not(.loading):not(.running) .left-nav-ready-tick { animation: none; }
   }
-  /* Forced colours drop background colours, and the dot is nothing else; they also paint the
-     arc's transparent sides, which would close it into a still ring. */
+  /* Forced colours repaint the tick's stroke in the text colour, which is the + icon's own, so
+     the tick keeps a colour of its own; they also paint the arc's transparent sides, which would
+     close it into a still ring. */
   @media (forced-colors: active) {
     .left-nav-btn--primary.loading .left-nav-icon::after {
       forced-color-adjust: none;
       border-color: transparent;
       border-top-color: Highlight;
     }
-    .left-nav-btn--primary.ready:not(.loading):not(.running) .left-nav-icon::before {
+    .left-nav-btn--primary.ready:not(.loading):not(.running) .left-nav-ready-tick {
       forced-color-adjust: none;
-      background: Highlight;
-      box-shadow: 0 0 0 2px Canvas;
+      color: Highlight;
     }
   }
 
@@ -1213,10 +1233,11 @@
      and read as its list.
      · The title stays on one line, centred in the row's height, and ends in an ellipsis where the
        row does.
-     · The mark is a plain ring; a spinner in the accent while that session's plan runs; the tab's
-       tick in the success colour once its plan is in (TPT9629). A session's state shows here and
-       on its tab header in the Create modal (.chat-tab-spinner, .chat-tab-tick, .chat-tab-ready);
-       the New Objective entry carries none.
+     · (TPT9665) The mark is one of two, the two its tab header in the Create modal shows
+       (.chat-tab-spinner, .chat-tab-tick): a spinner in the accent while that session's plan
+       runs, and the tick — session-tick.js's SVG, 1rem, in the success colour — once its plan is
+       in. A row in neither state has an empty mark: no ring, no dot, only the column the titles
+       line up on. The New Objective entry carries none.
      · Ground and text are the card's; hover, keyboard focus and the session the Create modal is
        showing take the entries' own tints, so every pair is one the entries already use. */
   .create-flyout-sessions {
@@ -1268,35 +1289,26 @@
     white-space: nowrap;
     text-overflow: ellipsis;
   }
+  /* (TPT9665) The mark has no look of its own: a row with no state keeps it empty in the first
+     column, centred, so its title lines up with the others'. */
   .create-flyout-session-mark {
     justify-self: center;
-    box-sizing: border-box;
-    width: 8px;
-    height: 8px;
-    border: 1.5px solid currentColor;
-    border-radius: 50%;
-    color: var(--c-text-secondary);
   }
+  /* Planning: an arc of the accent turning in a faint ring of itself. */
   .create-flyout-session[data-state="running"] .create-flyout-session-mark {
+    box-sizing: border-box;
     width: 10px;
     height: 10px;
     border: 2px solid color-mix(in srgb, currentColor 28%, transparent);
+    border-radius: 50%;
     border-top-color: currentColor;
     color: var(--c-primary-text);
     animation: spin 0.8s linear infinite;
   }
-  /* (TPT9629) Ready: the tick the session's tab header shows once its plan is in (.chat-tab-tick,
-     the same glyph from session-tick.js, the same token, weight and size), centred where the
-     ring sits. */
+  /* Ready: the tick the session's tab header shows (.chat-tab-tick) — the same SVG, sized by
+     .session-tick, in the same token — centred where the spinner turns. */
   .create-flyout-session[data-state="ready"] .create-flyout-session-mark {
-    width: auto;
-    height: auto;
-    border: 0;
-    border-radius: 0;
     color: var(--c-success);
-    font-weight: 700;
-    font-size: 0.75rem;
-    line-height: 1;
   }
   .create-flyout-session.is-current,
   .create-flyout-session.is-current:hover,
@@ -1333,11 +1345,10 @@
       outline: 2px solid Highlight;
       outline-offset: -2px;
     }
-    /* A row's mark is its only visible status, so it keeps colours of its own: the plain ring in
-       the button text colour, the spinner arc and the ready dot in Highlight. */
+    /* A row's mark is its only visible status, so it keeps colours of its own: the spinner arc
+       and the tick in Highlight. */
     .create-flyout-session-mark {
       forced-color-adjust: none;
-      color: ButtonText;
     }
     .create-flyout-session[data-state="running"] .create-flyout-session-mark {
       border-color: transparent;
@@ -2205,6 +2216,32 @@
     font-size: 0.85rem;
   }
 
+  /* (TPT9667) The Create row's activity mark in the burger menu, after its text: the Create
+     item's two marks and no other — the planning spinner arc (template.html mobileCreateItemHtml();
+     .session-spinner, its arc in --c-primary-border as on the item) or the ready tick
+     (session-tick.js, sized 1rem by .session-tick, in --c-success). Shapes only: the row is named
+     by its aria-label. Forced colours would close the arc into a ring and turn the tick the text
+     colour, so both keep a colour of their own. */
+  .mobile-menu-mark {
+    display: inline-flex;
+    align-items: center;
+    vertical-align: middle;
+    margin-left: 0.45rem;
+  }
+  .mobile-menu-mark--running .session-spinner { border-top-color: var(--c-primary-border); }
+  .mobile-menu-mark--ready { color: var(--c-success); }
+  @media (forced-colors: active) {
+    .mobile-menu-mark--running .session-spinner {
+      forced-color-adjust: none;
+      border-color: transparent;
+      border-top-color: Highlight;
+    }
+    .mobile-menu-mark--ready {
+      forced-color-adjust: none;
+      color: Highlight;
+    }
+  }
+
   /* (C1462) Wraps zero or more .mobile-menu-item rows — needs its own column flex so those
      buttons stack instead of collapsing to inline-block width. */
   .mobile-objective-tabs { display: flex; flex-direction: column; }
@@ -2649,6 +2686,175 @@
   }
   .status-filter-option:hover .status-filter-count { color: inherit; }
 
+  /* ── Objectives filter multi-checkbox dropdown (TPT9661) — a sibling of .people-filter-wrap and
+     .status-filter-wrap above: the same trigger, mask-image chevron on the wrapper and panel recipe.
+     The panel is wider (an objective's title is the label) and its rows scroll, since a project can
+     hold dozens of objectives. Each row is the checkbox label plus a trailing (i) button OUTSIDE the
+     label, so pressing it opens the task and never toggles the row. A nested objective indents by
+     its --depth. */
+  .objective-filter-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+  }
+  .objective-filter-wrap::after {
+    content: '';
+    position: absolute;
+    right: 0.55rem;
+    top: 50%;
+    width: 8px;
+    height: 5px;
+    transform: translateY(-50%);
+    pointer-events: none;
+    background-color: var(--c-primary-border); /* non-text glyph: 3:1 on the nav bar */
+    -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='5' viewBox='0 0 8 5'%3E%3Cpath d='M1 1L4 4L7 1' fill='none' stroke='%23000' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+            mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='5' viewBox='0 0 8 5'%3E%3Cpath d='M1 1L4 4L7 1' fill='none' stroke='%23000' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    -webkit-mask-repeat: no-repeat;
+            mask-repeat: no-repeat;
+    transition: background-color 0.15s, transform 0.15s;
+  }
+  /* The trigger's hover, not the wrap's: the panel sits inside the wrap, so a row under the pointer
+     would otherwise turn the chevron white on a trigger that is still unfilled. */
+  .objective-filter-wrap.active::after,
+  .objective-filter-wrap:has(.btn-objective-filter:hover)::after { background-color: var(--c-on-primary); }
+  .objective-filter-wrap.open::after { transform: translateY(-50%) rotate(180deg); }
+
+  .btn-objective-filter {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    height: var(--nav-ctl-h);
+    box-sizing: border-box;
+    padding: 0 1.5rem 0 0.7rem;
+    border-radius: 6px;
+    border: 1.5px solid var(--c-primary);
+    background: transparent;
+    color: var(--c-primary-text);
+    font: inherit;
+    font-size: 0.78rem;
+    font-weight: 600;
+    line-height: 1;
+    cursor: pointer;
+    flex-shrink: 0;
+    max-width: 11rem;
+    white-space: nowrap;
+    outline: none;
+    transition: background 0.15s, color 0.15s, border-color 0.15s;
+  }
+  /* The glyph is decorative (the button's title/aria-label name it); the label span takes the
+     ellipsis, as on the People trigger, so the icon is never clipped. */
+  .objective-filter-icon { width: 14px; height: 14px; flex-shrink: 0; }
+  .objective-filter-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .btn-objective-filter:hover { background: var(--c-primary); color: var(--c-on-primary); }
+  .objective-filter-wrap.active .btn-objective-filter {
+    background: var(--c-primary);
+    border-color: var(--c-primary);
+    color: var(--c-on-primary);
+  }
+  .objective-filter-wrap.active .btn-objective-filter:hover {
+    background: var(--c-primary-hover);
+    border-color: var(--c-primary-hover);
+  }
+  .btn-objective-filter:focus-visible {
+    box-shadow: 0 0 0 3px var(--c-primary-light);
+  }
+
+  .objective-filter-dropdown {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    z-index: 120;
+    width: max-content;
+    min-width: 280px;
+    max-width: min(26rem, calc(100vw - 2rem));
+    background: var(--c-bg-card);
+    border: 1px solid var(--c-border);
+    border-radius: 8px;
+    box-shadow: 0 4px 12px var(--c-shadow);
+    padding: 4px;
+  }
+  .objective-filter-dropdown[hidden] { display: none; }
+  .objective-filter-list {
+    max-height: min(60vh, 24rem);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  /* A row lights up under the pointer and under keyboard focus; :has(:focus-visible), not
+     :focus-within, so a checkbox clicked with the mouse does not leave its row lit. */
+  .objective-filter-option {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding-left: calc(var(--depth, 0) * 1rem);
+    border-radius: 6px;
+    transition: background 0.12s, color 0.12s;
+  }
+  .objective-filter-option:hover,
+  .objective-filter-option:has(:focus-visible) {
+    background: var(--c-primary-light);
+    color: var(--c-primary-text);
+  }
+  .objective-filter-pick {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 0.5rem 0.4rem 0.5rem 0.6rem;
+    color: var(--c-text);
+    font-size: 0.85rem;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .objective-filter-option:hover .objective-filter-pick,
+  .objective-filter-option:has(:focus-visible) .objective-filter-pick { color: var(--c-primary-text); }
+  .objective-filter-pick input[type="checkbox"] {
+    accent-color: var(--c-primary);
+    flex-shrink: 0;
+  }
+  .objective-filter-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .objective-filter-count {
+    flex-shrink: 0;
+    margin-left: auto;
+    color: var(--c-text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .objective-filter-option:hover .objective-filter-count,
+  .objective-filter-option:has(:focus-visible) .objective-filter-count { color: inherit; }
+  /* The (i) button: an icon-only control — its circle is part of the glyph — that lights up like
+     the tag/refresh buttons do when hovered. */
+  .objective-filter-info {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 26px;
+    height: 26px;
+    margin-right: 0.3rem;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--c-text-muted);
+    cursor: pointer;
+    outline: none;
+    transition: background 0.12s, color 0.12s;
+  }
+  .objective-filter-option:hover .objective-filter-info,
+  .objective-filter-option:has(:focus-visible) .objective-filter-info { color: var(--c-primary-text); }
+  .objective-filter-info-icon { width: 16px; height: 16px; pointer-events: none; }
+  .objective-filter-info:hover { background: var(--c-primary); color: var(--c-on-primary); }
+  .objective-filter-option:hover .objective-filter-info:hover,
+  .objective-filter-option:has(:focus-visible) .objective-filter-info:hover { color: var(--c-on-primary); }
+  .objective-filter-info:focus-visible { box-shadow: 0 0 0 3px var(--c-primary-light); }
+  .objective-filter-note {
+    padding: 0.55rem 0.6rem;
+    color: var(--c-text-muted);
+    font-size: 0.8rem;
+  }
+  .objective-filter-note[hidden] { display: none; }
+
   /* Search filter visibility (card-level only — tier-level emptiness is .tier--empty, C1578).
      (TPT351) The filter is visibility-only: .search-hidden is the sole rule. .search-match is a
      style-free marker and must never carry layout (max-height, overflow, clamp, ::after) — a
@@ -2804,6 +3010,8 @@
     .top-nav[data-fit~="tabs"] .tag-filter-chips { display: none; }
 
     .top-nav[data-fit~="people"] .people-filter-label { display: none; }
+    /* (TPT9661) The Objectives trigger gives its label up at the same step, leaving the icon. */
+    .top-nav[data-fit~="people"] .objective-filter-label { display: none; }
 
     .top-nav[data-fit~="status"] .nav-tabs > button[data-tab] { width: calc-size(max-content, min(size, 4.6em + 1rem)); }
     .top-nav[data-fit~="status"] .status-filter-wrap {
@@ -3138,7 +3346,14 @@
        mobile. Hide the wide filter controls instead and keep those two reachable.
        (C1407) .people-filter-wrap joins the keep-list — it's now the only mobile
        path to My Tasks/All Tasks scope, not just the old Human toggle it replaced. */
-    .top-nav .search-group > *:not(.btn-board-refresh):not(.status-filter-wrap):not(.people-filter-wrap) { display: none; }
+    .top-nav .search-group > *:not(.btn-board-refresh):not(.status-filter-wrap):not(.people-filter-wrap):not(.objective-filter-wrap.active) { display: none; }
+    /* (TPT9661) Objectives is out of the row like Tags and search — unless a ticked objective is narrowing
+       the board: then its control stays, as an icon alone, so the narrowing is never hidden with nothing
+       there to undo it. */
+    .top-nav .search-group > .objective-filter-wrap.active .objective-filter-label { display: none; }
+    /* Its panel hangs from the control's right edge, which on this bar sits about 3.5rem in from the
+       window's (Reload and the row's padding), so it may be that much narrower than the window. */
+    .objective-filter-dropdown { max-width: min(26rem, calc(100vw - 6rem)); }
     .tier { flex-direction: column; }
     .tier-label {
       writing-mode: horizontal-tb;
@@ -10319,10 +10534,12 @@
     flex-shrink: 0;
   }
   .chat-tab-close:hover { background: var(--c-primary-lighter); color: var(--c-text); }
-  /* (TPT9629) A finished session's tick — its row in the Create flyout draws the same one
-     (.create-flyout-session[data-state="ready"] .create-flyout-session-mark). */
-  .chat-tab-tick { color: var(--c-success); font-weight: 700; font-size: 0.75rem; }
-  .chat-tab-err { color: #ef4444; font-weight: 700; font-size: 0.8rem; }
+  /* (TPT9665) A ready session's tick on its tab header — session-tick.js's SVG, the one its row in
+     the Create flyout draws (.create-flyout-session[data-state="ready"] .create-flyout-session-mark),
+     in the same token. It shows on the selected tab as well: that the plan is in is not news that
+     goes once it was looked at. .session-tick is its size, 1rem, wherever it is drawn. */
+  .chat-tab-tick { display: inline-flex; flex-shrink: 0; color: var(--c-success); }
+  .session-tick { display: block; flex-shrink: 0; width: 1rem; height: 1rem; }
   .chat-tab-spinner {
     display: inline-block;
     width: 10px; height: 10px;
@@ -10333,22 +10550,11 @@
     flex-shrink: 0;
   }
   @keyframes chat-tab-spin { to { transform: rotate(360deg); } }
-  /* (TPT9601) A session whose proposals wait unseen: the dot its row in the left menu's Create
-     flyout shows (.create-flyout-session-mark, ready), on its tab header. The tab on screen never
-     carries it, so its grounds are the modal's own and a resting tab's hover tint; it is a
-     graphic, and --c-success clears 3:1 on both in every palette. */
-  .chat-tab-ready {
-    flex-shrink: 0;
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background-color: var(--c-success);
-  }
   @media (forced-colors: active) {
-    /* Forced colours drop background colours, and the dot is nothing else. */
-    .chat-tab-ready {
+    /* Forced colours repaint the tick's stroke in the text colour; it keeps one of its own. */
+    .chat-tab-tick {
       forced-color-adjust: none;
-      background-color: Highlight;
+      color: Highlight;
     }
   }
   .chat-tab-add {
@@ -12147,6 +12353,9 @@
     max-width: 100%;
     min-width: 0;
     background: var(--c-bg-card);
+    /* (TPT9671) The same ground, for what a preview paints over its scrolled content (the HTML
+       preview's bar). Change both together. */
+    --preview-drawer-ground: var(--c-bg-card);
     color: var(--c-text);
     border-left: 1px solid var(--c-border);
     box-shadow: -10px 0 28px var(--c-shadow);
@@ -12284,11 +12493,15 @@
   }
 
   .preview-drawer-panel {
+    /* The side padding, which a source's marked lines (.file-preview-line-mark) run out into, and
+       the top one, which the HTML preview's bar (.file-preview-html-bar) takes in. */
+    --preview-drawer-panel-pad-x: 1.15rem;
+    --preview-drawer-panel-pad-top: 1rem;
     flex: 1 1 auto;
     min-height: 0;
     overflow: auto;
     overscroll-behavior: contain;
-    padding: 1rem 1.15rem 1.25rem;
+    padding: var(--preview-drawer-panel-pad-top) var(--preview-drawer-panel-pad-x) 1.25rem;
     font-size: 0.88rem;
     line-height: 1.55;
     overflow-wrap: anywhere;
@@ -12301,14 +12514,46 @@
     width: max-content;
     font: 0.85rem/1.5 ui-monospace, monospace;
     white-space: pre;
+    /* (TPT9670) At least the panel's width, so marked lines run its full width; its own stacking
+       context, so the band paints under the text and over the drawer ground. */
+    position: relative;
+    isolation: isolate;
+    min-width: 100%;
   }
   .file-preview-source code { font: inherit; }
   .file-preview-gutter {
     user-select: none;
-    color: var(--c-text-muted);
+    /* (TPT9670) The comment ink: 4.5:1 on the drawer grounds and on marked lines alike. */
+    color: var(--c-code-comment);
     text-align: right;
     border-right: 1px solid var(--c-border);
     padding-right: 0.75em;
+  }
+  /* (TPT9670) The source lines a chat link cites (`#L12-L20`, highlightFileLines() in
+     chat-file-preview.js): one band behind the gutter and the code, from just before the line
+     numbers to the panel's far edge, a bar on its left edge. Its top and height count lines in
+     `lh`, the line box the text itself takes, so the band stays on its lines however deep in a
+     long file they are. The bar sits clear of the digits and of the drawer's resize grip. */
+  .file-preview-line-mark {
+    position: absolute;
+    z-index: -1;
+    inset-inline: -0.5rem calc(-1 * var(--preview-drawer-panel-pad-x, 0px));
+    top: calc((var(--file-preview-mark-start, 1) - 1) * 1lh);
+    height: calc(var(--file-preview-mark-lines, 1) * 1lh);
+    background: var(--c-line-mark);
+    box-shadow: inset 3px 0 var(--c-line-mark-edge);
+    pointer-events: none;
+  }
+  /* Forced colours drop the tint and the shadow: the band keeps the system highlight as its bar
+     and a frame, and the text keeps the system text colour on the system ground. */
+  @media (forced-colors: active) {
+    .file-preview-line-mark {
+      forced-color-adjust: none;
+      background: transparent;
+      box-shadow: inset 4px 0 Highlight;
+      outline: 1px solid Highlight;
+      outline-offset: -1px;
+    }
   }
 
   /* (TPT9605) Syntax colours: highlight.js scopes (syntax-highlight.js) on the --c-code-* tokens
@@ -12351,6 +12596,138 @@
   .file-preview-source .hljs-deletion { background-color: var(--c-diff-del-bg); }
   .file-preview-image { display: block; max-width: 100%; max-height: 100%; object-fit: contain; margin-inline: auto; }
   .file-preview-pdf { width: 100%; height: 100%; border: 0; }
+
+  /* (TPT9671) An HTML file (htmlPreview(), preview-renderers.js): a bar with the Rendered / Source
+     switch over the page in a sandboxed frame, which fills the panel, or over the numbered source,
+     which the panel scrolls. The bar takes in the panel's top and side padding and sticks to the
+     panel's top and left edges, so the switch keeps its place while the source scrolls under the
+     bar in either direction; it paints the drawer's ground. A sticky box keeps its offsets inside
+     the scroller's padding, so the bar's are that padding, negated. The panel is its size
+     container: the bar is as wide as the panel's visible box, however wide the source runs. */
+  .preview-drawer-panel:has(> .file-preview-html) { container-type: inline-size; }
+  .file-preview-html {
+    --file-preview-html-pad-x: var(--preview-drawer-panel-pad-x, 0px);
+    --file-preview-html-pad-top: var(--preview-drawer-panel-pad-top, 0px);
+    min-width: 100%;
+  }
+  .file-preview-html[data-view="rendered"] {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+  }
+  .file-preview-html[data-view="source"] { width: max-content; }
+  .file-preview-html[data-view="rendered"] > .file-preview-source,
+  .file-preview-html[data-view="source"] > .file-preview-html-frame,
+  .file-preview-html[data-view="source"] .file-preview-html-note { display: none; }
+  .file-preview-html-bar {
+    position: sticky;
+    top: calc(-1 * var(--file-preview-html-pad-top));
+    left: calc(-1 * var(--file-preview-html-pad-x));
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    flex: none;
+    box-sizing: border-box;
+    width: calc(100cqw + 2 * var(--file-preview-html-pad-x));
+    margin: calc(-1 * var(--file-preview-html-pad-top)) calc(-1 * var(--file-preview-html-pad-x)) 0;
+    padding: var(--file-preview-html-pad-top) var(--file-preview-html-pad-x) 0.6rem;
+    background: var(--preview-drawer-ground, var(--c-bg-card));
+  }
+  .file-preview-html > [data-viewer-message] { margin: 0 0 0.6rem; }
+  /* The switch: the app's segmented control (.sprint-order), sized for the drawer. The track takes
+     the card colour, on which the muted label keeps 4.5:1 in every palette. */
+  .file-preview-views {
+    display: inline-flex;
+    flex: none;
+    gap: 2px;
+    padding: 2px;
+    box-sizing: border-box;
+    border: 1.5px solid var(--c-border-input);
+    border-radius: 8px;
+    background: var(--c-bg-card);
+  }
+  .file-preview-view {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 24px;
+    padding: 0 10px 0 8px;
+    box-sizing: border-box;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--c-text-muted);
+    font-family: inherit;
+    font-size: 0.78rem;
+    font-weight: 600;
+    line-height: 1.2;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s, box-shadow 0.15s;
+  }
+  .file-preview-view svg { width: 14px; height: 14px; flex-shrink: 0; }
+  .file-preview-view:hover:not([aria-pressed="true"]) {
+    color: var(--c-text);
+    background: var(--c-primary-lighter);
+  }
+  .file-preview-view[aria-pressed="true"] {
+    background: var(--c-primary-light);
+    color: var(--c-primary-text);
+    box-shadow: inset 0 0 0 1px var(--c-primary-border);
+    cursor: default;
+  }
+  .file-preview-view:focus-visible {
+    outline: 2px solid var(--c-primary-border);
+    outline-offset: 1px;
+  }
+  /* Beside the page only: why its scripts do nothing and its linked files are missing. The comment
+     ink, which keeps 4.5:1 on both drawer grounds. A narrow drawer cuts it short; its title keeps
+     the whole of it. */
+  .file-preview-html-note {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    margin-inline-start: auto;
+    color: var(--c-code-comment);
+    font-size: 0.75rem;
+    line-height: 1.3;
+  }
+  .file-preview-html-note svg { width: 13px; height: 13px; flex-shrink: 0; }
+  .file-preview-html-note > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* A drawer too narrow for its words keeps the shield: its title and the frame's description
+     still say them. */
+  @container (max-width: 26rem) {
+    .file-preview-html-note > span { display: none; }
+  }
+  /* The page on its own sheet: as in a browser tab, a page that sets no colours of its own draws
+     dark text on white, so the frame keeps the light scheme in every palette. A page that asks
+     for a dark scheme gets one. Tall enough to read in a short window, where the panel scrolls.
+     Keyboard focus lands on the page's own root (renderedPageSource()), which draws its own focus
+     ring inside the frame's edge: the frame element never matches :focus. */
+  .file-preview-html-frame {
+    flex: 1 1 auto;
+    min-height: 14rem;
+    width: 100%;
+    box-sizing: border-box;
+    border: 1px solid var(--c-border);
+    border-radius: 8px;
+    color-scheme: light;
+    background: Canvas;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .file-preview-view { transition: none; }
+  }
+  /* Forced colours: the view in force takes the system highlight, as the sprint order does. */
+  @media (forced-colors: active) {
+    .file-preview-view[aria-pressed="true"] {
+      forced-color-adjust: none;
+      background: Highlight;
+      color: HighlightText;
+      box-shadow: none;
+    }
+  }
 
   .preview-drawer-panel:focus-visible { outline: 2px solid var(--c-primary-border); outline-offset: -2px; }
 
@@ -12456,7 +12833,7 @@
   /* The window's transcript sits on the card surface, so there the drawer takes the page
      surface: the document reads as its own pane in every palette, not only where --c-border
      shows. (In the workspace pane the transcript is on the page surface and the drawer on card.) */
-  .task-chat-modal .preview-drawer { background: var(--c-bg); }
+  .task-chat-modal .preview-drawer { background: var(--c-bg); --preview-drawer-ground: var(--c-bg); }
 
   .task-chat-panel--with-drawer > .task-chat-header { grid-column: 1 / -1; grid-row: 1; }
   .task-chat-panel--with-drawer > .task-chat-scroll { grid-column: 1; grid-row: 2; }
@@ -16009,7 +16386,10 @@ body.left-nav-collapsed .modal-desc-reader { left: 56px; }
   .status-filter-wrap:hover::after,
   .people-filter-wrap::after,
   .people-filter-wrap.active::after,
-  .people-filter-wrap:hover::after { background-color: ButtonText; }
+  .people-filter-wrap:hover::after,
+  .objective-filter-wrap::after,
+  .objective-filter-wrap.active::after,
+  .objective-filter-wrap:has(.btn-objective-filter:hover)::after { background-color: ButtonText; }
 }
 
 /* (TPT9511) Forced colours compute the Task Edit field controls' gradient chevron (.modal-field-control)

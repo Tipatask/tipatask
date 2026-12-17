@@ -9,7 +9,7 @@ import { attachOriginalSpecPayload, getOriginalSpec } from './objective-spec-pay
 import { missingSourceRefsBlock } from '../server/spec-comment.js';
 import { attachNewTagsPayload } from './objective-new-tags.js';
 import { resolveOriginPlan, attachSplitOriginPayload } from './objective-origin-task.js';
-import { shouldCreateObjectiveParent } from './objective-parent-task.js';
+import { shouldCreateObjectiveParent, buildObjectiveParentTask, insertObjectiveParent, newObjectiveParentClientId } from './objective-parent-task.js';
 import { buildUsedIds, upsertTaskEntry, parseObjectiveResult } from './utils.js';
 import { normalizeSingleItemList } from './description-list.js';
 import { previewOriginSingleTarget, outOfSubtreeModifiedIndexes } from './objective-origin-task.js';
@@ -26,8 +26,9 @@ const source = fs.readFileSync(new URL('./chat-task-preview.js', import.meta.url
 
 // Run both real client save paths through the real resolve and persistence handlers.
 // Provider output is parsed exactly as it is after a handoff; only external IO is stubbed.
-async function savePriorityProposals(provider, bulk, proposals) {
+async function savePriorityProposals(provider, bulk, proposals, { remapParent = false } = {}) {
   let persisted;
+  const puts = [];
   const existing = [
     { id: 'TPT1', category: 'CODING', status: 'pending', priority: 400 },
     { id: 'TPT2', category: 'CODING', status: 'in_progress', priority: 423 },
@@ -38,7 +39,9 @@ async function savePriorityProposals(provider, bulk, proposals) {
     async createSprint() { assert.fail('all required sprints already exist'); },
     async overwriteRawWithRemap(body) {
       persisted = JSON.parse(body.match(/```json\s*\n([\s\S]*?)```/)[1]);
-      return new Map();
+      puts.push(persisted);
+      // The API reserves a real key for the parent and answers with the remap the client memoizes.
+      return new Map(remapParent ? persisted.tasks.filter(t => t.isObjective).map(t => [t.id, 'TPT90']) : []);
     },
   };
   const handler = createHttpHandler(new Map(), () => backend);
@@ -53,7 +56,7 @@ async function savePriorityProposals(provider, bulk, proposals) {
     document: { getElementById: () => ({ addEventListener: (event, fn) => { listeners[event] = fn; } }) },
     attachOriginalSpecPayload, getOriginalSpec, missingSourceRefsBlock, getLocale: () => 'en', attachNewTagsPayload, resolveOriginPlan, attachSplitOriginPayload,
     previewOriginSingleTarget, outOfSubtreeModifiedIndexes, reconcileModifiedCards, normalizeSingleItemList,
-    shouldCreateObjectiveParent, buildUsedIds, upsertTaskEntry, getObjectiveGroupingEnabled: () => false,
+    shouldCreateObjectiveParent, buildObjectiveParentTask, insertObjectiveParent, newObjectiveParentClientId, buildUsedIds, upsertTaskEntry,
     projectHeader: () => ({}), isStartName: status => status === 'pending', startName: () => 'pending', loadStatuses: async () => [],
     captureCardEdits() {}, syncObjectiveStage() {}, noteObjectiveSaved() {}, setCardState() {}, showSavingIndicator() {}, hideSavingIndicator() {}, showSaveToast() {}, saveChatState() {},
     discardUnsavedProposals() {}, cleanupChat() {}, repaintAfterSavedChatClosed() {},
@@ -76,7 +79,7 @@ async function savePriorityProposals(provider, bulk, proposals) {
   }
   assert.deepEqual(errors, []);
   assert.ok(persisted, 'save must reach persistence');
-  return persisted;
+  return Object.assign(persisted, { puts });
 }
 
 for (const provider of ['claude', 'codex', 'gemini', 'pi']) {
@@ -106,8 +109,39 @@ for (const provider of ['claude', 'codex', 'gemini', 'pi']) {
       { id: 'TPT5', title: 'Optional workflow suggestion', priority: 0, tags: ['tt-performance-suggestions'] },
       { id: 'TPT6', title: 'Explicit Backlog request', priority: 0, _stepPinned: true },
     ].map(task => ({ type: 'new', task: { category: 'CODING', status: 'pending', ...task } }));
-    const result = await savePriorityProposals(provider, true, proposals);
+    const result = await savePriorityProposals(provider, true, proposals, { remapParent: true });
     assert.deepEqual(result.tasks.filter(t => ['TPT3', 'TPT4', 'TPT5', 'TPT6'].includes(t.id)).map(t => t.priority), [423, 424, 0, 0]);
+    // (TPT9662) Four new tasks are always saved under one parent task — no project setting turns it off.
+    const parent = result.tasks.find(t => t.isObjective);
+    assert.ok(parent, 'a 2+ task batch gets a parent task');
+    assert.deepEqual(result.tasks.filter(t => t.parentId === parent.id).map(t => t.id).sort(), ['TPT3', 'TPT4', 'TPT5', 'TPT6']);
+  });
+
+  // (TPT9662) The single-card Accept path: the first accepted card of a 2+ task proposal creates the
+  // parent, the real key the API reserved for it is memoized, and every later Accept joins it.
+  test(`${provider} Accept of a 2+ task proposal creates one parent that later cards join`, async () => {
+    const proposals = [
+      { id: 'TPT3', title: 'First task', priority: 423 },
+      { id: 'TPT4', title: 'Second task', priority: 424 },
+      { id: 'TPT5', title: 'Third task', priority: 424 },
+    ].map(task => ({ type: 'new', task: { category: 'CODING', status: 'pending', ...task } }));
+    const result = await savePriorityProposals(provider, false, proposals, { remapParent: true });
+    assert.equal(result.puts.length, 3, 'one save per accepted card');
+    const [first, second, third] = result.puts;
+    const parent = first.tasks.find(t => t.isObjective);
+    assert.ok(parent, 'the first Accept saves the parent task');
+    assert.equal(first.tasks.find(t => t.id === 'TPT3').parentId, parent.id);
+    for (const [put, id] of [[second, 'TPT4'], [third, 'TPT5']]) {
+      assert.equal(put.tasks.some(t => t.isObjective), false, `${id}: no second parent`);
+      assert.equal(put.tasks.find(t => t.id === id).parentId, 'TPT90', `${id} joins the memoized parent`);
+    }
+  });
+
+  test(`${provider} Save Tasks of a single new task creates no parent`, async () => {
+    const proposals = [{ type: 'new', task: { id: 'TPT3', title: 'Only task', category: 'CODING', status: 'pending', priority: 423 } }];
+    const result = await savePriorityProposals(provider, true, proposals);
+    assert.equal(result.tasks.some(t => t.isObjective), false);
+    assert.equal(result.tasks.find(t => t.id === 'TPT3').parentId, undefined);
   });
 }
 
@@ -132,7 +166,6 @@ for (const provider of ['claude', 'codex', 'gemini', 'pi']) {
         state: { chatState: { providerType: provider, messages: [{ role: 'user', content: 'Improve product search' }] } },
         attachOriginalSpecPayload, getOriginalSpec, missingSourceRefsBlock, getLocale: () => 'en', attachNewTagsPayload, resolveOriginPlan, attachSplitOriginPayload,
         shouldCreateObjectiveParent, buildUsedIds, upsertTaskEntry,
-        getObjectiveGroupingEnabled: () => false,
         projectHeader: () => ({}), isStartName: status => status === 'pending', startName: () => 'pending',
         async fetchWithRetry(url, options) {
           if (url.startsWith('./TODO.md')) return { ok: true, text: async () => '```json\n{"tasks":[]}\n```' };
@@ -170,7 +203,6 @@ async function saveSingleCard(backend) {
     state: { chatState: { providerType: 'claude', messages: [{ role: 'user', content: 'Improve product search' }] } },
     attachOriginalSpecPayload, getOriginalSpec, missingSourceRefsBlock, getLocale: () => 'en', attachNewTagsPayload, resolveOriginPlan, attachSplitOriginPayload,
     shouldCreateObjectiveParent, buildUsedIds, upsertTaskEntry,
-    getObjectiveGroupingEnabled: () => false,
     projectHeader: () => ({}), isStartName: status => status === 'pending', startName: () => 'pending',
     async fetchWithRetry(url, options) {
       if (url.startsWith('./TODO.md')) return { ok: true, text: async () => '```json\n{"tasks":[]}\n```' };

@@ -39,9 +39,8 @@ import { userMessageHtml } from './task-chat-model.js';
 import { requestPermission, notify, clearDebounce, objectiveTag, isNotifyEnabled } from './notifications.js';
 import { pushNotification, dismissNotification } from './notification-center.js';
 import { attachAudioRecorder, matchesVoiceShortcut, resolveVoiceTarget } from './audio-recorder.js';
-import { getObjectiveGroupingEnabled } from './group-label.js';
 import { buildInitialAcceptedMask } from './objective-origin-task.js';
-import { SESSION_TICK } from './session-tick.js'; // (TPT9629) the tick a session row in the Create flyout shows too
+import { SESSION_TICK } from './session-tick.js'; // (TPT9629/TPT9665) the SVG tick a session row in the Create flyout shows too
 import { draftRelationshipForSave, draftRelationshipNeedsLegacyFallback, restoreDraftRelationship } from './chat-draft-metadata.js';
 import { collectDiscussingKeys, collectLockIntents, sameKeySet, sameIntentMap } from './discuss-lock.js';
 import { shouldRefreshProviders, providersUnhealthy, providersSignature, PROVIDERS_RETRY_DELAY_MS } from './objective-providers-refresh.js';
@@ -1024,17 +1023,19 @@ async function _abortTab(tabId) {
   } catch {}
 }
 
-// (TPT9601) The mark a session tab's header carries, for that session alone — the rule its row in
-// the left menu's Create flyout follows (template.html getObjectiveSessions()): 'running' while its
-// turn streams; 'ready' while its proposals wait unseen, which the tab on screen never is, its
-// proposals being in view; else how its last turn ended ('error' | 'done'). '' for a tab that was
-// not submitted.
-function tabMark(tab) {
+// (TPT9665) The mark a session's tab header carries, for that session alone — and the one rule its
+// row in the left menu's Create flyout follows, because template.html getObjectiveSessions() asks
+// this function. Two marks and no other:
+//   'running' — its turn streams;
+//   'ready'   — its plan is in: its last turn finished, or it holds proposals. Looked at or not,
+//               on screen or not — the mark says the plan exists, not that it is new;
+//   ''        — everything else: a prompt nobody submitted, a chat with nothing yet, a turn that
+//               failed and left no proposals.
+// It reads the tab alone, so every route that paints a tab or a row reaches the same answer.
+export function tabMark(tab) {
   const messages = (tab.chatState && tab.chatState.messages) || [];
   if (tab.status === 'streaming' || messages.some(m => m.streaming)) return 'running';
-  const onScreen = state.activeTab === 'objective' && tab.tabId === state.activeTabId;
-  if (tab.chatState && !onScreen && !tab.chatState.tickSeen && messages.some(m => m.cards && m.cards.length > 0)) return 'ready';
-  return tab.status === 'error' || tab.status === 'done' ? tab.status : '';
+  return tab.status === 'done' || messages.some(m => m.cards && m.cards.length > 0) ? 'ready' : '';
 }
 
 function _buildTabBarInnerHtml() {
@@ -1042,13 +1043,11 @@ function _buildTabBarInnerHtml() {
   const tabs = state.tabsState.map(tab => {
     const isActive = tab.tabId === state.activeTabId;
     const mark = tabMark(tab);
-    // The spinner and the ready dot are shapes with no text: each is named in the words its
-    // flyout row uses, as a tooltip and for assistive technology.
+    // The spinner and the tick are shapes with no text: each is named in the words its flyout row
+    // uses, as a tooltip and for assistive technology.
     const named = key => ` role="img" aria-label="${escapeAttr(t(key))}" title="${escapeAttr(t(key))}"`;
     const icon = mark === 'running' ? `<span class="chat-tab-spinner"${named('nav.createFlyoutPlanning')}></span>`
-      : mark === 'ready' ? `<span class="chat-tab-ready"${named('nav.createFlyoutReady')}></span>`
-      : mark === 'done' ? `<span class="chat-tab-tick">${SESSION_TICK}</span>`
-      : mark === 'error' ? '<span class="chat-tab-err">!</span>'
+      : mark === 'ready' ? `<span class="chat-tab-tick"${named('nav.createFlyoutReady')}>${SESSION_TICK}</span>`
       : '';
     return `<button class="chat-tab${isActive ? ' chat-tab--active' : ''}" data-tab-id="${escapeAttr(tab.tabId)}">${icon}<span class="chat-tab-title">${escapeAttr(tabDisplayTitle(tab))}</span><span class="chat-tab-close" data-close-tab-id="${escapeAttr(tab.tabId)}" title="${escapeAttr(t('chat.tab.close'))}">&#x2715;</span></button>`;
   }).join('');
@@ -1094,7 +1093,7 @@ function renderTabBarOnly() {
   template.innerHTML = _buildTabBarInnerHtml();
   const key = node => node.dataset.tabId || node.id;
   const existing = new Map([...bar.children].map(node => [key(node), node]));
-  const iconSelector = '.chat-tab-spinner, .chat-tab-ready, .chat-tab-tick, .chat-tab-err';
+  const iconSelector = '.chat-tab-spinner, .chat-tab-tick';
   for (const [index, next] of [...template.content.children].entries()) {
     const current = existing.get(key(next));
     const node = current || next;
@@ -2431,7 +2430,7 @@ function bindObjectiveMessageFiles(messages, viewer) {
 // (TPT9601) The session the objective view has just painted is on screen, so its proposals count
 // as seen — by whichever route it got there: its tab, its row in the Create flyout, its "Objective
 // complete" card, the tab a closed or saved session handed the view to, a chat restored at start.
-// A session's ready mark (its tab header, its flyout row, the Create item's dot) therefore never
+// A session's ready mark (its tab header, its flyout row, the Create item's tick) therefore never
 // comes back for proposals that were in view.
 function markShownSessionSeen() {
   if (state.activeTab === 'objective' && state.chatState) state.chatState.tickSeen = true;
@@ -2584,7 +2583,7 @@ export function attachChatHandlers() {
         // (TPT254) text is '' only on a blank split kickoff (the guard above rejects every
         // other blank send). The nudge goes into the prompt body alone; startChat() already
         // stored userText '' so the transcript and originalUserText stay empty.
-        const { systemPrompt, userPrompt } = buildObjectivePrompt(text || BLANK_SUBTASK_BRIEF, null, null, { groupingEnabled: getObjectiveGroupingEnabled(), originTaskKey: sendingChat?.originTaskKey });
+        const { systemPrompt, userPrompt } = buildObjectivePrompt(text || BLANK_SUBTASK_BRIEF, null, null, { originTaskKey: sendingChat?.originTaskKey });
         const buildPromptMs = Date.now() - buildStart;
         const clientTiming = { buildPromptMs };
 
@@ -2741,7 +2740,7 @@ export function attachChatHandlers() {
         closeConsoleIfOpen();
         keepTabSelection(getActiveTab(), state.chatState);
         clearActiveTab();
-        const { systemPrompt: wsClosed_sp, userPrompt: wsClosed_up } = buildObjectivePrompt(originalText, null, null, { groupingEnabled: getObjectiveGroupingEnabled(), originTaskKey: tabOriginTaskKey() });
+        const { systemPrompt: wsClosed_sp, userPrompt: wsClosed_up } = buildObjectivePrompt(originalText, null, null, { originTaskKey: tabOriginTaskKey() });
         startChat(wsClosed_up, originalText, wsClosed_sp);
       }
     });
@@ -3371,7 +3370,7 @@ export function connectObjectiveWS(taskId, prompt, opts) {
             if (isActiveTab) state.activeTabId = freshId;
           }
           if (isActiveTab) state.chatState = null;
-          const { systemPrompt: retry_sp, userPrompt: retry_up } = buildObjectivePrompt(originalText, null, null, { groupingEnabled: getObjectiveGroupingEnabled(), originTaskKey: tabOriginTaskKey() });
+          const { systemPrompt: retry_sp, userPrompt: retry_up } = buildObjectivePrompt(originalText, null, null, { originTaskKey: tabOriginTaskKey() });
           startChat(retry_up, originalText, retry_sp);
           if (state.chatState) state.chatState.autoRetryCount = autoRetryCount;
         }
@@ -3775,7 +3774,7 @@ export async function sendChatMessage(userText) {
   const { systemPrompt: fbSystemPrompt, userPrompt: fbUserPrompt } = buildObjectivePrompt(
     originalText,
     unsavedCards.length > 0 ? unsavedCards : null, userText,
-    { groupingEnabled: getObjectiveGroupingEnabled(), originTaskKey: tabOriginTaskKey() }
+    { originTaskKey: tabOriginTaskKey() }
   );
   startChat(fbUserPrompt, userText, fbSystemPrompt);
 }
@@ -3817,7 +3816,7 @@ window.addEventListener('auth:refreshed', () => {
       syncChatHistoryMeta(cs);
       ws.send(JSON.stringify({ type: 'restart', ...rehashPayload(cs), tabId: cs.taskId, ...objectiveSelectionFields(cs) }));
     } else {
-      const { systemPrompt: rs_sp, userPrompt: rs_up } = buildObjectivePrompt(originalText, null, null, { groupingEnabled: getObjectiveGroupingEnabled(), originTaskKey: tabOriginTaskKey() });
+      const { systemPrompt: rs_sp, userPrompt: rs_up } = buildObjectivePrompt(originalText, null, null, { originTaskKey: tabOriginTaskKey() });
       const wasActiveTab = state.activeTabId === tab.tabId;
       if (wasActiveTab) state.chatState = null;
       keepTabSelection(tab, cs);

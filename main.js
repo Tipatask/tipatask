@@ -85,6 +85,7 @@ const { registerFirstOpenPromptIpc } = require('./main/first-open-prompt');
 // os-permissions.js has no electron import or module-scope I/O.
 const { requestStartupPermissions } = require('./main/os-permissions');
 const { resolveAppVersion } = require('./src/server/app-version');
+const { splashThemeFor } = require('./main/splash-theme');
 const { ensureBundleSignatureHealthy } = require('./src/server/bundle-signature');
 // (C1355) Duplicate-LaunchServices-claimant self-heal — see ls-registration.js's header comment.
 const { ensureLaunchServicesHealthy, repairRegistrationWithVerification } = require('./src/server/ls-registration');
@@ -2562,16 +2563,14 @@ function createSplashWindow() {
   });
   // assets/** ships inside app.asar (package.json build.files) and loadFile reads
   // through Electron's asar shim, so this resolves in dev and packaged builds.
-  // TPT398: version travels as a `?v=` query (the splash has no preload). resolveAppVersion()
-  // never throws; '' → no query → splash renders the copyright alone.
+  // The splash has no preload. Pass the theme even when the version is unavailable.
   const splashVersion = resolveAppVersion({
     getVersion: () => app.getVersion(),
     readPackageVersion: () => require('./package.json').version,
   });
-  splashWindow.loadFile(
-    path.join(__dirname, 'assets', 'splash.html'),
-    splashVersion ? { query: { v: splashVersion } } : undefined
-  );
+  const query = { theme: splashThemeFor(new Date()) };
+  if (splashVersion) query.v = splashVersion;
+  splashWindow.loadFile(path.join(__dirname, 'assets', 'splash.html'), { query });
   splashWindow.on('closed', () => { splashWindow = null; });
 
   // Safety net: the splash is frameless with no close button. Never strand it if

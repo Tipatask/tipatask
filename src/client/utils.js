@@ -1033,19 +1033,16 @@ export function parseObjectiveResult(rawContent) {
   return proposals;
 }
 
-// opts.groupingEnabled (C1558) — projects.use_objective_grouping, default true. Threaded
-// straight to buildObjectiveSystemPrompt(); the default keeps the systemPrompt byte-identical
-// to pre-C1558 output so the --append-system-prompt cache prefix never churns for the common
-// case. chat-ui.js is the only caller and passes getObjectiveGroupingEnabled() (group-label.js).
-// opts.originTaskKey (C1559) — same no-churn contract, threaded straight through. chat-ui.js
-// passes tabOriginTaskKey() (the active TAB's own captured key, never state.chatState directly
-// — see chat-ui.js's buildObjectivePrompt() call sites for why that distinction matters after
-// a WS-restart clearActiveTab()).
+// opts.originTaskKey (C1559) — threaded straight to buildObjectiveSystemPrompt(); omitting it
+// keeps the systemPrompt byte-identical, so the --append-system-prompt cache prefix never churns
+// for the common case. chat-ui.js passes tabOriginTaskKey() (the active TAB's own captured key,
+// never state.chatState directly — see chat-ui.js's buildObjectivePrompt() call sites for why
+// that distinction matters after a WS-restart clearActiveTab()).
 // (TPT254) Prompt body substituted for a blank subtask kickoff. Payload only — it never
 // becomes originalUserText, a transcript bubble, or an Objective History recipe.
 export const BLANK_SUBTASK_BRIEF = 'Split this task into subtasks.';
 
-export function buildObjectivePrompt(userText, existingChanges, feedbackText, { groupingEnabled = true, originTaskKey = null } = {}) {
+export function buildObjectivePrompt(userText, existingChanges, feedbackText, { originTaskKey = null } = {}) {
   let userPrompt;
   if (existingChanges && feedbackText) {
     userPrompt = `Objective from the user:\n\n${userText}\n\n---\n\nPrevious task proposals (to revise):\n\n\`\`\`json\n${JSON.stringify({ changes: existingChanges }, null, 2)}\n\`\`\`\n\nUser feedback on previous proposals:\n\n${feedbackText}\n\nPlease revise the proposals above based on this feedback. Re-run the READ-ONLY WORKFLOW only for tags/files not already consulted in this session. Reuse the task keys already reserved for previously-proposed tasks you are carrying over; call reserve_task_keys only for genuinely new tasks this revision introduces. For every carried-over "modified" card, DESCRIPTION PRESERVATION still applies: start from the description in its previous proposal above and apply ONLY the change this feedback asks for — keep every requirement, @path, function name and verification check it already holds unless the feedback explicitly removes it. A carried-over "modified" card with no \`description\` in its previous proposal (tags-only, priority-only, dependencies-only) stays description-less unless this feedback asks to change its description — then load the full current description first. Do NOT Edit/Write files. Output the complete updated task list.`;
@@ -1054,7 +1051,7 @@ export function buildObjectivePrompt(userText, existingChanges, feedbackText, { 
   }
 
   return { systemPrompt: buildObjectiveSystemPrompt({
-    groupingEnabled, originTaskKey, names: statusNames(), active: activeNames(),
+    originTaskKey, names: statusNames(), active: activeNames(),
     roles: { start: startName(), in_progress: inProgressName(), complete: completeName(), canceled: canceledName() },
   }), userPrompt };
 }

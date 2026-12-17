@@ -21,7 +21,7 @@ import { discardUnsavedProposals, isMessageFullyResolved } from './chat-finalize
 // Aliased: `t` is already used locally in this file for "the card's task object"
 // (renderCardHtml's renderCard() closure) — importing i18n's t() under its own name would shadow.
 import { t as translate, tc, getLocale } from './i18n.js';
-import { groupTitle, groupNoun, getObjectiveGroupingEnabled } from './group-label.js';
+import { groupTitle, groupNoun } from './group-label.js';
 import { countPendingSubtaskCards } from './subtask-preview.js';
 import { normalizeSingleItemList } from './description-list.js';
 import { noteObjectiveSaved } from './objective-stage.js';
@@ -996,7 +996,7 @@ export function attachCardHandlers() {
               // Reuse this chat's already-created/reused parent for a later save in the
               // same chat, or (C1559) the origin task itself.
               for (const t of newCardTasks) t.parentId = memoKey;
-            } else if (shouldCreateObjectiveParent(cs, proposedNewCount, { groupingEnabled: getObjectiveGroupingEnabled() })) {
+            } else if (shouldCreateObjectiveParent(cs, proposedNewCount)) {
               objectiveParent = buildObjectiveParentTask(cs, {
                 id: newObjectiveParentClientId(Date.now(), usedIds),
                 status: startName(),
@@ -1320,7 +1320,7 @@ export async function saveTaskChange(change, { msg } = {}) {
       const memoKey = cs.objectiveParentKey || originParentKey;
       if (memoKey) {
         change.task.parentId = memoKey;
-      } else if (shouldCreateObjectiveParent(cs, proposedNewCount, { groupingEnabled: getObjectiveGroupingEnabled() })) {
+      } else if (shouldCreateObjectiveParent(cs, proposedNewCount)) {
         objectiveParent = buildObjectiveParentTask(cs, {
           id: newObjectiveParentClientId(),
           status: startName(),

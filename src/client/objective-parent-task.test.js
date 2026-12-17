@@ -196,16 +196,27 @@ test('shouldCreateObjectiveParent: true when two or more tasks are proposed', ()
   assert.equal(shouldCreateObjectiveParent({}, 2), true);
 });
 
-test('shouldCreateObjectiveParent: opts default (omitted) still creates a parent at count 2 (C1558)', () => {
-  assert.equal(shouldCreateObjectiveParent({}, 2, {}), true);
+test('shouldCreateObjectiveParent: always true for many new tasks — there is no project setting that turns the parent off (TPT9662)', () => {
+  assert.equal(shouldCreateObjectiveParent({}, 5), true);
+  assert.equal(shouldCreateObjectiveParent({}, 12), true);
 });
 
-test('shouldCreateObjectiveParent: false when grouping is disabled, even with many new tasks (C1558)', () => {
-  assert.equal(shouldCreateObjectiveParent({}, 5, { groupingEnabled: false }), false);
+test('shouldCreateObjectiveParent: false in subtask mode, even with many new tasks', () => {
+  assert.equal(shouldCreateObjectiveParent({ parentTaskKey: 'C5' }, 5), false);
 });
 
-test('shouldCreateObjectiveParent: grouping disabled still yields false in subtask mode (C1558)', () => {
-  assert.equal(shouldCreateObjectiveParent({ parentTaskKey: 'C5' }, 5, { groupingEnabled: false }), false);
+test('shouldCreateObjectiveParent: false once this chat already created or reused a parent', () => {
+  assert.equal(shouldCreateObjectiveParent({ objectiveParentKey: 'C9' }, 5), false);
+});
+
+test('shouldCreateObjectiveParent: false without a chat state', () => {
+  assert.equal(shouldCreateObjectiveParent(null, 5), false);
+  assert.equal(shouldCreateObjectiveParent(undefined, 5), false);
+});
+
+test('shouldCreateObjectiveParent: a non-numeric count never creates a parent', () => {
+  assert.equal(shouldCreateObjectiveParent({}, undefined), false);
+  assert.equal(shouldCreateObjectiveParent({}, 'many'), false);
 });
 
 // ── newObjectiveParentClientId ──

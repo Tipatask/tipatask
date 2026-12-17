@@ -291,12 +291,14 @@ test('New Objective with every tab holding a session and no room for one more: a
   }
 });
 
-// (TPT9601) Each session tab's header carries its own session's mark: the spinner while its turn
-// streams, the ready dot while its proposals wait unseen, else how its last turn ended.
+// (TPT9665) Each session tab's header carries its own session's mark, and there are two: the
+// spinner while its turn streams and the tick once its plan is in — its last turn finished, or it
+// holds proposals, looked at or not. Nothing else: no dot, and no "!" for a failed turn.
 
-// The mark each tab of the rendered tab bar carries, by tab id ('' = none).
+// The mark each tab of the rendered tab bar carries, by tab id ('' = none). The tick is an SVG
+// inside its span; the spinner a bare span.
 const tabMarks = html => Object.fromEntries([...html.matchAll(
-  /<button class="chat-tab(?: chat-tab--active)?" data-tab-id="([^"]*)">(?:<span class="chat-tab-(spinner|ready|tick|err)"[^>]*>[^<]*<\/span>)?<span class="chat-tab-title">/g,
+  /<button class="chat-tab(?: chat-tab--active)?" data-tab-id="([^"]*)">(?:<span class="chat-tab-(spinner|tick)"[^>]*>(?:<svg [\s\S]*?<\/svg>)?<\/span>)?<span class="chat-tab-title">/g,
 )].map(([, tabId, mark]) => [tabId, mark || '']));
 
 // One tab per state a session can be in, and the prompt nobody submitted.
@@ -311,38 +313,52 @@ const everyState = () => [
   promptTab('prompt'),
 ].map((tab) => { if (tab.tabId === 'seen') tab.chatState.tickSeen = true; return tab; });
 
-test('each session tab\'s header shows its own session\'s mark: tabs in different states show different marks', () => {
+test('each session tab\'s header shows its own session\'s mark: a spinner, a tick, or none', () => {
   const tabs = everyState();
   const { state, _buildTabBarInnerHtml } = page(tabs, 'prompt', 'objective', { maxTabs: 10 });
   const html = _buildTabBarInnerHtml();
-  assert.deepEqual(tabMarks(html), {
-    running: 'spinner', stale: 'spinner', again: 'spinner', waiting: 'ready', seen: 'tick', talk: 'tick', failed: 'err', prompt: '',
-  });
+  const expected = {
+    running: 'spinner', stale: 'spinner', again: 'spinner', waiting: 'tick', seen: 'tick', talk: 'tick', failed: '', prompt: '',
+  };
+  assert.deepEqual(tabMarks(html), expected);
   assert.match(html, /<button class="chat-tab chat-tab--active" data-tab-id="prompt"><span class="chat-tab-title">chat\.tab\.newObjective<\/span>/,
     'the prompt on screen carries no mark');
-  // the two shapes are named in the words the session's row in the Create flyout uses
+  // a failed turn with nothing to show says nothing — no "!" — and no other mark exists
+  assert.equal(/chat-tab-(?:ready|err)/.test(html), false, 'no dot, no "!"');
+  assert.equal(html.includes('>!<'), false);
+  // the two shapes are named in the words the session's row in the Create flyout uses; the tick is
+  // the one SVG both surfaces share
   assert.equal(html.split('<span class="chat-tab-spinner" role="img" aria-label="nav.createFlyoutPlanning" title="nav.createFlyoutPlanning"></span>').length - 1, 3);
-  assert.equal(html.split('<span class="chat-tab-ready" role="img" aria-label="nav.createFlyoutReady" title="nav.createFlyoutReady"></span>').length - 1, 1);
+  assert.equal(html.split(`<span class="chat-tab-tick" role="img" aria-label="nav.createFlyoutReady" title="nav.createFlyoutReady">${SESSION_TICK}</span>`).length - 1, 3);
 
-  // the session on screen shows no dot — its proposals are in view — whichever route put it there
-  state.activeTabId = 'waiting';
-  assert.equal(tabMarks(_buildTabBarInnerHtml()).waiting, 'tick');
-  // a session on screen still shows that it runs; the one left unseen has its dot again
-  state.activeTabId = 'running';
-  assert.deepEqual([tabMarks(_buildTabBarInnerHtml()).running, tabMarks(_buildTabBarInnerHtml()).waiting], ['spinner', 'ready']);
-  // looked at: the dot is gone for good
-  tabs.find(tab => tab.tabId === 'waiting').chatState.tickSeen = true;
-  assert.equal(tabMarks(_buildTabBarInnerHtml()).waiting, 'tick');
-  // its plan runs again, and lands unseen: the spinner, then the dot
+  // the mark reads the session alone: not which tab is on screen, and not whether its proposals
+  // were looked at
+  for (const { tabId } of tabs) {
+    state.activeTabId = tabId;
+    assert.deepEqual(tabMarks(_buildTabBarInnerHtml()), expected, `${tabId} on screen`);
+  }
+  for (const tab of tabs) if (tab.chatState) tab.chatState.tickSeen = !tab.chatState.tickSeen;
+  assert.deepEqual(tabMarks(_buildTabBarInnerHtml()), expected, 'seen or not');
+
+  // its plan runs again: the spinner; it lands: the tick
   const waiting = tabs.find(tab => tab.tabId === 'waiting');
   waiting.status = 'streaming';
   assert.equal(tabMarks(_buildTabBarInnerHtml()).waiting, 'spinner');
   waiting.status = 'done';
-  waiting.chatState.tickSeen = false;
-  assert.equal(tabMarks(_buildTabBarInnerHtml()).waiting, 'ready');
+  assert.equal(tabMarks(_buildTabBarInnerHtml()).waiting, 'tick');
+  // a turn that fails after proposals came in leaves them to save: the plan is still in
+  waiting.status = 'error';
+  assert.equal(tabMarks(_buildTabBarInnerHtml()).waiting, 'tick');
+  // while a turn that fails with nothing to show leaves no mark
+  const failed = tabs.find(tab => tab.tabId === 'failed');
+  assert.equal(tabMarks(_buildTabBarInnerHtml()).failed, '');
+  failed.status = 'idle';
+  assert.equal(tabMarks(_buildTabBarInnerHtml()).failed, '', 'a chat with nothing yet');
 });
 
-test('a session\'s tab header and its row in the Create flyout follow one rule', () => {
+// The functions the Create flyout's rows are read through, cut out of template.html the way the
+// session rows' own tests do, and run over the same env as the tab bar.
+function sessionRowSources() {
   const template = readFileSync(new URL('./template.html', import.meta.url), 'utf8');
   const fromTemplate = (name) => {
     const match = template.match(new RegExp(`^function ${name}\\([\\s\\S]*?^}`, 'm'));
@@ -351,7 +367,16 @@ test('a session\'s tab header and its row in the Create flyout follow one rule',
   };
   const cap = /^const OBJECTIVE_SESSION_TITLE_MAX = \d+;$/m.exec(template);
   assert.ok(cap, 'OBJECTIVE_SESSION_TITLE_MAX is a one-line number constant in template.html');
-  const rowSources = [cap[0], fromTemplate('objectiveSessionTitle'), fromTemplate('getObjectiveSessions')].join('\n');
+  return [cap[0], fromTemplate('objectiveSessionTitle'), fromTemplate('getObjectiveSessions')].join('\n');
+}
+
+test('a session\'s tab header and its row in the Create flyout follow one rule', () => {
+  const rowSources = sessionRowSources();
+  // (TPT9665) the row does not restate the rule: it asks the function the tab asks
+  assert.match(rowSources, /const mark = tabMark\(tab\);/);
+  assert.match(rowSources, /running: mark === 'running',\s*ready: mark === 'ready',/);
+  assert.match(source, /export function tabMark\(tab\) \{/, 'template.html reaches it through window.TipTask.chatUI');
+  assert.match(readFileSync(new URL('./template.html', import.meta.url), 'utf8'), /showObjectiveSession, showNewObjectivePrompt, sessionNameFromPrompt, tabMark,\s*\} = chatUI;/);
   let compared = 0;
   // the tab bar exists while the Create modal shows the objective: every tab in turn is on screen
   for (const { tabId: onScreen } of everyState()) {
@@ -364,14 +389,40 @@ test('a session\'s tab header and its row in the Create flyout follow one rule',
     for (const row of rows) {
       const where = `${row.id}, with ${onScreen} on screen`;
       assert.equal(marks[row.id] === 'spinner', row.running, `${where}: running`);
-      // (TPT9629) a row is ready — and shows the tab's tick — whenever its tab shows the done tick
-      // or the unseen-proposals dot
-      assert.equal(marks[row.id] === 'ready' || marks[row.id] === 'tick', row.ready, `${where}: ready`);
+      // a row is ready — and shows the tab's tick — whenever its tab shows the tick, and only then
+      assert.equal(marks[row.id] === 'tick', row.ready, `${where}: ready`);
+      assert.equal(row.running && row.ready, false, `${where}: one state at a time`);
       assert.equal(row.current, row.id === onScreen, where);
       compared++;
     }
   }
   assert.equal(compared, 8 * 7);
+});
+
+// (TPT9665) A chat restored from disk has no live turn: its tab status is computeTabStatus()'s
+// answer, and the tab and its row must still agree — a restored finished plan shows the tick in
+// both, a restored failure with nothing to show neither.
+test('restored sessions get the same mark in their tab header and their flyout row', () => {
+  const rowSources = sessionRowSources();
+  const user = content => ({ role: 'user', content });
+  const reply = (extra = {}) => ({ role: 'assistant', content: 'A reply', streaming: false, ...extra });
+  const chats = {
+    plan: { taskId: 'plan', messages: [user('a'), reply({ cards: [{ id: 'TPT1' }] })] },
+    talk: { taskId: 'talk', messages: [user('b'), reply()] },
+    asked: { taskId: 'asked', messages: [user('c')] },
+    failed: { taskId: 'failed', messages: [user('d')], _lastErrorReason: 'crashed' },
+    failedAfterPlan: { taskId: 'failedAfterPlan', messages: [user('e'), reply({ cards: [{ id: 'TPT2' }] })], _lastErrorReason: 'crashed' },
+    midTurn: { taskId: 'midTurn', messages: [user('f'), reply({ streaming: true })] },
+  };
+  const env = load({ tabsState: [], activeTabId: null, activeTab: 'objective', chatState: null });
+  env.state.tabsState = Object.values(chats).map(cs => ({ tabId: cs.taskId, title: cs.taskId, status: env.computeTabStatus(cs), chatState: cs }));
+  vm.runInContext(rowSources, env);
+  const marks = tabMarks(env._buildTabBarInnerHtml());
+  assert.deepEqual(marks, { plan: 'tick', talk: 'tick', asked: '', failed: '', failedAfterPlan: 'tick', midTurn: 'spinner' });
+  for (const row of JSON.parse(JSON.stringify(env.getObjectiveSessions(false)))) {
+    assert.equal(marks[row.id] === 'spinner', row.running, `${row.id}: running`);
+    assert.equal(marks[row.id] === 'tick', row.ready, `${row.id}: ready`);
+  }
 });
 
 test('the session the objective view paints is marked seen, and nothing else is', () => {

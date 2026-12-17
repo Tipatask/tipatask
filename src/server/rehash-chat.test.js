@@ -77,7 +77,7 @@ for (const simpleMode of [false, true]) {
 
 test('New Objective uses the linked project presets, current statuses and original scope', async () => {
   const { handlers, turns, session } = wire({
-    getProjectSettings: async () => ({ projectPresets: ['home'], use_objective_grouping: false }),
+    getProjectSettings: async () => ({ projectPresets: ['home'] }),
     getStatuses: async () => [{ name: 'queued', is_workflow_start: true }],
   }, { simpleMode: false });
   await handlers.message(JSON.stringify({

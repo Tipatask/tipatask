@@ -223,7 +223,7 @@ function buildTaskChatSystemPrompt({ provider, task, project, langDirective, piM
     '',
     ASK_USER_CONTRACT,
     '',
-    'When asking the user to look at a project file, use a Markdown link with its file name or path as the link text and its project-relative path as the destination. Append #L<line> for a specific line, for example [check.sql](reports/check.sql#L209).',
+    'When asking the user to look at a project file, use a Markdown link with its file name or path as the link text and its project-relative path as the destination. When you point at specific code or text in it, end the destination with #L<start>-L<end> covering exactly the lines you cite, which the file viewer highlights, for example [check.sql](reports/check.sql#L209-L214); for a single line use #L<line>, for example [check.sql](reports/check.sql#L209).',
     'Apart from that block, reply in plain conversational prose; markdown is fine. Keep answers short unless the user asks for depth.',
   ];
   const prompt = lines.join('\n');

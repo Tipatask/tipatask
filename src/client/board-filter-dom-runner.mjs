@@ -47,25 +47,40 @@ try {
       export { board, state };
       const { updateSearchInputWidth, assigneeFilterActive, statusFilterActive,
         onBoardFiltersChanged, refreshBoardForFilters, clearSearchQuery, refreshFilterBarChrome,
-        computeVisibleTiers, anyNarrowingFilterActive, FILTERED_TIER_PAGE_SIZE } = board;
+        computeVisibleTiers, anyNarrowingFilterActive, FILTERED_TIER_PAGE_SIZE,
+        patchObjectiveFilter } = board;
       const getSprintsEnabled = () => true;
       const perfStart = () => {}, perfEnd = () => {};
       let _statusFilterPanelOpen = false, _statusFilterPanelCleanup = null;
       let _peopleFilterPanelOpen = false, _peopleFilterPanelCleanup = null;
+      let _objectiveFilterPanelOpen = false, _objectiveFilterPanelCleanup = null;
+      // The Objectives dropdown's rows loader and the board's task opener belong to template.html's
+      // outer scope; the test stands in for both. pending: what ensureObjectiveRows() answers (null =
+      // the rows are already whole); rowsFor: the rows the dropdown lists from once they are loaded;
+      // opened: every (i) press, as the task key and the control the modal was opened from.
+      const harness = { pending: null, rowsFor: rows => rows, opened: [], loads: 0 };
+      const ensureObjectiveRows = () => { harness.loads++; return harness.pending; };
+      const _objectiveRowsFor = rows => harness.rowsFor(rows);
+      const openBoardTaskEditModal = (key, trigger) => { harness.opened.push({ key, trigger }); };
+      export { harness };
       export function bindFilters(app, tasks, loadAndRender) { ${template.slice(from, to)} }
       export function bindShowMore(loadAndRender) { ${template.slice(moreFrom, moreTo)} }`, resolveDir: root },
     bundle: true, platform: 'node', format: 'esm', write: false, loader: { '.css': 'empty' },
   });
   writeFileSync(bundlePath, bundled.outputFiles[0].contents);
-  const { board, state, bindFilters, bindShowMore, setSprintSortOrder } = await import(pathToFileURL(bundlePath).href);
+  const { board, state, bindFilters, bindShowMore, setSprintSortOrder, harness } = await import(pathToFileURL(bundlePath).href);
   window.scrollTo = () => {};
   const tick = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms));
   let fetches = 0;
+  // The project config file as the board saves and reads it: the last `boardFilters` written.
+  let savedFilters = null;
   globalThis.fetch = async (url, options) => {
     // Persisting filter preferences is expected; task reads must stay cached.
     if (url === '/api/project-config' && options?.method === 'POST') {
+      savedFilters = JSON.parse(options.body).boardFilters ?? savedFilters;
       return { ok: true, json: async () => ({}) };
     }
+    if (url === '/api/project-config') return { ok: true, json: async () => ({ config: { boardFilters: savedFilters } }) };
     fetches++;
     throw new Error(`Unexpected fetch: ${url}`);
   };
@@ -86,13 +101,17 @@ try {
   document.body.innerHTML = '<main id="app"></main>';
   const app = document.getElementById('app');
   let renders = 0;
+  // Set by a scenario that derives the board's tiers from the rows itself, as template.html does.
+  let prepare = () => {};
   const card = task => `<div class="card" data-id="${task.id}" data-status="${task.status}"
     data-tags='${JSON.stringify(task.tags)}'><span class="card-title">${task.title}</span></div>`;
   async function render() {
     renders++;
+    prepare();
     app.innerHTML = `<div class="search-group"><input class="search-input"><button class="search-clear-btn">Clear phrase</button></div>
       <button id="search-reset-btn">Clear</button><button class="btn-tag-filter">Tags</button>
       ${board.renderStatusFilter(board.computeStatusCounts(tasks))}
+      ${board.renderObjectiveFilter(board.computeObjectiveOptions())}
       ${board.renderBoardContent(keys, state.tiers, rows => rows, card)}`;
     app.querySelector('.search-input').value = state.searchQuery;
     bindFilters(app, tasks, render);
@@ -206,6 +225,228 @@ try {
   await board.refreshBoardForFilters(render);
   assert.deepEqual(visible(), matchingKeys.slice(-20));
   assert.equal(state.extraStepsLoaded, 0);
+  assert.equal(fetches, 0);
+  assert.deepEqual(unhandled, []);
+
+  // ── Objectives filter (TPT9661) ──
+  // Real template wiring over the real board module. The tiers come from board.rootBoardTasks(), the
+  // way template.html derives them, so a ticked objective narrows the board to its subtasks in every
+  // sprint — here a sprint 3 and a sprint 7 task of Alpha, one sprint 9 task of Beta.
+  state.statusFilter = new Set(); state.activeTagFilters.clear(); state.searchQuery = '';
+  state.extraStepsLoaded = 0; state.allStepsLoaded = false; state.objectiveFilter = new Set();
+  state.objectiveRows = null;
+  // A row with subtasks is an objective (is_objective), the kind of task the board never draws.
+  const row = (id, dbId, parentDbId, priority, status, title, hasChildren = false) => ({
+    id, dbId, parentDbId, hasChildren, isObjective: hasChildren, priority, status, title, category: 'CODING', description: '', tags: [],
+  });
+  tasks = [
+    row('OBJ1', 101, null, 5, 'pending', 'Alpha objective', true),
+    row('OBJ1-A', 111, 101, 3, 'pending', 'Alpha first'),
+    row('OBJ1-B', 112, 101, 7, 'completed', 'Alpha second'),
+    row('OBJ2', 102, null, 5, 'pending', 'Beta objective', true),
+    row('OBJ2-A', 121, 102, 9, 'pending', 'Beta first'),
+    row('PLAIN', 130, null, 4, 'pending', 'Plain task'),
+  ];
+  prepare = () => {
+    state._lastVisibleTasks = tasks;
+    state.objectiveRows = harness.rowsFor(tasks);
+    const rows = board.rootBoardTasks(tasks);
+    keys = [...new Set(rows.map(t => t.priority))].sort((a, b) => a - b);
+    state.tierKeys = keys;
+    state.tiers = Object.fromEntries(keys.map(p => [p, rows.filter(t => t.priority === p)]));
+  };
+  const cards = () => [...app.querySelectorAll('.tier:not(.tier--empty) .card')].map(el => el.dataset.id).sort();
+  const objectiveBox = id => [...app.querySelectorAll('input[data-objective]')].find(el => el.dataset.objective === String(id));
+  const trigger = () => app.querySelector('.btn-objective-filter');
+  const panel = () => app.querySelector('.objective-filter-dropdown');
+  const tickObjective = async (id, checked) => {
+    const cb = objectiveBox(id);
+    cb.focus(); cb.checked = checked; cb.dispatchEvent(new Event('change', { bubbles: true }));
+    await tick();
+  };
+  await render();
+
+  // The objectives' own cards never show, their subtasks do — and no sprint is widened: Alpha's
+  // finished sprint 7 waits behind Show More like any sprint whose cards are all closed.
+  assert.deepEqual(cards(), ['OBJ1-A', 'OBJ2-A', 'PLAIN']);
+  assert.equal(panel().hidden, true);
+  assert.equal(trigger().getAttribute('aria-expanded'), 'false');
+  assert.equal(app.querySelector('.objective-filter-label').textContent, 'Objectives');
+  assert.equal(app.querySelector('#search-reset-btn').disabled, true, 'nothing to clear yet');
+
+  // The dropdown lists each objective with the tasks it holds in ANY sprint, none of them ticked.
+  trigger().click(); await tick();
+  assert.equal(panel().hidden, false);
+  assert.equal(trigger().getAttribute('aria-expanded'), 'true');
+  assert.equal(harness.loads, 1, 'opening asks for the full-window rows once');
+  const listed = () => [...app.querySelectorAll('.objective-filter-option')].map(el => ({
+    id: el.querySelector('input').dataset.objective,
+    title: el.querySelector('.objective-filter-title').textContent,
+    count: el.querySelector('.objective-filter-count').textContent,
+    checked: el.querySelector('input').checked,
+  }));
+  assert.deepEqual(listed(), [
+    { id: '102', title: 'Beta objective', count: '(1)', checked: false },
+    { id: '101', title: 'Alpha objective', count: '(2)', checked: false },
+  ]);
+  assert.equal(app.querySelector('.objective-filter-empty').hidden, true);
+
+  // (i) opens that objective's task and ticks nothing.
+  const info = app.querySelector('button[data-objective-info="OBJ1"]');
+  assert.ok(info, 'each row carries its own (i) button');
+  assert.equal(info.closest('label'), null, 'the (i) button sits beside the label, not inside it');
+  info.click(); await tick();
+  assert.deepEqual(harness.opened.map(o => o.key), ['OBJ1']);
+  assert.equal(harness.opened[0].trigger, trigger(), 'the modal is opened from the Objectives trigger');
+  assert.equal(state.objectiveFilter.size, 0);
+  assert.equal(objectiveBox(101).checked, false);
+  assert.equal(panel().hidden, true, 'the dropdown closes behind the modal');
+  assert.deepEqual(cards(), ['OBJ1-A', 'OBJ2-A', 'PLAIN']);
+
+  // Ticking Alpha narrows the board to its subtasks in both of its sprints; the panel stays open on
+  // the same checkbox, and the trigger names the pick.
+  trigger().click(); await tick();
+  state.extraStepsLoaded = 1;
+  await tickObjective(101, true);
+  assert.deepEqual([...state.objectiveFilter], [101]);
+  assert.equal(state.extraStepsLoaded, 0);
+  assert.deepEqual(cards(), ['OBJ1-A', 'OBJ1-B']);
+  assert.deepEqual(visible(), [3, 7]);
+  assert.equal(panel().hidden, false);
+  assert.equal(document.activeElement, objectiveBox(101));
+  assert.equal(objectiveBox(101).checked, true);
+  assert.equal(app.querySelector('.objective-filter-wrap').classList.contains('active'), true);
+  assert.equal(app.querySelector('.objective-filter-label').textContent, 'Alpha objective');
+  assert.equal(app.querySelector('#search-reset-btn').disabled, false);
+  assert.equal(board.objectiveFilterActive(), true);
+  assert.equal(board.anyNarrowingFilterActive(), true);
+
+  // A second pick adds Beta's sprint; the trigger counts the picks.
+  await tickObjective(102, true);
+  assert.deepEqual(cards(), ['OBJ1-A', 'OBJ1-B', 'OBJ2-A']);
+  assert.deepEqual(visible(), [3, 7, 9]);
+  assert.equal(app.querySelector('.objective-filter-label').textContent, '2 objectives');
+
+  // Un-ticking one narrows again; un-ticking the last restores the whole board.
+  await tickObjective(101, false);
+  assert.deepEqual(cards(), ['OBJ2-A']);
+  assert.equal(app.querySelector('.objective-filter-label').textContent, 'Beta objective');
+  await tickObjective(102, false);
+  assert.equal(state.objectiveFilter.size, 0);
+  assert.deepEqual(cards(), ['OBJ1-A', 'OBJ2-A', 'PLAIN']);
+  assert.equal(board.objectiveFilterActive(), false);
+  assert.equal(app.querySelector('#search-reset-btn').disabled, true);
+
+  // The picks are saved with the other filters: every tick writes them, a restart restores them,
+  // and Clear writes none.
+  await tickObjective(101, true);
+  await tickObjective(102, true);
+  assert.deepEqual(savedFilters.objectives, [101, 102]);
+  state.objectiveFilter = new Set();
+  await board.applyProjectBoardFilters();
+  assert.deepEqual([...state.objectiveFilter], [101, 102], 'a restart restores the picks');
+  await render();
+  assert.deepEqual(cards(), ['OBJ1-A', 'OBJ1-B', 'OBJ2-A']);
+  assert.equal(objectiveBox(101).checked && objectiveBox(102).checked, true);
+  await tickObjective(102, false);
+  assert.deepEqual(savedFilters.objectives, [101]);
+  app.querySelector('#search-reset-btn').click(); await tick();
+  assert.deepEqual(savedFilters.objectives, [], 'Clear saves no picks');
+  state.objectiveFilter = new Set([5]);
+  await board.applyProjectBoardFilters();
+  assert.equal(state.objectiveFilter.size, 0, 'a restart after Clear restores nothing');
+  await render();
+
+  // The counts follow the OTHER filters: with Pending ticked, Alpha holds one pending task.
+  state.statusFilter = new Set(['pending']);
+  await render();
+  assert.deepEqual(listed().map(o => `${o.id}${o.count}`), ['102(1)', '101(1)']);
+  state.statusFilter = new Set();
+
+  // Clear drops the picks with every other filter and closes the dropdown.
+  await tickObjective(101, true);
+  assert.deepEqual(cards(), ['OBJ1-A', 'OBJ1-B']);
+  app.querySelector('#search-reset-btn').click(); await tick();
+  assert.equal(state.objectiveFilter.size, 0);
+  assert.deepEqual(cards(), ['OBJ1-A', 'OBJ2-A', 'PLAIN']);
+  assert.equal(panel().hidden, true);
+  assert.equal(app.querySelector('.objective-filter-label').textContent, 'Objectives');
+
+  // Opening the Objectives dropdown closes an open Status one (the click reaches document); Escape
+  // and a click outside close it, Escape handing focus back to the trigger.
+  app.querySelector('.btn-filter-status').click(); await tick();
+  assert.equal(app.querySelector('.status-filter-dropdown').hidden, false);
+  trigger().click(); await tick();
+  assert.equal(app.querySelector('.status-filter-dropdown').hidden, true);
+  assert.equal(panel().hidden, false);
+  document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await tick();
+  assert.equal(panel().hidden, true);
+  assert.equal(trigger().getAttribute('aria-expanded'), 'false');
+  assert.equal(document.activeElement, trigger());
+  trigger().click(); await tick();
+  assert.equal(panel().hidden, false);
+  document.body.click(); await tick();
+  assert.equal(panel().hidden, true);
+
+  // A re-render straight after opening — before the outside-click listener's bind has fired — leaves no
+  // listener of the replaced panel behind. One that stayed would read every click in the new panel as an
+  // outside click, close it and clear the open flag, so the next re-render would show it closed.
+  state.objectiveFilter = new Set();
+  await render();
+  trigger().click();
+  await render();
+  await tick(10);
+  assert.equal(panel().hidden, false, 'the open flag re-opens the replacement panel');
+  const racePick = objectiveBox(101);
+  racePick.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  racePick.checked = true; racePick.dispatchEvent(new Event('change', { bubbles: true }));
+  await tick(10);
+  assert.equal(state.objectiveFilter.has(101), true);
+  assert.equal(panel().hidden, false, 'a click inside the panel does not close it');
+  document.body.click(); await tick();
+  assert.equal(panel().hidden, true, 'an outside click still does');
+  state.objectiveFilter.clear();
+  await render();
+
+  // A saved pick whose objective is gone filters nothing — but Clear can still drop it.
+  state.objectiveFilter = new Set([999]);
+  await render();
+  assert.equal(board.objectiveFilterActive(), false);
+  assert.deepEqual(cards(), ['OBJ1-A', 'OBJ2-A', 'PLAIN']);
+  assert.equal(app.querySelector('#search-reset-btn').disabled, false);
+  app.querySelector('#search-reset-btn').click(); await tick();
+  assert.equal(state.objectiveFilter.size, 0);
+
+  // While the window is partial the dropdown loads every sprint's rows once: a loading line shows, and
+  // the objective whose tasks all sit in an older sprint appears when they arrive.
+  const older = row('OBJ9-A', 191, 109, 1, 'completed', 'Old work');
+  const fullRows = [...tasks, row('OBJ9', 109, null, 2, 'completed', 'Archive objective', true), older];
+  let release;
+  harness.pending = new Promise(resolve => { release = resolve; });
+  harness.loads = 0;
+  trigger().click(); await tick();
+  assert.equal(harness.loads, 1);
+  assert.equal(app.querySelector('.objective-filter-loading').hidden, false);
+  assert.deepEqual(listed().map(o => o.id), ['102', '101']);
+  harness.rowsFor = () => fullRows;
+  release(); await tick();
+  assert.equal(app.querySelector('.objective-filter-loading').hidden, true);
+  assert.deepEqual(listed().map(o => o.id), ['109', '102', '101']);
+  harness.pending = null; harness.rowsFor = rows => rows;
+
+  // A project of many sprints: the picked objective shows every one of its sprints, with no page cap.
+  state.objectiveFilter = new Set();
+  tasks = [
+    row('BIG', 103, null, 5, 'pending', 'Big objective', true),
+    ...Array.from({ length: 30 }, (_, i) => row(`BIG-${i}`, 300 + i, 103, 200 + i, 'pending', `Step ${i}`)),
+  ];
+  await render();
+  trigger().click(); await tick();
+  await tickObjective(103, true);
+  assert.equal(visible().length, 30, 'every sprint holding the objective is drawn');
+  assert.equal(cards().length, 30);
+  assert.equal(board.computeVisibleTiers(keys, state.tiers).hiddenCount, 0);
+  assert.equal(app.querySelector('#btn-load-more'), null);
   assert.equal(fetches, 0);
   assert.deepEqual(unhandled, []);
   console.log('BOARD_FILTER_DOM_PASS');

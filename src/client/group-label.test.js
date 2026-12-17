@@ -10,7 +10,6 @@ const {
   groupNoun, groupTitle, groupNewLabel, groupShowMore, groupEmpty, groupPriorityFieldLabel,
   groupPluralFor, isGeneratedGroupName,
   setSprintsEnabled, getSprintsEnabled, resetSprintsEnabled,
-  setObjectiveGroupingEnabled, getObjectiveGroupingEnabled, resetObjectiveGroupingEnabled,
   setSprintSortOrder, getSprintSortOrder, resetSprintSortOrder, saveSprintSortOrder,
   setTaskPrefix, getTaskPrefix, resetTaskPrefix, nextTaskKeyGuess, fetchNextTaskKey,
 } = await import('./group-label.js');
@@ -151,41 +150,6 @@ test('resetGroupLabel also resets sprintsEnabled', () => {
   setSprintsEnabled(false);
   resetGroupLabel();
   assert.equal(getSprintsEnabled(), true);
-});
-
-// (C1558) use_objective_grouping — defaults true (migration 059's column default); only an
-// explicit false turns it off, everything else (including null/undefined/0/'') is true.
-// Same discipline as sprintsEnabled above.
-test('default seed for objectiveGroupingEnabled is true', () => {
-  resetObjectiveGroupingEnabled();
-  assert.equal(getObjectiveGroupingEnabled(), true);
-});
-
-test('setObjectiveGroupingEnabled: only explicit false is false, everything else -> true', () => {
-  setObjectiveGroupingEnabled(false);
-  assert.equal(getObjectiveGroupingEnabled(), false);
-  setObjectiveGroupingEnabled(true);
-  assert.equal(getObjectiveGroupingEnabled(), true);
-  setObjectiveGroupingEnabled(false);
-  assert.equal(getObjectiveGroupingEnabled(), false);
-  setObjectiveGroupingEnabled(null);
-  assert.equal(getObjectiveGroupingEnabled(), true);
-  setObjectiveGroupingEnabled(false);
-  setObjectiveGroupingEnabled(undefined);
-  assert.equal(getObjectiveGroupingEnabled(), true);
-  setObjectiveGroupingEnabled(false);
-  setObjectiveGroupingEnabled(0);
-  assert.equal(getObjectiveGroupingEnabled(), true);
-  setObjectiveGroupingEnabled(false);
-  setObjectiveGroupingEnabled(1);
-  assert.equal(getObjectiveGroupingEnabled(), true);
-  resetObjectiveGroupingEnabled();
-});
-
-test('resetGroupLabel also resets objectiveGroupingEnabled', () => {
-  setObjectiveGroupingEnabled(false);
-  resetGroupLabel();
-  assert.equal(getObjectiveGroupingEnabled(), true);
 });
 
 // (C1577) sprint_sort_order — defaults 'asc' (migration 064's column default); only the

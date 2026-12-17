@@ -6,13 +6,14 @@ import { fileURLToPath } from 'node:url';
 
 const CLIENT_DIR = path.dirname(fileURLToPath(import.meta.url));
 
-// (C1460) Regression guards for the objective-grouping board filter's wiring — the parts
+// (C1460, TPT9662) Regression guards for the root board's objective-cards wiring — the parts
 // that can't be unit-tested directly because they live in module-private functions
 // (task-board.js) or inline `<script>` code (template.html) with no jsdom in this repo.
 // Source-scan style, same house pattern as settings-group-label.test.js/dialogs.test.js.
-// The filter's actual predicate logic (taskHiddenByGrouping/tasksVisibleUnderGrouping) is
+// The rule's actual predicate logic (taskHiddenByGrouping/tasksVisibleUnderGrouping) is
 // pure and directly unit-tested in board-count-domain.test.js — this file only guards that
-// the two render call sites keep composing it correctly.
+// the two render call sites keep composing it correctly, and that no project setting for it
+// is left anywhere (the board always hides an objective that has subtasks).
 
 function readSource(file) {
   return fs.readFileSync(path.join(CLIENT_DIR, file), 'utf8');
@@ -34,37 +35,42 @@ function extractFunctionBody(source, name) {
   return source.slice(startIdx, endIdx);
 }
 
-test('writeProjectObjectiveGrouping() dispatches tiptask:reload on success, so the toggle repaints the open board', () => {
-  const src = readSource('task-board.js');
-  const body = extractFunctionBody(src, 'writeProjectObjectiveGrouping');
-  const tryIdx = body.indexOf('try');
-  const catchIdx = body.indexOf('catch');
-  assert.ok(tryIdx !== -1 && catchIdx !== -1, 'writeProjectObjectiveGrouping() must have a try/catch');
-  const tryBody = body.slice(tryIdx, catchIdx);
-  assert.match(
-    tryBody,
-    /tiptask:reload/,
-    'writeProjectObjectiveGrouping()\'s success path must dispatch tiptask:reload (C1460) — ' +
-      'without it, flipping the toggle saves the flag but leaves the already-open board showing ' +
-      'the old grouping mode until some unrelated render happens to fire'
-  );
+test('no objective grouping setting is left: no Settings row, client state, prompt option or save-path gate', () => {
+  const RETIRED = /ObjectiveGrouping|objective-grouping|use_objective_grouping|useObjectiveGrouping|groupingEnabled/;
+  for (const file of [
+    'task-board.js', 'template.html', 'group-label.js', 'i18n.js', 'chat-ui.js', 'chat-task-preview.js', 'utils.js',
+    'objective-parent-task.js', 'project-policy-modal.js', 'project-profile.js', 'desktop-project-profile.js',
+    '../objective-system-prompt.mjs', '../server/ws-handlers.js', '../server/project-seeder.js',
+  ]) {
+    assert.doesNotMatch(readSource(file), RETIRED,
+      `${file} still names the retired objective grouping setting (TPT9662) — the root board always hides an ` +
+        'objective that has subtasks and a 2+ task objective always gets a parent task');
+  }
 });
 
-test('refreshFilterBarChrome() narrows by objective grouping before narrowing by tab domain', () => {
+test('refreshFilterBarChrome() narrows by the root board rows (objective cards) before narrowing by tab domain', () => {
   const src = readSource('task-board.js');
   const body = extractFunctionBody(src, 'refreshFilterBarChrome');
-  const groupingIdx = body.indexOf('tasksVisibleUnderGrouping');
+  // (TPT9661) The objective cards rule (C1460) is applied through rootBoardTasks(), which a ticked
+  // objective also narrows — the render and this chrome refresh both start from it.
+  const rootIdx = body.indexOf('rootBoardTasks');
   const tabDomainIdx = body.indexOf('tasksForActiveTab');
-  assert.ok(groupingIdx !== -1, 'refreshFilterBarChrome() must call tasksVisibleUnderGrouping() (C1460) — ' +
+  assert.ok(rootIdx !== -1, 'refreshFilterBarChrome() must call rootBoardTasks() (C1460, TPT9661) — ' +
     'without it, a DOM-only filter toggle (search/tag) re-inflates facet counts back to every ' +
-    'fetched row, including subtasks/parents the board itself is not drawing');
+    'fetched row, including objectives the board itself is not drawing');
   assert.ok(tabDomainIdx !== -1, 'refreshFilterBarChrome() must still call tasksForActiveTab() (C1442)');
   assert.ok(
-    groupingIdx < tabDomainIdx,
-    'tasksVisibleUnderGrouping() must run BEFORE tasksForActiveTab() — grouping narrows first, ' +
+    rootIdx < tabDomainIdx,
+    'rootBoardTasks() must run BEFORE tasksForActiveTab() — the root rows narrow first, ' +
       'tab domain narrows what is left; the reverse order would let backlog-tab counting see ' +
-      'grouping-hidden rows tasksForActiveTab never meant to include'
+      'objectives tasksForActiveTab never meant to include'
   );
+  const rootBody = extractFunctionBody(src, 'rootBoardTasks');
+  assert.ok(rootBody.includes('tasksVisibleUnderGrouping'), 'rootBoardTasks() must apply tasksVisibleUnderGrouping() (C1460) ' +
+    'whenever no objective is ticked, or an objective with subtasks would be drawn beside its own subtasks');
+  assert.match(rootBody, /drilldown:\s*state\.subtaskStack\.length\s*>\s*0/,
+    'rootBoardTasks() must hand tasksVisibleUnderGrouping() the subtask drill-down flag — a drill-down board is ' +
+      'one parent\'s children and must never be narrowed');
 });
 
 test('template.html: renderTodoContent()/renderBacklogHintHtml() in the root-board render are fed groupedTasks, never bare visibleTasks', () => {
@@ -73,14 +79,14 @@ test('template.html: renderTodoContent()/renderBacklogHintHtml() in the root-boa
     html,
     /renderTodoContent\(visibleTasks,/,
     'renderTodoContent() must be called with groupedTasks (C1460), not raw visibleTasks — ' +
-      'otherwise the To-Do tab shows subtasks/parents the rest of the board is hiding'
+      'otherwise the To-Do tab shows the objectives the rest of the board is hiding'
   );
   assert.doesNotMatch(
     html,
     /renderBacklogHintHtml\(visibleTasks\)/,
     'renderBacklogHintHtml() must be called with groupedTasks (C1460), not raw visibleTasks — ' +
-      'renderBacklogContent() is grouping-filtered too, so a hint counted over the ungrouped ' +
-      'set can promise a Backlog match that is actually grouping-hidden'
+      'renderBacklogContent() draws only the root rows too, so a hint counted over the full ' +
+      'fetch can promise a Backlog match that is actually an objective the board never draws'
   );
   assert.match(html, /renderTodoContent\(groupedTasks, tierKeys\)/, 'renderTodoContent(groupedTasks, tierKeys) call not found');
   assert.match(html, /renderBacklogHintHtml\(groupedTasks\)/, 'renderBacklogHintHtml(groupedTasks) call not found');

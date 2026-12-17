@@ -35,7 +35,7 @@ function fixture(cards, { objective = OBJECTIVE, lang = 'en', accepted = cards.m
     attachOriginalSpecPayload, getOriginalSpec, missingSourceRefsBlock, normalizeSingleItemList,
     attachNewTagsPayload, resolveOriginPlan, attachSplitOriginPayload, previewOriginSingleTarget, outOfSubtreeModifiedIndexes,
     hydrateModifiedCard, buildModifiedTaskPatch, applyModifiedCardToLiveTask, reconcileModifiedCards, buildUsedIds, upsertTaskEntry,
-    getLocale: () => lang, getObjectiveGroupingEnabled: () => false, shouldCreateObjectiveParent: () => false,
+    getLocale: () => lang, shouldCreateObjectiveParent: () => false,
     startName: () => 'pending', isStartName: status => status === 'pending', isLockedTargetStatus: () => false,
     loadStatuses: async () => [],
     projectHeader: () => ({}), captureCardEdits() {}, syncObjectiveStage() {}, noteObjectiveSaved() {}, setCardState() {}, showSavingIndicator() {}, hideSavingIndicator() {},

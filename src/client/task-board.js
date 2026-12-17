@@ -28,6 +28,7 @@ import { api, isTransportError, errorDetail } from './api-client.js';
 import { statusWriteErrorText } from './status-write-error.js';
 import { getNotificationStatus, sendTestNotification, refreshNotificationStatus, repairNotificationRegistration, registrationRepairMessage, dismissTaskNotifications, setNotificationsOnTop, getNotificationsOnTop, readNotificationsOnTop, onNotificationsOnTopChange } from './notifications.js';
 import { buildDepGraph, collectCycleBlocked, cycleNextHops, dependencyCyclePath } from './dep-graph.js';
+import { assignProjectChainColors } from './chain-colors.js';
 import { tagName } from './tag-match.js';
 import { unregisteredTagNames } from './tag-registration.js';
 import { serializeBoardFilters, sanitizeBoardFilters } from './board-filter-prefs.js';
@@ -39,7 +40,7 @@ import { setVoiceInputAvailability, setVoiceInputDeviceId, isAnyVoiceCaptureActi
 import { filterAudioInputs, labelsUnlocked, buildInputDeviceOptions } from './voice-devices.js';
 import { VOICE_SHORTCUT_OPTIONS, DEFAULT_VOICE_SHORTCUT, normalizeVoiceShortcut } from './voice-shortcut.js';
 import { VOICE_MODE_OPTIONS, DEFAULT_VOICE_MODE, normalizeVoiceMode, voiceModeOption } from './voice-mode.js';
-import { groupNoun, groupTitle, groupShowMore, groupLoadMore, groupEmpty, groupPriorityFieldLabel, TASK_GROUP_LABELS, DEFAULT_TASK_GROUP_LABEL, getGroupLabel, setGroupLabel, loadGroupLabel, groupPluralFor, getSprintsEnabled, setSprintsEnabled, getObjectiveGroupingEnabled, setObjectiveGroupingEnabled, getSprintSortOrder, saveSprintSortOrder, isGeneratedGroupName } from './group-label.js';
+import { groupNoun, groupTitle, groupShowMore, groupLoadMore, groupEmpty, groupPriorityFieldLabel, TASK_GROUP_LABELS, DEFAULT_TASK_GROUP_LABEL, getGroupLabel, setGroupLabel, loadGroupLabel, groupPluralFor, getSprintsEnabled, setSprintsEnabled, getSprintSortOrder, saveSprintSortOrder, isGeneratedGroupName } from './group-label.js';
 // The Create header is shared by Objective chat and New Task without a board/chat import cycle.
 import { renderComposerHeader } from './composer-header.js';
 import { showActionConfirm } from './action-confirm.js';
@@ -50,7 +51,7 @@ import { clearAttention, dismissLostSession, mergeSessionsSnapshot, syncAttentio
 import { syncAllFinishCards } from './task-finish.js';
 import { syncActivityChips } from './task-activity.js';
 import { SESSION_ORIGIN_BADGE } from './session-origin.js';
-import { taskHasNullSprint, tasksForActiveTab, taskHiddenByGrouping, tasksVisibleUnderGrouping } from './board-count-domain.js';
+import { taskHasNullSprint, tasksForActiveTab, taskHiddenByGrouping, tasksVisibleUnderGrouping, objectiveFilterOptions, resolveObjectiveFilter } from './board-count-domain.js';
 import { formSprintValue } from './new-task-sprint.js';
 import { VCS_TYPES, VCS_GIT_FLAGS, buildVcsPatchBody } from './vcs-form.js';
 import { shouldTypeToFilter } from './type-to-filter.js';
@@ -217,11 +218,11 @@ export function statusFilterActive() {
   return state.statusFilter.size > 0;
 }
 
-// (C1442) Whether ANY of the five per-task filter dimensions is currently narrowing the
-// visible set — search / tag / human / assignee-member / status. Deliberately excludes a
-// bare `assigneeScope === 'all'` with no member ticked: switching scope BROADENS the fetched
-// domain rather than narrowing what's shown, so it isn't "a filter is hiding your task" in the
-// sense this helper answers. Was inlined separately in renderBacklogContent()'s
+// (C1442) Whether ANY of the per-task filter dimensions is currently narrowing the
+// visible set — search / tag / human / assignee-member / status / (TPT9661) objectives.
+// Deliberately excludes a bare `assigneeScope === 'all'` with no member ticked: switching scope
+// BROADENS the fetched domain rather than narrowing what's shown, so it isn't "a filter is
+// hiding your task" in the sense this helper answers. Was inlined separately in renderBacklogContent()'s
 // hasActiveFilters and (with the scope disjunct added back) refreshFilterBarChrome()'s
 // resetBtn.disabled check — extracted so the two can't drift apart, and reused by
 // renderBacklogHintHtml() below.
@@ -231,7 +232,8 @@ export function anyNarrowingFilterActive() {
     state.activeTagFilters.size > 0 ||
     state.humanFilterActive ||
     assigneeFilterActive() ||
-    statusFilterActive()
+    statusFilterActive() ||
+    objectiveFilterActive()
   );
 }
 
@@ -241,7 +243,9 @@ export function anyNarrowingFilterActive() {
 // #search-reset-btn's disabled state from (TPT9414: applySearchFilter() used to leave the scope
 // out, so every full render disabled Clear under All Tasks again).
 function filtersCanBeCleared() {
-  return anyNarrowingFilterActive() || state.assigneeScope === 'all';
+  // (TPT9661) A ticked objective that matches no loaded row narrows nothing, but Clear must still
+  // be able to drop it — it keeps the full-window fetch going and is saved with the filters.
+  return anyNarrowingFilterActive() || state.assigneeScope === 'all' || state.objectiveFilter.size > 0;
 }
 
 // (C1293) Full board renders capture this revision before any asynchronous task fetch.
@@ -263,12 +267,54 @@ function cardMatchesStatusFilter(card) {
   return state.statusFilter.has(card.dataset.status);
 }
 
+// ── Objectives filter (TPT9661) ──
+// state.objectiveFilter holds the ticked objectives' task ids. resolveObjectiveFilter() (pure,
+// board-count-domain.js) judges them against the rows the board holds: an id that names no parent
+// row among them filters nothing, and a live one narrows the root board to that objective's leaf
+// tasks in every sprint. The narrowing is a change of DOMAIN, not one more clause: rootBoardTasks()
+// below stands in for the objective cards rule's rows, so the five renderers, the tier math and
+// every facet count see only the objective's tasks and need no check of their own. A subtask
+// drill-down is never narrowed (its board already is one objective's children).
+const NO_OBJECTIVE_FILTER = Object.freeze({ ids: new Set(), scope: null });
+let _objectiveResolved = null;
+
+// Memoized per rows array (state._lastVisibleTasks is a new array on every real render) and per
+// ticked set: anyNarrowingFilterActive() asks this a dozen times a render.
+function resolvedObjectiveFilter(list = state._lastVisibleTasks) {
+  if (state.subtaskStack.length > 0 || !state.objectiveFilter || state.objectiveFilter.size === 0) return NO_OBJECTIVE_FILTER;
+  const rows = Array.isArray(list) ? list : [];
+  const picked = [...state.objectiveFilter].join(',');
+  const memo = _objectiveResolved;
+  if (memo && memo.rows === rows && memo.length === rows.length && memo.picked === picked) return memo.value;
+  const value = resolveObjectiveFilter(rows, state.objectiveFilter);
+  _objectiveResolved = { rows, length: rows.length, picked, value };
+  return value;
+}
+
+// Whether a ticked objective is narrowing the board right now.
+export function objectiveFilterActive() {
+  return resolvedObjectiveFilter().scope !== null;
+}
+
+// The rows the root board draws, from the unfiltered visible rows: with an objective ticked, the
+// leaf tasks beneath it at any depth (the objective's own card, and a nested objective's, are
+// containers the filter looks inside and never cards in it); otherwise every task but an objective
+// that has subtasks (tasksVisibleUnderGrouping(), TPT9662 — such an objective is never a card, its
+// subtasks are). template.html's render and refreshFilterBarChrome() below both start here, so a
+// full render and a chrome refresh count the same rows.
+export function rootBoardTasks(visibleTasks) {
+  const rows = Array.isArray(visibleTasks) ? visibleTasks : [];
+  const { scope } = resolvedObjectiveFilter(rows);
+  if (scope) return rows.filter(t => scope.has(t.dbId));
+  return tasksVisibleUnderGrouping(rows, { drilldown: state.subtaskStack.length > 0 });
+}
+
 // (C1442/C1460) taskHasNullSprint/tasksForActiveTab/taskHiddenByGrouping/
 // tasksVisibleUnderGrouping live in board-count-domain.js (pure, unit-tested without a DOM)
 // — imported above, re-exported here so template.html's existing `taskHasNullSprint(...)`
 // call sites and the count-domain wiring need no separate import. Composition order at
-// every call site is fixed: grouping (C1460) narrows first, then tasksForActiveTab (C1442)
-// narrows the result to the active tab's render domain.
+// every call site is fixed: the objective cards rule (rootBoardTasks()) narrows first, then
+// tasksForActiveTab (C1442) narrows the result to the active tab's render domain.
 export { taskHasNullSprint, tasksForActiveTab, taskHiddenByGrouping, tasksVisibleUnderGrouping };
 
 function sprintTierKeys(tierKeys) {
@@ -454,11 +500,115 @@ export function renderPeopleFilter(counts) {
     + '</div></div>';
 }
 
+// ── Objectives filter dropdown (TPT9661) ──
+// A checkbox dropdown of the project's parent tasks, a sibling of the People and Status filters:
+// ticking objectives narrows the board to their subtasks in every sprint (see rootBoardTasks()
+// above). Each row is a label with the checkbox, the objective's title and the number of its
+// tasks that pass every OTHER filter (objectiveFilterOptions(), board-count-domain.js), plus an
+// (i) button BESIDE the label — outside it, so pressing (i) opens that task's edit modal
+// (template.html wires it to openBoardTaskEditModal()) and never ticks the row.
+// Rows are flat markup with --depth set, so a nested objective is indented under its parent.
+const OBJECTIVE_FILTER_ICON_SVG = '<svg class="objective-filter-icon" aria-hidden="true" '
+  + 'viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
+  + 'stroke-linecap="round" stroke-linejoin="round">'
+  + '<polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/>'
+  + '<polyline points="2 12 12 17 22 12"/></svg>';
+const OBJECTIVE_INFO_ICON_SVG = '<svg class="objective-filter-info-icon" aria-hidden="true" '
+  + 'viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
+  + 'stroke-linecap="round" stroke-linejoin="round">'
+  + '<circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/>'
+  + '<line x1="12" y1="8" x2="12.01" y2="8"/></svg>';
+
+// The dropdown's rows over `tasks` — the board's full-window rows (state.objectiveRows, set by
+// template.html, else the rows the board holds): every objective with at least one task that
+// passes the OTHER filters in the active tab's domain, in any sprint, plus the ticked ones.
+export function computeObjectiveOptions(tasks = state.objectiveRows || state._lastVisibleTasks) {
+  const rows = Array.isArray(tasks) ? tasks : [];
+  const inTab = new Set(tasksForActiveTab(rows, { tab: state.activeTab, sprintsEnabled: getSprintsEnabled() }).map(t => t.dbId));
+  return objectiveFilterOptions(rows, {
+    matches: t => inTab.has(t.dbId) && matchesFilters(t),
+    selected: state.objectiveFilter,
+  });
+}
+
+// Trigger text: "Objectives", the one ticked objective's title, or "N objectives". Counts only
+// ticked rows the dropdown lists, so a stale saved id never reads as a selection.
+function objectiveFilterLabel(options) {
+  const ticked = options.filter(o => state.objectiveFilter.has(o.dbId));
+  if (ticked.length === 0) return t('filter.objectivesAll');
+  return ticked.length === 1 ? ticked[0].title : tc('filter.objectivesSelected', ticked.length);
+}
+
+function objectiveRowHtml(o) {
+  const info = escapeAttr(t('filter.objectiveInfo', { key: o.taskKey }));
+  return `<div class="objective-filter-option" style="--depth:${Number(o.depth) || 0}">`
+    + `<label class="objective-filter-pick" title="${escapeAttr(`${o.taskKey} · ${o.title}`)}">`
+      + `<input type="checkbox" data-objective="${o.dbId}"${state.objectiveFilter.has(o.dbId) ? ' checked' : ''}>`
+      + `<span class="objective-filter-title">${escapeAttr(o.title)}</span>`
+      + `<span class="objective-filter-count">(${o.count})</span>`
+    + '</label>'
+    + `<button type="button" class="objective-filter-info" data-objective-info="${escapeAttr(o.taskKey)}" title="${info}" aria-label="${info}">${OBJECTIVE_INFO_ICON_SVG}</button>`
+    + '</div>';
+}
+
+// Which rows, in which order and nesting, the list holds — a patch rebuilds the list only when this
+// changes; otherwise it updates counts and checked states in place.
+function objectiveListSignature(options) {
+  return options.map(o => `${o.dbId}:${o.depth}`).join(',');
+}
+
+export function renderObjectiveFilter(options = []) {
+  const active = options.some(o => state.objectiveFilter.has(o.dbId));
+  const byObjective = escapeAttr(t('filter.byObjective'));
+  return `<div class="objective-filter-wrap${active ? ' active' : ''}">`
+    + `<button type="button" class="btn-objective-filter" aria-haspopup="true" aria-expanded="false" title="${byObjective}" aria-label="${byObjective}">${OBJECTIVE_FILTER_ICON_SVG}<span class="objective-filter-label">${escapeAttr(objectiveFilterLabel(options))}</span></button>`
+    + '<div class="objective-filter-dropdown" hidden>'
+      + `<div class="objective-filter-list" data-sig="${escapeAttr(objectiveListSignature(options))}">${options.map(objectiveRowHtml).join('')}</div>`
+      + `<div class="objective-filter-note objective-filter-empty"${options.length ? ' hidden' : ''}>${escapeAttr(t('filter.objectivesEmpty'))}</div>`
+      + `<div class="objective-filter-note objective-filter-loading" hidden>${escapeAttr(t('filter.objectivesLoading'))}</div>`
+    + '</div></div>';
+}
+
+// Brings a rendered .objective-filter-wrap in line with the current filters, with no rebuild of the
+// bar: the trigger's label and active state, the (counts, checked) of each row, and — only when the
+// set of rows changed, as when the full-window rows arrive — the list itself, keeping a focused
+// checkbox focused. Used by refreshFilterBarChrome() and by template.html once the dropdown's full
+// rows have loaded.
+export function patchObjectiveFilter(wrap, options = computeObjectiveOptions()) {
+  if (!wrap) return;
+  wrap.classList.toggle('active', options.some(o => state.objectiveFilter.has(o.dbId)));
+  const label = wrap.querySelector('.objective-filter-label');
+  if (label) label.textContent = objectiveFilterLabel(options);
+  const empty = wrap.querySelector('.objective-filter-empty');
+  if (empty) empty.hidden = options.length > 0;
+  const list = wrap.querySelector('.objective-filter-list');
+  if (!list) return;
+  const signature = objectiveListSignature(options);
+  if (list.dataset.sig !== signature) {
+    const focused = list.contains(document.activeElement) ? document.activeElement.dataset.objective : undefined;
+    list.innerHTML = options.map(objectiveRowHtml).join('');
+    list.dataset.sig = signature;
+    if (focused != null) {
+      [...list.querySelectorAll('input[data-objective]')].find(cb => cb.dataset.objective === focused)?.focus({ preventScroll: true });
+    }
+    return;
+  }
+  const byId = new Map(options.map(o => [String(o.dbId), o]));
+  list.querySelectorAll('input[data-objective]').forEach(cb => {
+    const o = byId.get(cb.dataset.objective);
+    if (!o) return;
+    const checked = state.objectiveFilter.has(o.dbId);
+    if (cb.checked !== checked) cb.checked = checked;
+    const countEl = cb.closest('.objective-filter-option')?.querySelector('.objective-filter-count');
+    if (countEl) countEl.textContent = `(${o.count})`;
+  });
+}
+
 // ── Top-nav filter bar (C1155) ──
 // The board top nav's .search-group, rendered by template.html's _loadAndRenderImpl() on the
-// tasks-section tabs: active tag chips, the tag filter button, the People and Status filters,
-// the search field with its inline clear X, the Clear button that resets every filter, and the
-// board refresh button. Every label resolves through t() at render time (TPT9414), so a
+// tasks-section tabs: active tag chips, the tag filter button, the People, Status and (TPT9661)
+// Objectives filters, the search field with its inline clear X, the Clear button that resets every
+// filter, and the board refresh button. Every label resolves through t() at render time (TPT9414), so a
 // language change — Settings dispatches tiptask:reload, a full render — repaints the bar in the
 // new locale. refreshFilterBarChrome() and updateSearchInputWidth() patch only state on these
 // nodes (active/disabled/hidden/width, tag chips), never their labels. Classes and ids are the
@@ -483,7 +633,7 @@ const CLEAR_FILTERS_ICON_SVG = '<svg class="search-reset-icon" aria-hidden="true
   + 'stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
   + '<path d="M2 4h13l-4.5 6.5V18l-4 2v-9.5L2 4z"/><line x1="17.5" y1="4" x2="22" y2="8.5"/><line x1="22" y1="4" x2="17.5" y2="8.5"/></svg>';
 
-export function renderFilterBar(assigneeCounts, statusCounts) {
+export function renderFilterBar(assigneeCounts, statusCounts, objectiveOptions = []) {
   const tags = [...state.activeTagFilters];
   const tagChips = tags.length
     ? `<div class="tag-filter-chips">${tags.map(tag =>
@@ -502,6 +652,8 @@ export function renderFilterBar(assigneeCounts, statusCounts) {
     + '</div>'
     + renderPeopleFilter(assigneeCounts)
     + renderStatusFilter(statusCounts)
+    // (TPT9661) Objectives sit beside Status; a subtask drill-down is already one objective's board.
+    + (state.subtaskStack.length === 0 ? renderObjectiveFilter(objectiveOptions) : '')
     + '<div class="search-input-wrap">'
       + '<div class="search-field">'
         + `<input type="text" class="search-input" placeholder="${escapeAttr(t('filter.searchPlaceholder'))}" value="${escapeAttr(state.searchQuery)}" />`
@@ -531,6 +683,9 @@ export function computeVisibleTiers(tierKeys, tiers) {
     hasAnyMatch: k => (tiers[k] || []).some(t => matchesFilters(t)),
   });
   if (!filtering) return tierWindow;
+  // (TPT9661) A ticked objective shows every sprint holding its tasks: the fetch is the full
+  // window and what is left is the objective's own work, so there is no page to cut.
+  if (objectiveFilterActive()) return { ...tierWindow, hiddenCount: 0 };
 
   // The helper gathers every matching tier in ascending order. Keep the newest page;
   // this local cutoff still applies when a full search fetch set allStepsLoaded.
@@ -793,10 +948,9 @@ export function renderBoardContent(tierKeys, tiers, sortTierFn, renderCardFn, re
     const doneCheck = allDone ? `<span class="tier-done-check"><svg viewBox="0 0 12 12" fill="none"><polyline points="2.5 6 5 8.5 9.5 3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>` : '';
     // Must match task-card.js's .btn-sprint-play click-handler filter exactly — this
     // badge count is a promise about how many tasks that click will actually start.
-    // (C1460) canStartTaskCard(t) matters more than it used to: it returns false for
-    // t.isObjective, and under objective grouping ON a tier can now hold the parent
-    // container instead of its (grouping-hidden) subtasks — without this filter the
-    // button would read "Start 1" and start nothing.
+    // (C1460) canStartTaskCard(t) is part of that promise: it refuses a task locked by an
+    // open Rehash tab or owned by someone else — without this filter the button would read
+    // "Start 1" and start nothing.
     const playableCount = sorted.filter(
       t => isActiveName(t.status) && !isInProgressName(t.status) && t.category === 'CODING' && !isDepsBlocked(t)
         && canStartTaskCard(t)
@@ -1031,9 +1185,10 @@ export function renderBacklogContent(allTasks, sortTierFn, renderCardFn) {
 // otherwise render empty with no explanation — this renders a click-through pointer instead.
 // `allTasks` must be the SAME set renderBacklogContent() itself draws from, not the tab's own
 // narrower render domain — it must look at backlog rows the active tab excludes but Backlog
-// still shows. (C1460) That set is groupedTasks, not raw visibleTasks: renderBacklogContent
-// is grouping-filtered too, so counting over the ungrouped set here would promise a Backlog
-// match that's actually grouping-hidden and won't be there when the user clicks through.
+// still shows. (C1460) That set is groupedTasks (rootBoardTasks()), not raw visibleTasks:
+// renderBacklogContent draws only the root rows too, so counting over the full fetch here would
+// promise a Backlog match that's actually an objective with subtasks, never drawn, and won't be
+// there when the user clicks through.
 export function renderBacklogHintHtml(allTasks) {
   if (!getSprintsEnabled()) return ''; // flat board already shows backlog inline, nothing to point at
   if (!anyNarrowingFilterActive()) return '';
@@ -1386,7 +1541,8 @@ function updateBacklogEmptyState() {
     state.activeTagFilters.size > 0 ||
     state.humanFilterActive ||
     assigneeFilterActive() ||
-    statusFilterActive()
+    statusFilterActive() ||
+    objectiveFilterActive()
   );
 
   list.hidden = !hasVisible;
@@ -1428,13 +1584,12 @@ export function refreshFilterBarChrome(app = document.getElementById('app'), rer
 
   // (C1442/C1460) Same two-stage domain the full render computes at template.html — a
   // filter chrome refresh must not re-inflate counts back to "every fetched
-  // row" including backlog the active tab can't draw, or subtasks/parents the objective
-  // grouping filter hides. state._lastVisibleTasks stays unfiltered by design (see its
-  // declaration in template.html), so grouping is re-derived here rather than read off state.
-  const groupedVisible = tasksVisibleUnderGrouping(state._lastVisibleTasks || [], {
-    objectiveGrouping: getObjectiveGroupingEnabled(),
-    drilldown: state.subtaskStack.length > 0,
-  });
+  // row" including backlog the active tab can't draw, or the objectives with subtasks the board
+  // never draws. state._lastVisibleTasks stays unfiltered by design (see its declaration in
+  // template.html), so the root rows are re-derived here rather than read off state.
+  // (TPT9661) rootBoardTasks() is that first stage — every row but an objective with subtasks, or
+  // the ticked objectives' tasks — shared with the full render.
+  const groupedVisible = rootBoardTasks(state._lastVisibleTasks || []);
   const countDomain = tasksForActiveTab(groupedVisible, { tab: state.activeTab, sprintsEnabled: getSprintsEnabled() });
 
   const statusWrap = app.querySelector('.status-filter-wrap');
@@ -1509,8 +1664,11 @@ export function refreshFilterBarChrome(app = document.getElementById('app'), rer
     });
   }
 
+  // (TPT9661) The Objectives trigger, its rows' counts (they follow the other filters) and checked states.
+  patchObjectiveFilter(app.querySelector('.objective-filter-wrap'));
+
   const resetBtn = app.querySelector('#search-reset-btn');
-  // (C1442) filtersCanBeCleared(): the five narrowing dimensions plus the bare All Tasks scope.
+  // (C1442) filtersCanBeCleared(): the narrowing dimensions plus the bare All Tasks scope.
   if (resetBtn) resetBtn.disabled = !filtersCanBeCleared();
   // (TPT9424) New labels and tag chips change how wide the bar is.
   fitTopNav(app.querySelector('.top-nav'));
@@ -1568,6 +1726,13 @@ export function refreshBoardForFilters(rerender, opts = {}) {
     ? active.dataset.assignee
     : null;
   const focusWasHumanCheckbox = !!(active && active.matches('input[data-human-filter]'));
+  // (TPT9661) Objectives dropdown: the focused checkbox or trigger, and how far its list is scrolled
+  // — every tick rebuilds the bar, and a long list would otherwise jump back to its top.
+  const focusObjective = active && active.matches('input[data-objective]')
+    ? active.dataset.objective
+    : null;
+  const focusWasObjectiveBtn = !!(active && active.classList && active.classList.contains('btn-objective-filter'));
+  const objectiveListScroll = app?.querySelector('.objective-filter-dropdown:not([hidden]) .objective-filter-list')?.scrollTop || 0;
 
   return Promise.resolve(rerender()).then(() => {
     const freshApp = opts.app || document.getElementById('app');
@@ -1600,6 +1765,18 @@ export function refreshBoardForFilters(rerender, opts = {}) {
     } else if (focusWasHumanCheckbox) {
       const cb = freshApp.querySelector('input[data-human-filter]');
       if (cb) cb.focus({ preventScroll: true });
+    } else if (focusObjective != null) {
+      // By dataset, not an attribute selector: the id is app data, kept out of selector strings.
+      const cb = [...freshApp.querySelectorAll('input[data-objective]')]
+        .find(el => el.dataset.objective === focusObjective);
+      if (cb) cb.focus({ preventScroll: true });
+    } else if (focusWasObjectiveBtn) {
+      const btn = freshApp.querySelector('.btn-objective-filter');
+      if (btn) btn.focus({ preventScroll: true });
+    }
+    if (objectiveListScroll > 0) {
+      const list = freshApp.querySelector('.objective-filter-dropdown:not([hidden]) .objective-filter-list');
+      if (list) list.scrollTop = objectiveListScroll;
     }
   });
 }
@@ -6410,8 +6587,40 @@ async function _ensureProjectTaskList() {
   // outside the chain above, so a restyling error can never empty a fetched list.
   void _projectTaskListPromise.then(list => {
     if (current() && list.length && typeof document !== 'undefined') syncDependencyKeys(document);
+    if (current() && list.length) syncChainColors();
   }).catch(() => {});
   return _projectTaskListPromise;
+}
+
+// (TPT9659) Dependency chain colors read the project task list (every assignee, sprint and
+// status) together with the board's rows, so no filter, sort or sprint window decides a chain or
+// its color. New chains wait for that list, which a board showing any dependency loads. Runs
+// after every board render (task-card.js setupCardInteractions()), when the list lands and when
+// a patch changes a task's dependencies. Never throws.
+export function syncChainColors() {
+  let colors = null;
+  try {
+    colors = assignProjectChainColors(_cachedProjectTaskList, state._lastVisibleTasks);
+  } catch { /* chain colors must never break a render */ }
+  try {
+    const rows = state._lastVisibleTasks;
+    if (!Array.isArray(_cachedProjectTaskList) && Array.isArray(rows)
+      && rows.some(task => Array.isArray(task?.dependencies) && task.dependencies.length)) {
+      void _ensureProjectTaskList();
+    }
+  } catch { /* the next render asks again */ }
+  return colors;
+}
+
+// Several patches in one turn (a bulk save) recolor once.
+let _chainColorSyncQueued = false;
+function queueChainColorSync() {
+  if (_chainColorSyncQueued) return;
+  _chainColorSyncQueued = true;
+  queueMicrotask(() => {
+    _chainColorSyncQueued = false;
+    syncChainColors();
+  });
 }
 
 // (TPT642) New Task Preview's dependency floor reads the same cache for dependencies outside
@@ -6446,11 +6655,14 @@ export function patchProjectTaskList(task) {
   const index = _cachedProjectTaskList.findIndex(entry => entry?.id === task.id);
   if (index === -1) return;
   const row = { ..._cachedProjectTaskList[index] };
+  const depsBefore = JSON.stringify(row.dependencies ?? []);
   for (const field of ['title', 'status', 'dependencies', 'priority']) {
     if (task[field] !== undefined) row[field] = task[field];
   }
   _cachedProjectTaskList[index] = row;
   if (_projectTaskRowsById?.list === _cachedProjectTaskList) _projectTaskRowsById.rows.set(String(task.id), row);
+  // (TPT9659) A new dependency can join two chains before the next render.
+  if (JSON.stringify(row.dependencies ?? []) !== depsBefore) queueChainColorSync();
 }
 
 // (TPT9216) Project switch: another project's list, or a fetch it started, must not answer this
@@ -7252,14 +7464,12 @@ const _SETTINGS_TEXT = [
   ['settings-notifications-test', 'settings.notifTest'],
   ['settings-notifications-ontop-label', 'settings.notifOnTop'],
   ['settings-notifications-ontop-hint', 'settings.notifOnTopHint'],
-  // (TPT9560) Workflow opens with its own rows, the permission default and parent tasks for
-  // objectives, under a title for assistive tech only that reads the tab's name; then Board,
-  // whose last row is the status table. Memory and Version Control open the same way: a one-row
-  // section never draws its title. The permission-mode row and the Show {noun} caption are
-  // written by their populators (the row is rebuilt on every save; the noun follows the select).
+  // (TPT9560) Workflow opens with its own row, the permission default, under a title for
+  // assistive tech only that reads the tab's name; then Board, whose last row is the status
+  // table. Memory and Version Control open the same way: a one-row section never draws its
+  // title. The permission-mode row and the Show {noun} caption are written by their populators
+  // (the row is rebuilt on every save; the noun follows the select).
   ['settings-workflow-title', 'settings.workflow.tab'],
-  ['settings-objective-grouping-caption', 'settings.workflow.objectiveGrouping'],
-  ['settings-objective-grouping-hint', 'settings.workflow.objectiveGroupingHint'],
   ['settings-workflow-board-title', 'settings.workflow.sectionBoard'],
   ['settings-task-group-label-caption', 'settings.workflow.groupLabel'],
   ['settings-workflow-statuses-label', 'settings.workflow.statuses'],
@@ -7549,6 +7759,7 @@ export async function applyProjectBoardFilters() {
   state.activeTagFilters = new Set(clean.tags);
   state.assigneeScope = clean.assigneeScope;
   state.assigneeFilter = new Set(clean.assignees);
+  state.objectiveFilter = new Set(clean.objectives);
   // (C1452) A restore (boot or Electron project switch) can silently carry a stale
   // selection from the previous project/session into the newly-restored filters — clear
   // it directly (not onBoardFiltersChanged(), which would write these filters straight
@@ -7787,34 +7998,6 @@ async function writeProjectSprintsEnabled(val, prev) {
   } finally {
     if (toggle) toggle.disabled = false;
     _populateSettingsSprintsRow();
-  }
-}
-
-// (C1558/C1460) Persist use_objective_grouping — effective project preference, DB-only, same idiom as
-// writeProjectSprintsEnabled() above (toast not alert, tiptask:reload on success). The board
-// filter is C1460's board-count-domain.js#tasksVisibleUnderGrouping, read live via
-// getObjectiveGroupingEnabled() on every render — the reload is what makes flipping this
-// toggle repaint the already-open board immediately instead of waiting for the next
-// unrelated render. The objective-save gate and the planner prompt also read
-// getObjectiveGroupingEnabled() live on their own next use, independent of this dispatch.
-async function writeProjectObjectiveGrouping(val, prev) {
-  const toggle = document.getElementById('settings-objective-grouping-toggle');
-  if (toggle) toggle.disabled = true;
-  try {
-    await api.project.update({ use_objective_grouping: val });
-    setObjectiveGroupingEnabled(val);
-    showToast(
-      val ? t('settings.workflow.objectiveGroupingSaved') : t('settings.workflow.objectiveGroupingDisabledSaved'),
-      'success'
-    );
-    document.dispatchEvent(new Event('tiptask:reload'));
-  } catch (err) {
-    console.error('[settings] Failed to save use_objective_grouping:', err.message);
-    if (toggle) toggle.checked = prev !== undefined ? prev : getObjectiveGroupingEnabled();
-    showToast(t('settings.workflow.objectiveGroupingFailed', { msg: err.message }), 'error');
-  } finally {
-    if (toggle) toggle.disabled = false;
-    _populateSettingsObjectiveGroupingRow();
   }
 }
 
@@ -8488,15 +8671,6 @@ function _populateSettingsSprintsRow() {
   if (groupRow) groupRow.hidden = !enabled;
 }
 
-// (C1558) Parent task for objectives checkbox — value from the already-loaded
-// group-label.js state (loadGroupLabel() is awaited by the caller before this runs, same
-// idiom as the sprints/group-label rows above). Caption and hint are fixed text
-// (_SETTINGS_TEXT).
-function _populateSettingsObjectiveGroupingRow() {
-  const toggle = document.getElementById('settings-objective-grouping-toggle');
-  if (toggle) toggle.checked = getObjectiveGroupingEnabled();
-}
-
 let _settingsPermissionControl = null;
 
 function _populateSettingsPermissionModeRow() {
@@ -8566,8 +8740,6 @@ async function _populateSettingsWorkflowTab() {
   _populateSettingsGroupLabelRow();
   // (C1332) Must run after the group-label row above — it owns that row's hidden state.
   _populateSettingsSprintsRow();
-  // (C1558) No ordering dependency on the two rows above — independent setting.
-  _populateSettingsObjectiveGroupingRow();
   _populateSettingsPermissionModeRow();
   syncAllPermissionButtons();
   syncActiveSessionsNav();
@@ -9463,15 +9635,6 @@ export function initSettingsModal() {
   if (sprintsToggle) {
     sprintsToggle.addEventListener('change', (e) => {
       writeProjectSprintsEnabled(e.target.checked, !e.target.checked);
-    });
-  }
-  // (C1558) Parent task for objectives checkbox — Workflow tab, effective project preference;
-  // value repopulated on each open by _populateSettingsObjectiveGroupingRow(). Same
-  // wired-once idiom as the sprints toggle above.
-  const objectiveGroupingToggle = modal.querySelector('#settings-objective-grouping-toggle');
-  if (objectiveGroupingToggle) {
-    objectiveGroupingToggle.addEventListener('change', (e) => {
-      writeProjectObjectiveGrouping(e.target.checked, !e.target.checked);
     });
   }
   // (C1490) Sync as you go checkbox — Memory tab, effective project preference; value

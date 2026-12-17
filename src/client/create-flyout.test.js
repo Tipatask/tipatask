@@ -15,10 +15,13 @@ import { Window } from 'happy-dom';
 //      each entry opens the right mode;
 //   4. what cannot run under node (template.html's mounting, styles.css's placement and
 //      palette use, the locale tables), as source scans and palette arithmetic.
-// (TPT9435) The Create item's own activity mark — the spinner arc while a turn runs, the dot
-// once proposals wait unseen, never both — is covered the same ways: template.html's
+// (TPT9435) The Create item's own activity mark — the spinner arc while a turn runs, the green
+// tick once proposals wait unseen, never both — is covered the same ways: template.html's
 // syncLeftNavPanel() run from source over the real item markup, then source scans and palette
-// arithmetic for what styles.css paints.
+// arithmetic for what styles.css paints. (TPT9667) The tick is the shape of a ready session's
+// tick on its row and its tab header (session-tick.js, an SVG on the icon's corner), not a dot,
+// and the burger menu's Create row has the same two marks in place of the ⟳ and ✓ text glyphs
+// (template.html's mobileCreateItemHtml(), run from source too).
 // (TPT9600) The session rows under New Objective — one per objective session that is not saved
 // yet — are covered on the same four layers: the rows themselves in happy-dom (what each shows,
 // the keys, a pick, a row that goes), template.html's getObjectiveSessions() and a row's pick
@@ -28,6 +31,10 @@ import { Window } from 'happy-dom';
 // no session is on screen, and its pick opens that prompt and touches no session (the prompt's
 // tab is found or made by chat-ui.js showNewObjectivePrompt(), which chat-tab-navigation.test.js
 // runs from source). A session's state shows on its row here and on its tab header there.
+// (TPT9665) A session has two marks, on its row and on its tab header alike — a spinner while its
+// plan runs, a green tick (session-tick.js, an SVG) once it is in — and none otherwise: no ring,
+// no dot. A row asks chat-ui.js tabMark() for its state, so that function runs from source here
+// too.
 
 const window = new Window({ url: 'http://127.0.0.1:4455/todo.html' });
 for (const [key, value] of Object.entries({
@@ -845,17 +852,30 @@ test('each row shows its own session\'s status: planning, ready, or none', () =>
   assert.equal(row('a').hasAttribute('aria-describedby'), false);
 });
 
-// (TPT9629) A ready row's mark is the tick its tab header shows in the Create modal
-// (.chat-tab-tick, the same glyph); a planning row keeps its spinner. While the mark shows a status
-// it is an image named in that status's words in the project language; the plain ring stays hidden.
+// (TPT9665) A ready row's mark is the tick its tab header shows in the Create modal
+// (.chat-tab-tick, the same SVG); a planning row keeps its spinner; a row in neither state has an
+// empty mark — no ring, no dot. While the mark shows a status it is an image named in that
+// status's words in the project language; an empty one is hidden from assistive technology.
 test('a ready row shows the tab\'s tick, a planning row its spinner, each named in the project language', () => {
   reset();
   const mark = id => row(id).querySelector('.create-flyout-session-mark');
-  const says = el => [el.textContent, el.getAttribute('role'), el.getAttribute('aria-label'), el.getAttribute('title'), el.getAttribute('aria-hidden')];
+  // what a mark draws: 'tick' for the SVG, '' for nothing
+  const drawn = el => (el.querySelector('svg') ? 'tick' : el.childElementCount === 0 && el.textContent === '' ? '' : 'other');
+  const says = el => [drawn(el), el.getAttribute('role'), el.getAttribute('aria-label'), el.getAttribute('title'), el.getAttribute('aria-hidden')];
   const chatUi = read('chat-ui.js');
   assert.match(chatUi, /import \{ SESSION_TICK \} from '\.\/session-tick\.js';/);
-  assert.match(chatUi, /mark === 'done' \? `<span class="chat-tab-tick">\$\{SESSION_TICK\}<\/span>`/, 'the tab draws the same glyph');
-  assert.equal(SESSION_TICK, '\u2713');
+  assert.match(chatUi, /mark === 'ready' \? `<span class="chat-tab-tick"\$\{named\('nav\.createFlyoutReady'\)\}>\$\{SESSION_TICK\}<\/span>`/, 'the tab draws the same SVG');
+  // the tick: a bold check, stroked in the holder's colour, with no circle or fill around it
+  assert.match(SESSION_TICK, /^<svg class="session-tick" viewBox="0 0 16 16" /);
+  assert.match(SESSION_TICK, /stroke="currentColor"/);
+  assert.match(SESSION_TICK, /fill="none"/);
+  assert.equal(Number(/stroke-width="([\d.]+)"/.exec(SESSION_TICK)?.[1]) >= 2.5, true, 'bold');
+  assert.equal(/<(?:circle|ellipse|rect|path)\b/.test(SESSION_TICK), false, 'a check mark and nothing around it');
+  assert.equal((SESSION_TICK.match(/<polyline\b/g) || []).length, 1);
+  assert.match(SESSION_TICK, /aria-hidden="true"/);
+  const reference = document.createElement('div');
+  reference.innerHTML = SESSION_TICK;
+  assert.equal(reference.children.length, 1);
   try {
     for (const locale of ['en', 'uk', 'zh', 'es']) {
       i18n.setLocale(locale);
@@ -865,8 +885,9 @@ test('a ready row shows the tab\'s tick, a planning row its spinner, each named 
       assert.notEqual(ready, 'nav.createFlyoutReady', `${locale}: ready has its own words`);
       flyout.syncCreateFlyout({ sessions: [{ id: 'a', title: 'A', running: true }, { id: 'b', title: 'B', ready: true }, { id: 'c', title: 'C' }] });
       assert.deepEqual(says(mark('a')), ['', 'img', planning, planning, null], `${locale}: planning keeps its spinner`);
-      assert.deepEqual(says(mark('b')), [SESSION_TICK, 'img', ready, ready, null], `${locale}: ready shows the tick`);
-      assert.deepEqual(says(mark('c')), ['', null, null, null, 'true'], `${locale}: the plain ring says nothing`);
+      assert.deepEqual(says(mark('b')), ['tick', 'img', ready, ready, null], `${locale}: ready shows the tick`);
+      assert.equal(mark('b').innerHTML, reference.innerHTML, `${locale}: the very SVG the tab header draws`);
+      assert.deepEqual(says(mark('c')), ['', null, null, null, 'true'], `${locale}: a row in neither state shows nothing, and says nothing`);
       assert.equal(named(row('b')), 'B', `${locale}: the mark is never part of the row's name`);
     }
   } finally {
@@ -878,10 +899,18 @@ test('a ready row shows the tab\'s tick, a planning row its spinner, each named 
   flyout.syncCreateFlyout({ sessions: [{ id: 'a', title: 'A', ready: true }] });
   assert.equal(mark('a') === before, true, 'the same mark, no rebuild');
   assert.equal(flyout.isCreateFlyoutOpen(), true, 'the menu stays open');
-  assert.deepEqual(says(mark('a')), [SESSION_TICK, 'img', 'Ready to review', 'Ready to review', null]);
+  assert.deepEqual(says(mark('a')), ['tick', 'img', 'Ready to review', 'Ready to review', null]);
+  // a sync that changes nothing leaves the drawn tick as it is
+  const drawnTick = mark('a').firstElementChild;
+  flyout.syncCreateFlyout({ sessions: [{ id: 'a', title: 'A', ready: true }] });
+  assert.equal(mark('a').firstElementChild === drawnTick, true, 'the same SVG node, not redrawn');
   // another turn runs: the tick goes, the spinner comes
   flyout.syncCreateFlyout({ sessions: [{ id: 'a', title: 'A', running: true }] });
   assert.deepEqual(says(mark('a')), ['', 'img', 'Planning…', 'Planning…', null]);
+  assert.equal(mark('a').childElementCount, 0, 'the spinner is the mark itself: nothing is drawn inside it');
+  // the row loses its state: the mark is empty again
+  flyout.syncCreateFlyout({ sessions: [{ id: 'a', title: 'A' }] });
+  assert.deepEqual(says(mark('a')), ['', null, null, null, 'true']);
   flyout.closeCreateFlyout();
 });
 
@@ -1609,7 +1638,7 @@ test('a pick of a session row with the objective showing switches tabs in place:
   assert.equal(picked.tickSeen, true);
   assert.equal(before.tickSeen, false);
   assert.deepEqual(h.calls.dismissed, []);
-  assert.equal(h.calls.navSyncs, 1, 'the rows and the Create item follow: another row is current, a ready dot is gone');
+  assert.equal(h.calls.navSyncs, 1, 'the rows and the Create item follow: another row is current, a ready tick is gone');
   assert.equal(h.calls.focused, 1, 'keyboard focus goes into the modal');
 
   // the row of the session that is already on screen: nothing changes but focus
@@ -1730,6 +1759,7 @@ function navHarness() {
     t: i18n.t,
     escapeAttr: value => String(value),
     PLUS_NAV_SVG: vm.runInNewContext(plusSrc[1]),
+    SESSION_TICK,
     CHEVRON_NAV_SVG: '<svg data-icon="chevron"></svg>',
     syncAgentQuotaSidebarLocale: () => {},
     setLeftNavCollapsed: () => {},
@@ -1752,60 +1782,80 @@ function navHarness() {
     marks: () => ({
       arc: trigger().classList.contains('loading'),
       running: trigger().classList.contains('running'),
-      dot: trigger().classList.contains('ready'),
+      tick: trigger().classList.contains('ready'),
     }),
     icon: () => trigger().querySelector('.left-nav-icon'),
+    // (TPT9667) the tick the item carries from the start, hidden by styles.css until `ready`
+    readyTick: () => trigger().querySelector('.left-nav-icon > .left-nav-ready-tick'),
   };
 }
 
-test('the Create item shows one mark at a time: the arc while a turn runs, the dot once proposals wait unseen with the modal closed', () => {
-  const { sync, marks, icon } = navHarness();
+// The Create item's icon box holds the + icon and, after it, the ready tick's wrapper — written
+// once with the markup, never swapped or rewritten by a sync.
+function iconIsUntouched(h, plus, tick) {
+  const icon = h.icon();
+  return is(icon.firstElementChild, plus) && is(icon.lastElementChild, tick) && icon.childElementCount === 2;
+}
+
+test('the Create item shows one mark at a time: the arc while a turn runs, the tick once proposals wait unseen with the modal closed', () => {
+  const h = navHarness();
+  const { sync, marks, icon, readyTick } = h;
   const plus = icon().firstElementChild;
+  const tick = readyTick();
   assert.equal(plus?.tagName.toLowerCase(), 'svg', 'the + icon is in the markup from the start');
+  assert.ok(tick, 'so is the tick\'s wrapper, hidden by styles.css until the item is ready');
+  assert.equal(tick.getAttribute('aria-hidden'), 'true', 'a shape: the item is named by its aria-label');
+  // (TPT9667) the tick is session-tick.js's SVG, the one a ready session draws on its row and its tab header
+  const reference = document.createElement('div');
+  reference.innerHTML = SESSION_TICK;
+  assert.equal(tick.childElementCount, 1);
+  assert.equal(tick.firstElementChild.outerHTML, reference.firstElementChild.outerHTML, 'the shared tick, not a copy of it');
+  assert.equal(tick.querySelector('svg.session-tick polyline') !== null, true);
+  assert.equal(tick.querySelector('circle, ellipse, rect, path') === null, true, 'no circle or disc under it');
   // every combination the page passes, and the one it cannot (a turn running with proposals unseen)
   for (const modalOpen of [false, true]) {
     for (const streaming of [false, true]) {
       for (const ready of [false, true]) {
         sync({ modalOpen, streaming, ready });
         const where = `modal ${modalOpen ? 'open' : 'closed'}, ${streaming ? 'a turn running' : 'no turn running'}, ${ready ? 'proposals unseen' : 'nothing unseen'}`;
-        const { arc, running, dot } = marks();
+        const { arc, running, tick: shown } = marks();
         assert.equal(arc, streaming, `${where}: the arc is the running turn's`);
         assert.equal(running, streaming && !modalOpen, where);
-        assert.equal(dot, !streaming && ready && !modalOpen, `${where}: the dot comes only after the turn, with the modal closed`);
-        assert.equal(dot && (arc || running), false, `${where}: never both`);
+        assert.equal(shown, !streaming && ready && !modalOpen, `${where}: the tick comes only after the turn, with the modal closed`);
+        assert.equal(shown && (arc || running), false, `${where}: never both`);
         assert.equal(trigger().getAttribute('aria-busy'), String(streaming), where);
-        assert.equal(is(icon().firstElementChild, plus) && icon().childElementCount === 1, true, `${where}: the + icon stays, untouched`);
+        assert.equal(iconIsUntouched(h, plus, tick), true, `${where}: the + icon and the tick's wrapper stay, untouched`);
       }
     }
   }
 });
 
-test('a turn that starts takes the dot away; the dot comes back only once the reply lands with the modal closed', () => {
+test('a turn that starts takes the tick away; the tick comes back only once the reply lands with the modal closed', () => {
   const { sync, marks } = navHarness();
   const seen = () => {
-    const { arc, running, dot } = marks();
-    return [arc || running ? 'arc' : '', dot ? 'dot' : ''].filter(Boolean).join('+') || 'none';
+    const { arc, running, tick } = marks();
+    return [arc || running ? 'arc' : '', tick ? 'tick' : ''].filter(Boolean).join('+') || 'none';
   };
   const named = () => trigger().getAttribute('aria-label');
   sync({ ready: true }); // an earlier plan waits unseen
-  assert.deepEqual([seen(), named()], ['dot', i18n.t('nav.createReady')]);
+  assert.deepEqual([seen(), named()], ['tick', i18n.t('nav.createReady')]);
   sync({ modalOpen: true, streaming: true }); // Create opened (seen), the next message sent
   assert.deepEqual([seen(), named()], ['arc', i18n.t('nav.create')]);
   sync({ streaming: true }); // the modal closed while the turn runs
   assert.deepEqual([seen(), named()], ['arc', i18n.t('nav.createRunning')]);
   sync({ ready: true }); // the reply lands with the modal still closed
-  assert.deepEqual([seen(), named()], ['dot', i18n.t('nav.createReady')]);
+  assert.deepEqual([seen(), named()], ['tick', i18n.t('nav.createReady')]);
   sync({ modalOpen: true }); // opening the objective marks its proposals seen
   assert.deepEqual([seen(), named()], ['none', i18n.t('nav.create')]);
   sync({});
   assert.deepEqual([seen(), named()], ['none', i18n.t('nav.create')]);
 
   // a turn that ends while the modal is open, on proposals the user has not looked at (New Task
-  // was showing): no dot over the open modal, the dot once it closes
+  // was showing): no tick over the open modal, the tick once it closes
   sync({ modalOpen: true, ready: true });
   assert.equal(seen(), 'none');
   sync({ ready: true });
-  assert.equal(seen(), 'dot');
+  assert.equal(seen(), 'tick');
 
   // a stale class is overwritten by the next sync, never painted beside the other mark
   trigger().classList.add('ready');
@@ -1813,10 +1863,10 @@ test('a turn that starts takes the dot away; the dot comes back only once the re
   assert.equal(seen(), 'arc');
   trigger().classList.add('loading', 'running');
   sync({ ready: true });
-  assert.equal(seen(), 'dot');
+  assert.equal(seen(), 'tick');
 });
 
-test('template.html and styles.css: the running marks and the dot are never set, or painted, together', () => {
+test('template.html and styles.css: the running marks and the tick are never set, or painted, together', () => {
   const nav = extractFunctionBody(templateSrc, 'syncLeftNavPanel');
   // the item's three mark classes are each written once, from conditions that exclude each other
   const writes = [...nav.matchAll(/newBtn\??\.classList\.(?:add|remove|toggle|replace)\([^;]*;/g)]
@@ -1829,44 +1879,123 @@ test('template.html and styles.css: the running marks and the dot are never set,
   assert.match(nav, /const inBackground = !isNewSection;/);
   assert.equal((templateSrc.match(/\bnewBtn\b/g) || []).length, (nav.match(/\bnewBtn\b/g) || []).length,
     'only syncLeftNavPanel() holds the Create item');
-  // the + icon is set once, in the markup, and never swapped for another
-  assert.match(nav, /data-section="new" type="button">\s*<span class="left-nav-icon">\$\{PLUS_NAV_SVG\}<\/span>/);
+  // the + icon and the tick are set once, in the markup, and never swapped for another
+  assert.match(nav, /data-section="new" type="button">\s*<span class="left-nav-icon">\$\{PLUS_NAV_SVG\}<span class="left-nav-ready-tick" aria-hidden="true">\$\{SESSION_TICK\}<\/span><\/span>/);
   assert.equal(/\.left-nav-icon'\)|iconEl|innerHTML = isReady/.test(nav), false, 'no per-render icon write');
-  assert.equal(templateSrc.includes('TICK_NAV_SVG'), false, 'no tick icon to swap in');
+  assert.equal(templateSrc.includes('TICK_NAV_SVG'), false, 'no tick icon of the menu\'s own: the session tick is the one');
+  // (TPT9667) that one tick reaches template.html from index.js, like the flyout does
+  assert.match(templateSrc, /const \{ SESSION_TICK \} = window\.TipTask\.sessionTick;/);
+  assert.match(read('index.js'), /import \* as sessionTick from '\.\/session-tick\.js';[^\n]*\n[\s\S]*window\.TipTask\.sessionTick = sessionTick;/);
 
-  // styles.css: the arc belongs to .loading, and the dot's only selector refuses a running item
+  // styles.css: the arc belongs to .loading, and the tick's only selector refuses a running item
   const rules = css.replace(/\/\*[\s\S]*?\*\//g, '');
   const selectors = [...rules.matchAll(/([^{}]+)\{/g)]
     .flatMap(m => m[1].split(',').map(s => s.trim()))
     .filter(s => s.includes('.left-nav-btn--primary'));
-  const dot = '.left-nav-btn--primary.ready:not(.loading):not(.running) .left-nav-icon::before';
+  const tick = '.left-nav-btn--primary.ready:not(.loading):not(.running) .left-nav-ready-tick';
   const arc = '.left-nav-btn--primary.loading .left-nav-icon::after';
   const painted = selectors.filter(s => /\.left-nav-icon(?:::before|::after)?$/.test(s) || /\.(?:ready|running)\b/.test(s));
-  assert.deepEqual([...new Set(painted)].sort(), [arc, '.left-nav-btn--primary.running', dot].sort(),
-    'the arc, the running label and the dot are the only marks on the Create item');
+  assert.deepEqual([...new Set(painted)].sort(), [arc, '.left-nav-btn--primary.running', tick].sort(),
+    'the arc, the running label and the tick are the only marks on the Create item: no dot is left on ::before');
   assert.match(rule(arc), /border-top-color: var\(--c-primary-border\);/);
-  assert.match(rule(dot), /background: var\(--c-success\);/);
-  assert.match(rule(dot), /box-shadow: 0 0 0 2px var\(--c-bg-card\);/);
-  assert.match(rule(dot), /position: absolute;\s*top: -4px;\s*right: -5px;/, 'on the icon\'s corner, out of its way');
-  assert.match(rule(dot), /animation: left-nav-ready-in 0\.2s ease-out;/);
+  // the tick: hidden by default, shown only by the one selector above, in the session tick's colour
+  assert.match(rule('.left-nav-ready-tick'), /display: none;/, 'hidden unless the item is ready');
+  const shown = rule(tick);
+  assert.match(shown, /display: block;/);
+  assert.match(shown, /color: var\(--c-success\);/);
+  assert.match(shown, /position: absolute;\s*top: -3px;\s*right: -3\.5px;\s*width: 12px;\s*height: 12px;/, 'on the icon\'s corner, out of the + arms\' way');
+  assert.match(shown, /animation: left-nav-ready-in 0\.2s ease-out;/);
+  assert.equal(/background|box-shadow|border/.test(shown), false, 'a tick, not a disc and a ring');
+  assert.match(rule('.left-nav-ready-tick .session-tick'), /width: 100%;\s*height: 100%;/, 'sized by the badge: `.left-nav-icon svg` would make it the icon\'s 20px');
   assert.match(rule('.left-nav-icon'), /position: relative;/, 'both marks are drawn on the icon\'s own box');
-  assert.match(rules, /@media \(prefers-reduced-motion: reduce\) \{\s*\.left-nav-btn--primary\.loading \.left-nav-icon::after \{ animation-duration: 2\.4s; \}\s*\.left-nav-btn--primary\.ready:not\(\.loading\):not\(\.running\) \.left-nav-icon::before \{ animation: none; \}/);
-  // forced colours: the dot keeps a colour of its own, and the arc stays an arc
-  assert.match(rules, /@media \(forced-colors: active\) \{\s*\.left-nav-btn--primary\.loading \.left-nav-icon::after \{\s*forced-color-adjust: none;\s*border-color: transparent;\s*border-top-color: Highlight;\s*\}\s*\.left-nav-btn--primary\.ready:not\(\.loading\):not\(\.running\) \.left-nav-icon::before \{\s*forced-color-adjust: none;\s*background: Highlight;/);
+  assert.match(rules, /@keyframes left-nav-ready-in \{\s*from \{ opacity: 0; transform: scale\(0\.4\); \}\s*\}/);
+  assert.match(rules, /@media \(prefers-reduced-motion: reduce\) \{\s*\.left-nav-btn--primary\.loading \.left-nav-icon::after \{ animation-duration: 2\.4s; \}\s*\.left-nav-btn--primary\.ready:not\(\.loading\):not\(\.running\) \.left-nav-ready-tick \{ animation: none; \}/);
+  // forced colours: the tick keeps a colour of its own, and the arc stays an arc
+  assert.match(rules, /@media \(forced-colors: active\) \{\s*\.left-nav-btn--primary\.loading \.left-nav-icon::after \{\s*forced-color-adjust: none;\s*border-color: transparent;\s*border-top-color: Highlight;\s*\}\s*\.left-nav-btn--primary\.ready:not\(\.loading\):not\(\.running\) \.left-nav-ready-tick \{\s*forced-color-adjust: none;\s*color: Highlight;/);
   const block = css.slice(css.indexOf('/* (TPT9435) The Create item shows one activity mark'), css.indexOf('.left-nav-chevron {'));
   assert.ok(block.length > 0);
   assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(block.replace(/\/\*[\s\S]*?\*\//g, '')), false, 'no hard-coded hex colours');
+  assert.equal(/left-nav-icon::before/.test(rules), false, 'the filled dot (the icon\'s ::before) is gone');
+});
+
+// (TPT9667) The burger menu's Create row has the Create item's two marks, as shapes after its
+// text, in place of the ⟳ and ✓ glyphs: template.html's mobileCreateItemHtml(), from source.
+function mobileRow(isNewSection, isStreaming, isReady) {
+  const context = vm.createContext({ t: i18n.t, escapeAttr: value => String(value), SESSION_TICK });
+  vm.runInContext(templateFunction('mobileCreateItemHtml'), context);
+  const holder = document.createElement('div');
+  holder.innerHTML = context.mobileCreateItemHtml(isNewSection, isStreaming, isReady);
+  assert.equal(holder.childElementCount, 1, 'one button');
+  return holder.firstElementChild;
+}
+
+test('the burger menu\'s Create row shows the Create item\'s marks: the spinner while a turn runs, the tick once proposals wait unseen', () => {
+  const reference = document.createElement('div');
+  reference.innerHTML = SESSION_TICK;
+  for (const isNewSection of [false, true]) {
+    for (const isStreaming of [false, true]) {
+      for (const isReady of [false, true]) {
+        const where = `modal ${isNewSection ? 'open' : 'closed'}, ${isStreaming ? 'a turn running' : 'no turn running'}, ${isReady ? 'proposals unseen' : 'nothing unseen'}`;
+        const el = mobileRow(isNewSection, isStreaming, isReady);
+        assert.equal(el.tagName.toLowerCase(), 'button', where);
+        assert.equal(el.className, `mobile-menu-item${isNewSection ? ' active' : ''}`, where);
+        assert.equal(el.dataset.mobileTab, 'new', where);
+        assert.equal(/[⟳✓]/.test(el.textContent), false, `${where}: no text glyph`);
+        assert.equal(el.firstChild.textContent, `${i18n.t('nav.create')} ...`, `${where}: the row's text is as it was`);
+        const spinner = el.querySelector('.mobile-menu-mark--running');
+        const tick = el.querySelector('.mobile-menu-mark--ready');
+        const marks = el.querySelectorAll('.mobile-menu-mark');
+        // the same rule as the left item's classes: the spinner follows the turn, the tick the
+        // plan that waits unseen — only after the turn, only with the modal closed — never both
+        assert.equal(spinner !== null, isStreaming, `${where}: the spinner is the running turn's`);
+        assert.equal(tick !== null, !isStreaming && isReady && !isNewSection, `${where}: the tick comes only after the turn, with the modal closed`);
+        assert.equal(marks.length, (spinner ? 1 : 0) + (tick ? 1 : 0), `${where}: one mark at most`);
+        for (const mark of marks) assert.equal(mark.getAttribute('aria-hidden'), 'true', `${where}: a shape, not a name`);
+        if (spinner) {
+          assert.equal(spinner.childElementCount, 1, where);
+          assert.equal(spinner.firstElementChild.className, 'session-spinner', `${where}: the generic spinner`);
+        }
+        if (tick) assert.equal(tick.firstElementChild.outerHTML, reference.firstElementChild.outerHTML, `${where}: the shared tick`);
+        // named as the left item is, and only when that item is: never while the modal is open
+        const label = isNewSection ? null : isStreaming ? i18n.t('nav.createRunning') : tick ? i18n.t('nav.createReady') : null;
+        assert.equal(el.getAttribute('aria-label'), label, where);
+      }
+    }
+  }
+  // the call site hands it the page's own three values, in place of the glyph conditions
+  const menu = extractFunctionBody(templateSrc, '_loadAndRenderImpl');
+  assert.match(menu, /\$\{mobileCreateItemHtml\(isNewSection, isStreaming, isReady\)\}/);
+  assert.equal(/data-mobile-tab="new"/.test(menu), false, 'the row\'s markup is the function\'s alone');
+  assert.equal(/⟳|\? ' ✓'/.test(menu), false, 'no text glyph is written after the row\'s text');
+});
+
+test('styles.css: the burger menu\'s marks keep the Create item\'s colours, and a colour of their own under forced colours', () => {
+  const rules = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.match(rule('.mobile-menu-mark'), /display: inline-flex;[\s\S]*margin-left: 0\.45rem;/);
+  assert.match(rule('.mobile-menu-mark--running .session-spinner'), /border-top-color: var\(--c-primary-border\);/, 'the arc\'s colour on the item');
+  assert.match(rule('.mobile-menu-mark--ready'), /color: var\(--c-success\);/, 'the tick\'s colour everywhere');
+  assert.match(rules, /@media \(forced-colors: active\) \{\s*\.mobile-menu-mark--running \.session-spinner \{\s*forced-color-adjust: none;\s*border-color: transparent;\s*border-top-color: Highlight;\s*\}\s*\.mobile-menu-mark--ready \{\s*forced-color-adjust: none;\s*color: Highlight;/);
+  assert.match(rule('.session-tick'), /width: 1rem;\s*height: 1rem;/, 'the tick is sized by the shared rule');
 });
 
 // ── The session rows' data (TPT9600) ────────────────────────────────────────────────────────
 // template.html's getObjectiveSessions() says which objective sessions get a row and what each
 // row shows, from the objective's tabs (chat-ui.js state.tabsState). Run from source.
 
-// The title cap, objectiveSessionTitle() and getObjectiveSessions(), as template.html has them.
+// (TPT9665) chat-ui.js tabMark(), the one rule a row's state is read through — the tab header
+// asks the same function. chat-ui.js cannot be imported here, so it is cut out of the source.
+function tabMarkSource() {
+  const chatSource = read('chat-ui.js');
+  const start = chatSource.indexOf('function tabMark(');
+  assert.notEqual(start, -1, 'chat-ui.js has tabMark()');
+  return chatSource.slice(start, chatSource.indexOf('\n}', start) + 2);
+}
+
+// tabMark(), the title cap, objectiveSessionTitle() and getObjectiveSessions(), as the page has them.
 function sessionSources() {
   const cap = /^const OBJECTIVE_SESSION_TITLE_MAX = \d+;$/m.exec(templateSrc);
   assert.ok(cap, 'OBJECTIVE_SESSION_TITLE_MAX is a one-line number constant in template.html');
-  return [cap[0], templateFunction('objectiveSessionTitle'), templateFunction('getObjectiveSessions')].join('\n');
+  return [tabMarkSource(), cap[0], templateFunction('objectiveSessionTitle'), templateFunction('getObjectiveSessions')].join('\n');
 }
 
 // Values built inside the vm belong to its realm: compare their JSON.
@@ -1925,8 +2054,8 @@ test('template.html: each session carries its own state — running, ready, neit
   page.tabsState[4].chatState.tickSeen = true;
   const states = isNewSection => Object.fromEntries(sessionsOf(page, isNewSection)
     .map(({ id, running, ready }) => [id, running ? 'running' : ready ? 'ready' : '']));
-  // (TPT9629) ready once the plan is in, seen or not — whenever the session's tab header shows the
-  // done tick or the unseen-proposals dot (chat-tab-navigation.test.js holds the two to one rule)
+  // (TPT9665) ready once the plan is in, seen or not — exactly when the session's tab header shows
+  // its tick (chat-tab-navigation.test.js holds the two to one rule)
   assert.deepEqual(states(false), {
     sent: 'running', streaming: 'running', again: 'running', ready: 'ready', seen: 'ready', talk: 'ready', bare: '',
   });
@@ -1941,13 +2070,21 @@ test('template.html: each session carries its own state — running, ready, neit
   const shown = sessionsOf(page, true);
   assert.deepEqual(shown.filter(session => session.current).map(session => session.id), ['ready']);
   assert.equal(shown.find(session => session.id === 'ready').ready, true);
-  // a session whose proposals came with no finished turn status is ready only while they wait unseen
+  // a session that holds proposals is ready whatever its turn status says, on screen or not
   const unfinished = sessionTab('pending', [asked('seven'), proposals()], { status: 'idle' });
   page.tabsState.push(unfinished);
   page.activeTabId = 'pending';
-  assert.equal(sessionsOf(page, true).find(session => session.id === 'pending').ready, false, 'on screen');
+  assert.equal(sessionsOf(page, true).find(session => session.id === 'pending').ready, true, 'on screen');
   page.activeTabId = 'ready';
   assert.equal(sessionsOf(page, true).find(session => session.id === 'pending').ready, true, 'waiting unseen');
+  // a turn that failed leaves no mark — unless proposals came before it
+  const failed = sessionTab('failed', [asked('eight')], { status: 'error' });
+  const failedAfterPlan = sessionTab('failedAfterPlan', [asked('nine'), proposals()], { status: 'error' });
+  page.tabsState.push(failed, failedAfterPlan);
+  assert.deepEqual(plain(sessionsOf(page, true).filter(session => session.id.startsWith('failed')).map(({ id, running, ready }) => [id, running, ready])),
+    [['failed', false, false], ['failedAfterPlan', false, true]]);
+  page.tabsState.pop();
+  page.tabsState.pop();
   page.tabsState.pop();
   assert.equal(states(true).sent, 'running', 'the other sessions keep their own state');
   // a running session on screen is both current and running
@@ -2032,8 +2169,10 @@ test('template.html: a session\'s title reads its prompt as the user does — at
 });
 
 test('the rows follow the objective\'s tabs through the left menu\'s sync; the Create item\'s marks stay as they were', () => {
-  const { page, fromState, marks, icon } = navHarness();
+  const nav = navHarness();
+  const { page, fromState, marks, icon } = nav;
   const plus = icon().firstElementChild;
+  const readyTick = nav.readyTick();
   const shown = () => rows().map(el => [el.dataset.sessionId, el.dataset.state || '', el.classList.contains('is-current') ? 'current' : '']);
   // (TPT9601) New Objective says nothing of any session, and is the current item only while the
   // modal is on the new-objective prompt.
@@ -2061,7 +2200,7 @@ test('the rows follow the objective\'s tabs through the left menu\'s sync; the C
   fromState();
   assert.deepEqual(shown(), [['A', 'running', 'current']]);
   assert.equal(row('A').querySelector('.create-flyout-session-title').textContent, 'Add a billing webhook');
-  assert.deepEqual(marks(), { arc: true, running: false, dot: false });
+  assert.deepEqual(marks(), { arc: true, running: false, tick: false });
   assert.deepEqual([entrySays(), entryCurrent()], [hint, false],
     'a session is on screen now: its row says it runs and is current, New Objective neither');
   const rowA = row('A');
@@ -2070,22 +2209,22 @@ test('the rows follow the objective\'s tabs through the left menu\'s sync; the C
   page.activeTab = 'board';
   fromState();
   assert.deepEqual(shown(), [['A', 'running', '']]);
-  assert.deepEqual([marks(), named()], [{ arc: true, running: true, dot: false }, i18n.t('nav.createRunning')]);
+  assert.deepEqual([marks(), named()], [{ arc: true, running: true, tick: false }, i18n.t('nav.createRunning')]);
 
-  // Its proposals land: the row turns ready, in place; the Create item shows its dot.
+  // Its proposals land: the row turns ready, in place; the Create item shows its tick.
   page.tabsState[0].status = 'done';
   page.tabsState[0].chatState.messages.push(proposals());
   fromState();
   assert.deepEqual(shown(), [['A', 'ready', '']]);
   assert.equal(is(row('A'), rowA), true, 'the same button: a pointer or the keyboard resting on it is not disturbed');
-  assert.deepEqual([marks(), named()], [{ arc: false, running: false, dot: true }, i18n.t('nav.createReady')]);
+  assert.deepEqual([marks(), named()], [{ arc: false, running: false, tick: true }, i18n.t('nav.createReady')]);
   assert.equal(entrySays(), hint);
 
   // A second session starts planning: each row shows its own state, the Create item the arc alone.
   page.tabsState.push(sessionTab('B', [asked('Fix the login redirect')], { status: 'streaming' }));
   fromState();
   assert.deepEqual(shown(), [['A', 'ready', ''], ['B', 'running', '']]);
-  assert.deepEqual(marks(), { arc: true, running: true, dot: false }, 'a running turn comes first: no dot beside the arc');
+  assert.deepEqual(marks(), { arc: true, running: true, tick: false }, 'a running turn comes first: no tick beside the arc');
   assert.equal(entrySays(), hint);
 
   // (TPT9601) New Objective is picked while one plan waits and one runs: the modal opens on a new
@@ -2097,17 +2236,17 @@ test('the rows follow the objective\'s tabs through the left menu\'s sync; the C
   fromState();
   assert.deepEqual(shown(), [['A', 'ready', ''], ['B', 'running', '']]);
   assert.equal(entryCurrent(), true);
-  assert.deepEqual(marks(), { arc: true, running: false, dot: false });
+  assert.deepEqual(marks(), { arc: true, running: false, tick: false });
 
   // The first session is opened from its row (openCreateMode() marks it seen): current, and
-  // (TPT9629) still ready — its row shows the tick its tab header does; the Create item, no dot.
+  // (TPT9629) still ready — its row shows the tick its tab header does; the Create item, no tick.
   page.activeTabId = 'A';
   page.tabsState[0].chatState.tickSeen = true;
   fromState();
   assert.deepEqual(shown(), [['A', 'ready', 'current'], ['B', 'running', '']]);
-  assert.equal(row('A').querySelector('.create-flyout-session-mark').textContent, SESSION_TICK);
+  assert.equal(row('A').querySelector('.create-flyout-session-mark svg.session-tick') !== null, true, 'the tick, an SVG');
   assert.equal(entryCurrent(), false);
-  assert.deepEqual(marks(), { arc: true, running: false, dot: false });
+  assert.deepEqual(marks(), { arc: true, running: false, tick: false });
 
   // Its tasks are saved: the tab is gone, and so is the row. The other row is the same button.
   const rowB = row('B');
@@ -2126,8 +2265,8 @@ test('the rows follow the objective\'s tabs through the left menu\'s sync; the C
   assert.equal(rows().length, 0);
   assert.equal(group().hidden, true);
   assert.deepEqual([marks(), named(), entrySays(), entryCurrent()],
-    [{ arc: false, running: false, dot: false }, i18n.t('nav.create'), hint, false]);
-  assert.equal(is(icon().firstElementChild, plus) && icon().childElementCount === 1, true, 'the + icon is untouched throughout');
+    [{ arc: false, running: false, tick: false }, i18n.t('nav.create'), hint, false]);
+  assert.equal(iconIsUntouched(nav, plus, readyTick), true, 'the + icon and the tick\'s wrapper are untouched throughout');
 });
 
 // (TPT9601) The other New Objective controls follow the entry's rule: the empty board's Create
@@ -2387,17 +2526,21 @@ test('styles.css: a session row is an entry\'s size, one indented line in the en
   assert.match(block, /\.create-flyout-session\.is-current,\s*\.create-flyout-session\.is-current:hover,\s*\.create-flyout-session\.is-current:focus \{\s*background-color: var\(--left-nav-active-bg\);\s*box-shadow: inset 3px 0 0 var\(--left-nav-active-fg\);/);
   assert.match(rule('.create-flyout-session.is-current .create-flyout-session-title'), /color: var\(--left-nav-active-fg\);/);
 
-  // the mark: a plain ring, a spinner while the plan runs, a dot once proposals wait
-  const ring = rule('.create-flyout-session-mark');
-  assert.match(ring, /border: 1\.5px solid currentColor;\s*border-radius: 50%;\s*color: var\(--c-text-secondary\);/);
+  // (TPT9665) the mark: no look of its own while the row has no state — no ring, no dot, only its
+  // place in the first column — a spinner while the plan runs, the tab's tick once it is in
+  const blank = rule('.create-flyout-session-mark');
+  assert.equal(blank.replace(/\s+/g, ' ').trim(), 'justify-self: center;', 'a row with no state draws nothing');
   const spinner = rule('.create-flyout-session[data-state="running"] .create-flyout-session-mark');
-  assert.match(spinner, /border-top-color: currentColor;\s*color: var\(--c-primary-text\);\s*animation: spin 0\.8s linear infinite;/);
+  assert.match(spinner, /border-radius: 50%;\s*border-top-color: currentColor;\s*color: var\(--c-primary-text\);\s*animation: spin 0\.8s linear infinite;/);
   assert.match(css, /@keyframes spin \{/);
-  // (TPT9629) ready: the tab's tick — the same token, weight and size as .chat-tab-tick, no ring
+  // ready: the tab's tick — the SVG is drawn in currentColor and sized by .session-tick, so the
+  // row only names the colour: the tab's token, no ring, no fill
   const tick = rule('.create-flyout-session[data-state="ready"] .create-flyout-session-mark');
-  assert.match(tick, /width: auto;\s*height: auto;\s*border: 0;\s*border-radius: 0;\s*color: var\(--c-success\);\s*font-weight: 700;\s*font-size: 0\.75rem;\s*line-height: 1;/);
-  assert.equal(/background/.test(tick), false, 'a glyph, not a filled dot');
-  assert.match(rule('.chat-tab-tick'), /color: var\(--c-success\); font-weight: 700; font-size: 0\.75rem;/);
+  assert.equal(tick.replace(/\s+/g, ' ').trim(), 'color: var(--c-success);');
+  assert.match(rule('.chat-tab-tick'), /color: var\(--c-success\);/, 'the same token on the tab header');
+  assert.match(rule('.session-tick'), /display: block;\s*flex-shrink: 0;\s*width: 1rem;\s*height: 1rem;/, 'one size, 1rem, wherever it is drawn');
+  assert.equal(css.includes('chat-tab-ready'), false, 'no ready dot');
+  assert.equal(css.includes('chat-tab-err'), false, 'no failed mark');
 
   // reduced motion: no spinning, no fade; forced colours: the marks and the current row stay visible
   const media = (query) => {
@@ -2412,7 +2555,7 @@ test('styles.css: a session row is an entry\'s size, one indented line in the en
   const forced = media('forced-colors: active');
   assert.match(forced, /\.create-flyout-session\.is-current \{\s*outline: 1px solid Highlight;\s*outline-offset: -3px;\s*\}/);
   assert.match(forced, /\.create-flyout-session:focus-visible \{\s*outline: 2px solid Highlight;\s*outline-offset: -2px;\s*\}/);
-  assert.match(forced, /\.create-flyout-session-mark \{\s*forced-color-adjust: none;\s*color: ButtonText;\s*\}/);
+  assert.match(forced, /\.create-flyout-session-mark \{\s*forced-color-adjust: none;\s*\}/);
   assert.match(forced, /\.create-flyout-session\[data-state="running"\] \.create-flyout-session-mark \{\s*border-color: transparent;\s*border-top-color: Highlight;\s*\}/);
   assert.match(forced, /\.create-flyout-session\[data-state="ready"\] \.create-flyout-session-mark \{\s*color: Highlight;\s*\}/);
 
@@ -2518,9 +2661,9 @@ test('flyout and heading text clear AA on every ground they sit on, in every pal
 
 // (TPT9435) The Create item's marks are graphics, not text: each must clear 3:1 against every
 // ground next to it. The arc meets the card, the hover tint and — with the Create modal open —
-// the active row's --left-nav-active-bg; the dot only ever shows with the modal closed, on the
-// card (its own ring) or the hover tint.
-test('the Create item\'s arc and dot clear 3:1 on every ground they sit on, in every palette', () => {
+// the active row's --left-nav-active-bg; the tick only ever shows with the modal closed, on the
+// card or the hover tint.
+test('the Create item\'s arc and tick clear 3:1 on every ground they sit on, in every palette', () => {
   const { root, dark, darkIds, palettes } = paletteSet();
   const activeBgPercent = mixPercent('--left-nav-active-bg', block(':root'));
   const arcPercent = { light: mixPercent('--c-primary-border', block(':root')), dark: mixPercent('--c-primary-border', block('\\.theme-dark')) };
@@ -2529,7 +2672,7 @@ test('the Create item\'s arc and dot clear 3:1 on every ground they sit on, in e
     const card = rgb(values['--c-bg-card']);
     const primary = rgb(values['--c-primary']);
     const arc = mix(primary, rgb(values['--c-text']), isDark ? arcPercent.dark : arcPercent.light);
-    const dot = rgb((isDark ? dark : root)['--c-success']);
+    const tick = rgb((isDark ? dark : root)['--c-success']);
     const grounds = {
       card,
       'hover tint': over(values['--c-primary-light'], card),
@@ -2540,9 +2683,43 @@ test('the Create item\'s arc and dot clear 3:1 on every ground they sit on, in e
       assert.ok(ratio >= 3, `${id}: ${name} on ${ground} is ${ratio.toFixed(2)}:1; expected at least 3:1`);
     };
     for (const ground of Object.keys(grounds)) need('the arc (--c-primary-border)', arc, ground);
-    need('the dot (--c-success)', dot, 'card');
-    need('the dot (--c-success)', dot, 'hover tint');
+    need('the tick (--c-success)', tick, 'card');
+    need('the tick (--c-success)', tick, 'hover tint');
   }
+  // the colours the arithmetic is done for: the tick is --c-success on the card or the hover tint
+  assert.match(rule('.left-nav-btn--primary.ready:not(.loading):not(.running) .left-nav-ready-tick'), /color: var\(--c-success\);/);
+  assert.match(block(':root'), /--left-nav-btn-state-bg: var\(--c-primary-light\);/);
+});
+
+// (TPT9667) The burger menu's marks are graphics too: the spinner arc (--c-primary-border) and the
+// tick (--c-success) must clear 3:1 on the menu's own ground (--c-nav-bg) and on a row's hover
+// tint (--c-primary-lighter over it), in every palette.
+test('the burger menu\'s Create marks clear 3:1 on the menu and on a hovered row, in every palette', () => {
+  assert.match(rule('.mobile-menu'), /background: var\(--c-nav-bg\);/);
+  assert.match(rule('.mobile-menu-item:hover'), /background: var\(--c-primary-lighter\);/);
+  assert.match(rule('.mobile-menu-mark--running .session-spinner'), /border-top-color: var\(--c-primary-border\);/);
+  assert.match(rule('.mobile-menu-mark--ready'), /color: var\(--c-success\);/);
+  const { root, dark, darkIds, palettes } = paletteSet();
+  const arcPercent = { light: mixPercent('--c-primary-border', block(':root')), dark: mixPercent('--c-primary-border', block('\\.theme-dark')) };
+  let checked = 0;
+  for (const { id, values } of palettes) {
+    const isDark = darkIds.has(id);
+    const menu = rgb(values['--c-nav-bg']);
+    const primary = rgb(values['--c-primary']);
+    const marks = {
+      'the spinner (--c-primary-border)': mix(primary, rgb(values['--c-text']), isDark ? arcPercent.dark : arcPercent.light),
+      'the tick (--c-success)': rgb((isDark ? dark : root)['--c-success']),
+    };
+    const grounds = { 'the menu': menu, 'a hovered row': over(values['--c-primary-lighter'], menu) };
+    for (const [name, colour] of Object.entries(marks)) {
+      for (const [ground, bg] of Object.entries(grounds)) {
+        const ratio = contrast(colour, bg);
+        assert.ok(ratio >= 3, `${id}: ${name} on ${ground} is ${ratio.toFixed(2)}:1; expected at least 3:1`);
+        checked++;
+      }
+    }
+  }
+  assert.equal(checked, palettes.length * 4, 'every palette, both marks, both grounds');
 });
 
 // (TPT9600) A row's title is text (4.5:1) and its mark a graphic (3:1). Each is checked in the
@@ -2553,13 +2730,13 @@ test('a session row\'s title and mark clear AA on every ground the row shows, in
   assert.deepEqual({
     title: colourToken('.create-flyout-session'),
     currentTitle: colourToken('.create-flyout-session.is-current .create-flyout-session-title'),
-    ring: colourToken('.create-flyout-session-mark'),
+    blank: colourToken('.create-flyout-session-mark'),
     spinner: colourToken('.create-flyout-session[data-state="running"] .create-flyout-session-mark'),
-    dot: colourToken('.create-flyout-session[data-state="ready"] .create-flyout-session-mark'),
+    tick: colourToken('.create-flyout-session[data-state="ready"] .create-flyout-session-mark'),
   }, {
-    title: '--c-text', currentTitle: '--left-nav-active-fg', ring: '--c-text-secondary',
-    spinner: '--c-primary-text', dot: '--c-success',
-  }, 'the colours the arithmetic below is done for');
+    title: '--c-text', currentTitle: '--left-nav-active-fg', blank: undefined,
+    spinner: '--c-primary-text', tick: '--c-success',
+  }, 'the colours the arithmetic below is done for: a row with no state draws nothing, so it has none');
 
   const { root, dark, darkIds, palettes } = paletteSet();
   const percent = name => ({ light: mixPercent(name, block(':root')), dark: mixPercent(name, block('\\.theme-dark')) });
@@ -2587,45 +2764,49 @@ test('a session row\'s title and mark clear AA on every ground the row shows, in
     need('the title (--c-text)', text, 'hover tint', 4.5);
     need('the current row\'s title (--left-nav-active-fg)', mix(primary, text, activeFgPercent[theme]), 'current row', 4.5);
     const marks = {
-      'the ring (--c-text-secondary)': rgb(values['--c-text-secondary']),
       'the spinner (--c-primary-text)': mix(primary, text, accentPercent[theme]),
-      'the ready dot (--c-success)': rgb((isDark ? dark : root)['--c-success']),
+      'the ready tick (--c-success)': rgb((isDark ? dark : root)['--c-success']),
     };
     for (const [name, colour] of Object.entries(marks)) {
       for (const ground of Object.keys(grounds)) need(name, colour, ground, 3);
     }
   }
-  assert.equal(checked, palettes.length * 12);
+  assert.equal(checked, palettes.length * 9);
 });
 
-// (TPT9601) A session's ready dot on its tab header in the Create modal is the dot of its row
-// here, on the modal's own ground. The tab on screen never carries it (chat-ui.js tabMark();
-// chat-tab-navigation.test.js), so the dot meets the panel's --c-bg and the hover tint a tab that
-// is not selected takes. A graphic: 3:1.
-test('a session tab\'s ready dot is its row\'s dot, and clears 3:1 on the Create modal in every palette', () => {
+// (TPT9665) A session's tick on its tab header in the Create modal is the tick of its row here, in
+// the same token, on the modal's own ground. Any tab can carry it, the selected one included
+// (chat-ui.js tabMark(); chat-tab-navigation.test.js), so it meets the panel's --c-bg, the hover
+// tint of a tab under the pointer and the tint of the selected tab. A graphic: 3:1.
+test('a session tab\'s tick is its row\'s tick, and clears 3:1 on every tab ground of the Create modal in every palette', () => {
   const rules = css.replace(/\/\*[\s\S]*?\*\//g, '');
-  const dot = rule('.chat-tab-ready');
-  assert.match(dot, /flex-shrink: 0;\s*width: 8px;\s*height: 8px;\s*border-radius: 50%;\s*background-color: var\(--c-success\);/);
-  assert.match(rule('.create-flyout-session[data-state="ready"] .create-flyout-session-mark'), /color: var\(--c-success\);/, 'the same token as the row\'s dot');
-  assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(dot), false, 'no hard-coded hex colour');
-  // forced colours drop background colours: the dot keeps one of its own
-  assert.match(rules, /@media \(forced-colors: active\) \{\s*\.chat-tab-ready \{\s*forced-color-adjust: none;\s*background-color: Highlight;\s*\}\s*\}/);
+  const tick = rule('.chat-tab-tick');
+  assert.match(tick, /display: inline-flex;\s*flex-shrink: 0;\s*color: var\(--c-success\);/);
+  assert.match(rule('.create-flyout-session[data-state="ready"] .create-flyout-session-mark'), /color: var\(--c-success\);/, 'the same token as the row\'s tick');
+  assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(tick), false, 'no hard-coded hex colour');
+  // forced colours repaint the stroke in the text colour: the tick keeps one of its own
+  assert.match(rules, /@media \(forced-colors: active\) \{\s*\.chat-tab-tick \{\s*forced-color-adjust: none;\s*color: Highlight;\s*\}\s*\}/);
   // the grounds the arithmetic below is done for
   assert.match(rule('.objective-modal-panel'), /background: var\(--c-bg\);/);
   assert.match(rule('.chat-tab'), /background: transparent;/);
   assert.match(rules, /\.chat-tab:hover \{ background: var\(--c-primary-lighter\);/);
+  assert.match(rules, /\.chat-tab--active,\s*\.chat-tab--active:hover \{ background: var\(--c-primary-light\);/);
 
   const { root, dark, darkIds, palettes } = paletteSet();
   let checked = 0;
   for (const { id, values } of palettes) {
     const success = rgb((darkIds.has(id) ? dark : root)['--c-success']);
     const page = rgb(values['--c-bg']);
-    const grounds = { 'the modal': page, 'a tab under the pointer': over(values['--c-primary-lighter'], page) };
+    const grounds = {
+      'the modal': page,
+      'a tab under the pointer': over(values['--c-primary-lighter'], page),
+      'the selected tab': over(values['--c-primary-light'], page),
+    };
     for (const [ground, bg] of Object.entries(grounds)) {
       const ratio = contrast(success, bg);
-      assert.ok(ratio >= 3, `${id}: the ready dot (--c-success) on ${ground} is ${ratio.toFixed(2)}:1; expected at least 3:1`);
+      assert.ok(ratio >= 3, `${id}: the ready tick (--c-success) on ${ground} is ${ratio.toFixed(2)}:1; expected at least 3:1`);
       checked++;
     }
   }
-  assert.equal(checked, palettes.length * 2);
+  assert.equal(checked, palettes.length * 3);
 });

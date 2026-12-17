@@ -1,12 +1,10 @@
 // Keep static system rules separate from the user objective for prompt caching.
 // Downstream normalization enforces project status names. Origin-task refinement
-// takes precedence over grouping.
-export function buildObjectiveSystemPrompt({ groupingEnabled = true, originTaskKey = null, roles, names, active, presetRules = '' }) {
+// changes who the parent is: the origin task itself rather than a new container.
+export function buildObjectiveSystemPrompt({ originTaskKey = null, roles, names, active, presetRules = '' }) {
   const objectiveSummaryParentClause = originTaskKey
-    ? `You are REFINING the existing task ${originTaskKey}, not creating a fresh objective from scratch — regardless of this project's grouping setting. ${originTaskKey} is the parent when this objective needs more than one task (already exists, just gains children); it is refined in place, turned into a regular task, when it needs exactly one — no new task is created in that case.`
-    : groupingEnabled
-    ? 'This becomes the title of the parent task auto-created ONLY when this objective proposes more than one new task — a lone proposed task gets no parent and no container.'
-    : 'This project has objective/parent-task grouping turned OFF — every proposed task is saved standalone, never wrapped in a parent container, regardless of how many tasks are proposed; the summary is used for chat display only.';
+    ? `You are REFINING the existing task ${originTaskKey}, not creating a fresh objective from scratch. ${originTaskKey} is the parent when this objective needs more than one task (already exists, just gains children); it is refined in place, turned into a regular task, when it needs exactly one — no new task is created in that case.`
+    : 'This becomes the title of the parent task auto-created ONLY when this objective proposes more than one new task — a lone proposed task gets no parent and no container.';
   const originWorkflowNote = originTaskKey
     ? `\n\nORIGIN-LINKED PLANNING: propose exactly ONE "new" task if the work is genuinely one task — it will be written back onto ${originTaskKey} in place. Propose TWO OR MORE "new" tasks only when the work genuinely needs several — they become children of ${originTaskKey}, which already exists as their parent. NEVER propose "type":"modified" with "id":"${originTaskKey}" — it is the task being planned, not a separate active task this objective overlaps with.`
     : '';

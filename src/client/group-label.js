@@ -38,12 +38,6 @@ let _label = DEFAULT_TASK_GROUP_LABEL;
 // triggers (boot + project switch) as the group label above, one fetch for both. Default
 // true matches migration 054's column default and the server's fail-open contract.
 let _sprintsEnabled = true;
-// (C1558) Objective/parent-task grouping — project.use_objective_grouping. Same settings
-// bundle/load-trigger reasoning as sprintsEnabled above. Read SYNCHRONOUSLY by
-// objective-parent-task.js's shouldCreateObjectiveParent() (via chat-task-preview.js) and by
-// utils.js's buildObjectivePrompt() — both must stay pure/sync, so this cached value (not an
-// async re-fetch) is what they consult. Default true matches migration 059's column default.
-let _objectiveGroupingEnabled = true;
 // Board and List read the signed-in user's sprint order for this project synchronously.
 // The settings response identifies the account and project to bind a queued pick to.
 let _sprintSortOrder = 'asc';
@@ -93,7 +87,6 @@ export function resetGroupLabel() {
   _groupLabelRead++;
   _label = DEFAULT_TASK_GROUP_LABEL;
   resetSprintsEnabled();
-  resetObjectiveGroupingEnabled();
   resetSprintSortOrder();
   resetTaskPrefix();
   resetProjectPermissionMode();
@@ -126,21 +119,6 @@ export function getSprintsEnabled() {
 // Project switch -> back to default (shown) until loadGroupLabel() resolves.
 export function resetSprintsEnabled() {
   _sprintsEnabled = true;
-}
-
-// (C1558) Sets use_objective_grouping. Unknown/null/undefined -> true (never adopt a falsy
-// value that isn't an explicit false — mirrors setSprintsEnabled()'s discipline).
-export function setObjectiveGroupingEnabled(value) {
-  _objectiveGroupingEnabled = value !== false;
-}
-
-export function getObjectiveGroupingEnabled() {
-  return _objectiveGroupingEnabled;
-}
-
-// Project switch -> back to default (grouping on) until loadGroupLabel() resolves.
-export function resetObjectiveGroupingEnabled() {
-  _objectiveGroupingEnabled = true;
 }
 
 // (C1577) Sets sprint_sort_order. Only the literal 'desc' opts into the legacy
@@ -257,7 +235,7 @@ export async function fetchNextTaskKey(category) {
   }
 }
 
-// Fetches this project's task_group_label + sprints_enabled + use_objective_grouping +
+// Fetches this project's task_group_label + sprints_enabled +
 // sprint_sort_order + task_prefix + agent_permission_mode via api.project.settings() (IPC in
 // Electron, same-origin GET /api/project/settings in browser — see ws-handlers.js). Never
 // throws — a failed read falls back to every default (mirrors getProjectSettings()'s fail-open
@@ -281,14 +259,12 @@ export async function loadGroupLabel() {
     }
     setGroupLabel(result?.taskGroupLabel);
     setSprintsEnabled(result?.sprintsEnabled);
-    setObjectiveGroupingEnabled(result?.useObjectiveGrouping);
     setTaskPrefix(result?.taskPrefix);
     setProjectPermissionMode(result?.agentPermissionMode);
   } catch {
     if (read !== _groupLabelRead) return _label;
     setGroupLabel(null); // -> DEFAULT
     setSprintsEnabled(null); // -> true
-    setObjectiveGroupingEnabled(null); // -> true
     if (mayRefreshOrder && pick === _sprintSortOrderSeq) setSprintSortOrder(null); // -> 'asc'
     setTaskPrefix(null); // -> 'C'
     setProjectPermissionMode(null); // -> Not set

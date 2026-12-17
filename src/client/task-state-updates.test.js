@@ -369,6 +369,7 @@ function boardReadHarness() {
     _rememberBoardSnapshot: (key, snapshot) => h.context._boardTaskCache.set(key, { tasks: snapshot.tasks.map(t => ({ ...t })) }),
     fetchBoardSnapshot: () => new Promise(resolve => { finishRead = resolve; }),
     perfStart() {}, perfEnd() {},
+    _objectiveRowsFor: rows => rows, // (TPT9661) the Objectives dropdown's rows: the rows just read
     _sessionAgentIcon: () => '<svg></svg>', SESSION_DONE_BADGE: '<span class="session-check">✓</span>',
     escapeAttr: value => String(value), t: key => key,
   });

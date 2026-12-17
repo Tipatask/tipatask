@@ -12,7 +12,7 @@ import { api } from './api-client.js';
 import { activateDialogFocus } from './dialog-focus.js';
 import { escapeHtml as esc } from './setup-modal-header.js';
 import { POLICY_FIELDS, policyFieldLabel, policyValueText } from './project-profile.js';
-import { TASK_GROUP_LABELS, groupPluralFor, getGroupLabel, getSprintsEnabled, getObjectiveGroupingEnabled, projectPermissionMode } from './group-label.js';
+import { TASK_GROUP_LABELS, groupPluralFor, getGroupLabel, getSprintsEnabled, projectPermissionMode } from './group-label.js';
 import { AGENT_PERMISSION_MODES } from './permission-mode.js';
 
 const TOGGLE = [true, false];
@@ -64,7 +64,6 @@ function startValue(field) {
     case 'color_scheme': return document.documentElement.getAttribute('data-theme') || policyChoices(field)[0];
     case 'task_group_label': return getGroupLabel();
     case 'sprints_enabled': return getSprintsEnabled();
-    case 'use_objective_grouping': return getObjectiveGroupingEnabled();
     case 'agent_permission_mode': return projectPermissionMode() ?? null;
     case 'sprint_duration_days': return 14;
     case 'vcs_type': return 'git';

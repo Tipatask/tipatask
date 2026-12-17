@@ -466,7 +466,8 @@ function overRgba(expr, groundHex) {
 }
 
 // Resolves hex, var(--x[, fallback]), two-stop color-mix(in srgb, …) and a relative
-// oklch(from … calc(l ± n) c h) or oklch(from … n c h) (lightness shifted or set) to a hex colour.
+// oklch(from … calc(l ± n) c h) or oklch(from … n c h) (lightness shifted or set) or
+// oklch(from … l C H) (lightness kept, chroma and hue set) to a hex colour.
 function resolveColor(expr, values) {
   const e = expr.trim();
   if (/^#[0-9a-f]{3}(?:[0-9a-f]{3})?$/i.test(e)) return e;
@@ -486,6 +487,12 @@ function resolveColor(expr, values) {
   if (m) {
     const [, a, b] = toOklab(resolveColor(m[1], values));
     return fromOklab([Number(m[2]), a, b]);
+  }
+  m = /^oklch\(from (.+) l (\d*\.?\d+) (\d*\.?\d+)\)$/.exec(e);
+  if (m) {
+    const [L] = toOklab(resolveColor(m[1], values));
+    const hue = (Number(m[3]) * Math.PI) / 180;
+    return fromOklab([L, Number(m[2]) * Math.cos(hue), Number(m[2]) * Math.sin(hue)]);
   }
   m = /^color-mix\(in srgb,(.*)\)$/.exec(e);
   assert.ok(m, `unsupported colour expression: ${e}`);
@@ -2049,7 +2056,7 @@ test('the proposal sprint select gets the native arrow back under forced colours
   assert.equal(padding, 'var(--card-ctrl-pad-x)', `${meta} must drop its right padding to the .card-ctl inline padding under forced colours`);
 });
 
-// (TPT9131) The board's Status and People filter chevrons are mask-image ::after boxes painted with
+// (TPT9131, TPT9661) The board's Status, People and Objectives filter chevrons are mask-image ::after boxes painted with
 // background-color, which forced colours turn into Canvas, the ground colour. Each chevron must take
 // a foreground system colour in a forced-colours block, and for every other rule that paints the
 // chevron (the .active and :hover states included) a forced-colours rule must win the cascade: a
@@ -2058,7 +2065,7 @@ test('the board filter chevrons keep a system colour under forced colours', () =
   const SYSTEM_INK = /^(ButtonText|CanvasText|FieldText)$/i;
   const rules = sheetRules();
   const paint = (body) => declaredValue(body, 'background-color') ?? declaredValue(body, 'background');
-  for (const name of ['status', 'people']) {
+  for (const name of ['status', 'people', 'objective']) {
     const chevron = new RegExp(`\\.${name}-filter-wrap(?![\\w-])[^ >+~]*::after$`);
     const forced = [];
     let compared = 0;
@@ -2646,6 +2653,95 @@ test('file preview syntax colours clear AA on both drawer grounds in every palet
         assert.ok(ratio >= 4.5, `${id} .hljs-${scope} text is ${ratio.toFixed(2)}:1 on its tint ${tint} over the ${name}; expected at least 4.5:1`);
       }
     }
+  }
+});
+
+// (TPT9670) The source lines a chat link cites sit on one band (.file-preview-line-mark,
+// chat-file-preview.js highlightFileLines()): the palette's warning ground in light palettes, the
+// card's own lightness warmed in dark ones, a bar in the warning hue on its left edge. In every
+// palette each syntax colour, the text colour and the gutter's line numbers clear 4.5:1 on the
+// band, a diff line's text 4.5:1 on its tint over the band, and the bar 3:1 on the band and on
+// both drawer grounds. The band itself stays apart from both grounds (OKLab distance): a band that
+// melts into its ground leaves only the bar to show the lines.
+function oklabDistance(a, b) {
+  const [x, y] = [toOklab(a), toOklab(b)];
+  return Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]);
+}
+
+test('marked file preview lines keep every syntax colour readable and the band visible in every palette', () => {
+  const boardSet = /_DARK_THEMES\s*=\s*new Set\(\[([^\]]*)\]\)/.exec(BOARD);
+  assert.ok(boardSet, 'task-board.js has no _DARK_THEMES set');
+  const darkIds = new Set([...boardSet[1].matchAll(/'([^']+)'/g)].map((m) => m[1]));
+  // The first .file-preview-line-mark rule is the band; a later one is its forced-colours form.
+  const markRules = CLEAN_RULES.filter(({ parts }) => parts.includes('.file-preview-line-mark'));
+  assert.ok(markRules.length > 0, 'styles.css has no .file-preview-line-mark rule');
+  const declared = (body, prop) => new RegExp(`(?:^|[;\\s])${prop}\\s*:\\s*([^;]+)`).exec(body)?.[1].trim();
+  const bandExpr = declared(markRules[0].body, 'background');
+  const shadow = /^inset \d+(?:\.\d+)?px 0 (.+)$/.exec(declared(markRules[0].body, 'box-shadow') || '');
+  assert.ok(bandExpr && shadow, 'the band needs a background and an inset bar');
+  assert.match(CSS, /@media \(forced-colors: active\)\s*\{\s*\.file-preview-line-mark\s*\{[^}]*Highlight/,
+    'under forced colours the band keeps a system-colour bar');
+  const gutterInk = ruleValue('.file-preview-gutter', 'color');
+  assert.match(gutterInk, /^var\(--c-code-[\w-]+\)$/, 'the line numbers use a guarded syntax ink');
+  const inks = [...CODE_TOKENS, '--c-text'].map((token) => `var(${token})`);
+  const grounds = {
+    drawer: ruleValue('.preview-drawer', 'background'),
+    'chat window drawer': ruleValue('.task-chat-modal .preview-drawer', 'background'),
+  };
+  for (const { id, values } of themePalettes()) {
+    const v = layeredPalette(id, values, darkIds);
+    const band = resolveColor(bandExpr, v);
+    for (const ink of [...inks, gutterInk]) {
+      const ratio = contrastRatio(resolveColor(ink, v), band);
+      assert.ok(ratio >= 4.5, `${id} ${ink} is ${ratio.toFixed(2)}:1 on the marked lines ${band}; expected at least 4.5:1`);
+    }
+    for (const scope of ['addition', 'deletion']) {
+      const tint = tintOver(codeScopeValue(scope, 'background-color'), v, band);
+      const ratio = contrastRatio(resolveColor(codeScopeValue(scope, 'color'), v), tint);
+      assert.ok(ratio >= 4.5, `${id} .hljs-${scope} text is ${ratio.toFixed(2)}:1 on its tint ${tint} over the marked lines; expected at least 4.5:1`);
+    }
+    const edge = resolveColor(shadow[1], v);
+    const edgeRatio = contrastRatio(edge, band);
+    assert.ok(edgeRatio >= 3, `${id} the bar ${edge} is ${edgeRatio.toFixed(2)}:1 on the band ${band}; expected at least 3:1`);
+    for (const [name, groundExpr] of Object.entries(grounds)) {
+      const ground = resolveColor(groundExpr, v);
+      const onGround = contrastRatio(edge, ground);
+      assert.ok(onGround >= 3, `${id} the bar ${edge} is ${onGround.toFixed(2)}:1 on the ${name} ${ground}; expected at least 3:1`);
+      const apart = oklabDistance(band, ground);
+      assert.ok(apart >= 0.03, `${id} the band ${band} is ${apart.toFixed(3)} from the ${name} ${ground} in OKLab; expected at least 0.03`);
+    }
+  }
+});
+
+// (TPT9671) The HTML preview's bar (.file-preview-html-bar, htmlPreview()) sticks over the source
+// scrolling under it, so it paints the drawer's ground: each drawer rule repeats its background in
+// --preview-drawer-ground. On it the sandbox note keeps the comment ink, which the syntax test above
+// holds to 4.5:1 on both drawer grounds. The switch track takes the card colour, on which the other
+// view's muted label clears 4.5:1 in every palette; the view in force takes the primary ink on its
+// tint, which the --c-primary-text test holds to 4.5:1.
+test('the HTML preview bar paints the drawer ground and keeps its switch and note readable in every palette', () => {
+  for (const selector of ['.preview-drawer', '.task-chat-modal .preview-drawer']) {
+    const ground = ruleValue(selector, 'background');
+    assert.ok(ground, `${selector} has no background`);
+    assert.equal(ruleValue(selector, '--preview-drawer-ground'), ground, `${selector} must repeat its background in --preview-drawer-ground`);
+  }
+  assert.match(ruleValue('.file-preview-html-bar', 'background') || '', /^var\(--preview-drawer-ground\b/);
+  assert.equal(ruleValue('.file-preview-html-note', 'color'), 'var(--c-code-comment)');
+  const track = ruleValue('.file-preview-views', 'background');
+  assert.equal(track, 'var(--c-bg-card)');
+  // The first rule for the view in force; a later one is its forced-colours form.
+  const [inForce, forced] = CLEAN_RULES.filter(({ parts }) => parts.includes('.file-preview-view[aria-pressed="true"]'));
+  assert.match(inForce?.body || '', /(?:^|[;\s])color:\s*var\(--c-primary-text\)\s*;/);
+  assert.match(inForce.body, /(?:^|[;\s])background:\s*var\(--c-primary-light\)\s*;/);
+  assert.match(forced?.body || '', /background:\s*Highlight;[\s\S]*color:\s*HighlightText;/, 'forced colours mark the view in force');
+  const muted = ruleValue('.file-preview-view', 'color');
+  const boardSet = /_DARK_THEMES\s*=\s*new Set\(\[([^\]]*)\]\)/.exec(BOARD);
+  assert.ok(boardSet, 'task-board.js has no _DARK_THEMES set');
+  const darkIds = new Set([...boardSet[1].matchAll(/'([^']+)'/g)].map((m) => m[1]));
+  for (const { id, values } of themePalettes()) {
+    const v = layeredPalette(id, values, darkIds);
+    const ratio = contrastRatio(resolveColor(muted, v), resolveColor(track, v));
+    assert.ok(ratio >= 4.5, `${id} the other view's label ${muted} is ${ratio.toFixed(2)}:1 on the switch track; expected at least 4.5:1`);
   }
 });
 

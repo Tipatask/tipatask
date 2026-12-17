@@ -9,7 +9,7 @@ import { getGroupLabel, getSprintsEnabled, groupPluralFor, projectPermissionMode
 import { buildProjectModeOptions, isAgentPermissionMode } from './permission-mode.js';
 import { renderPermissionModeSelect, bindPermissionModeSelect } from './permission-mode-select.js';
 import { VCS_TYPES, VCS_GIT_FLAGS, buildVcsPatchBody } from './vcs-form.js';
-import { policyFieldLabel } from './project-profile.js';
+import { POLICY_FIELDS, policyFieldLabel } from './project-profile.js';
 
 // (TPT9111) Every Settings tab pane shares one skeleton: section.settings-section blocks, each an
 // h3.settings-section-title followed by .settings-row rows made of .settings-row-label (label,
@@ -30,8 +30,7 @@ const LEGACY_IDS = `agents-edit agents-row agents-summary debug-perf-copy debug-
   debug-perf-reveal debug-perf-toggle debug-row kb-sync-caption kb-sync-row kb-sync-toggle
   language-row language-select memory-tab-btn modal notifications-hint notifications-hint-text
   notifications-repair notifications-row notifications-state notifications-style-btn
-  notifications-style-hint notifications-style-text notifications-test objective-grouping-caption
-  objective-grouping-row objective-grouping-toggle permission-mode-row sprints-enabled-caption
+  notifications-style-hint notifications-style-text notifications-test permission-mode-row sprints-enabled-caption
   sprints-enabled-row sprints-enabled-toggle task-group-label task-group-label-caption
   task-group-label-row theme-select vcs-caption vcs-git-options vcs-hint vcs-tab-btn vcs-type-options
   voice-assemblyai-key voice-assemblyai-row voice-input-device voice-input-device-label
@@ -495,7 +494,6 @@ test('Workflow, Memory and Version Control: no scope badges, controls described 
       assert.equal(pane.querySelector('.settings-row-note'), null, `${tab}: no badge until a policy rule locks a row`);
     }
     const describedBy = id => document.getElementById(id).getAttribute('aria-describedby');
-    assert.equal(describedBy('settings-objective-grouping-toggle'), 'settings-objective-grouping-hint');
     assert.equal(describedBy('settings-kb-sync-toggle'), 'settings-kb-sync-hint');
     assert.equal(describedBy('settings-vcs-type-options'), 'settings-vcs-caption');
     for (const flag of VCS_GIT_FLAGS) {
@@ -504,7 +502,7 @@ test('Workflow, Memory and Version Control: no scope badges, controls described 
       assert.ok(hint?.classList.contains('settings-row-hint'), `${flag.field} is described by its hint`);
       assert.equal(hint.textContent, t(flag.hintKey));
     }
-    for (const id of ['settings-objective-grouping-hint', 'settings-kb-sync-hint', 'settings-vcs-caption', 'settings-workflow-caption']) {
+    for (const id of ['settings-kb-sync-hint', 'settings-vcs-caption', 'settings-workflow-caption']) {
       assert.ok(document.getElementById(id).textContent.trim(), `#${id} is filled`);
     }
     const table = document.getElementById('settings-workflow-statuses-row').querySelector('.settings-row-control');
@@ -522,7 +520,7 @@ test('Workflow, Memory and Version Control: no scope badges, controls described 
 test('Workflow, Memory and Version Control hints make no claim the rows contradict', () => {
   assert.doesNotMatch(LOCALES.en['settings.workflow.caption'], /column of the board|board column/i);
   for (const [locale, table] of Object.entries(LOCALES)) {
-    for (const key of ['settings.workflow.objectiveGroupingHint', 'settings.memory.syncAsYouGoHint', 'settings.vcs.caption',
+    for (const key of ['settings.memory.syncAsYouGoHint', 'settings.vcs.caption',
       'permissionMode.projectNote', ...VCS_GIT_FLAGS.map(flag => flag.hintKey)]) {
       assert.ok(table[key], `${locale}: ${key}`);
       assert.doesNotMatch(table[key], /project-wide|для всього проєкту|整个项目|todo el proyecto/i, `${locale}: ${key} claims a scope`);
@@ -543,7 +541,7 @@ test('the policy dialog names each Workflow, Memory and Version Control field as
       try {
         await localizedModal(document);
         const rows = {
-          agent_permission_mode: 'settings-permission-mode-row', use_objective_grouping: 'settings-objective-grouping-row',
+          agent_permission_mode: 'settings-permission-mode-row',
           task_group_label: 'settings-task-group-label-row', kb_sync_as_you_go: 'settings-kb-sync-row',
         };
         for (const flag of VCS_GIT_FLAGS) rows[flag.field] = document.getElementById(`settings-vcs-flag-${flag.field}`).closest('.settings-row');
@@ -556,6 +554,14 @@ test('the policy dialog names each Workflow, Memory and Version Control field as
       }
     });
   }
+});
+
+// (TPT9662) The retired "Parent task for objectives" row is not a field a rule can lock any more: the
+// dialog only offers settings the Settings dialog still draws.
+test('the policy dialog offers no field of the retired objective grouping setting', () => {
+  assert.equal(POLICY_FIELDS.includes('use_objective_grouping'), false);
+  // A rule saved earlier by another client still reads as its name, never as a missing label key.
+  assert.equal(policyFieldLabel('use_objective_grouping'), 'use_objective_grouping');
 });
 
 test('Voice: Recording and Transcription use the words of the recording toasts and errors', () => {
@@ -588,7 +594,12 @@ test('the titles, badges and hints the panes no longer draw are gone from every 
     // (TPT9560) Workflow, Memory and Version Control.
     'settings.agents', 'settings.workflow.agentPermissions', 'settings.workflow.sectionStatuses',
     'settings.workflow.groupLabelNote', 'settings.workflow.objectiveGroupingNote', 'settings.workflow.sprintsEnabledNote',
-    'settings.memory.section', 'settings.memory.syncAsYouGoNote', 'settings.vcs.note'];
+    'settings.memory.section', 'settings.memory.syncAsYouGoNote', 'settings.vcs.note',
+    // (TPT9662) The retired "Parent task for objectives" row: the board always hides an objective that
+    // has subtasks and a 2+ task objective always gets a parent task, so there is nothing to set.
+    'settings.workflow.objectiveGrouping', 'settings.workflow.objectiveGroupingHint',
+    'settings.workflow.objectiveGroupingSaved', 'settings.workflow.objectiveGroupingDisabledSaved',
+    'settings.workflow.objectiveGroupingFailed'];
   for (const [locale, table] of Object.entries(LOCALES)) {
     assert.deepEqual(gone.filter(key => key in table), [], locale);
   }

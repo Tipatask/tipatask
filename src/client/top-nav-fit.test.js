@@ -310,6 +310,19 @@ test('styles.css: on the narrow bar People turns into its icon, Status shortens,
   assert.match(rule(narrowBlock, '.top-nav[data-fit~="tight"] .btn-board-refresh'), /width:\s*var\(--nav-ctl-h\)/);
 });
 
+test('styles.css: on the narrow bar Objectives stays only while a ticked objective narrows the board, as an icon (TPT9661)', () => {
+  const keepList = /\.top-nav \.search-group > \*:not\(\.btn-board-refresh\):not\(\.status-filter-wrap\):not\(\.people-filter-wrap\):not\(\.objective-filter-wrap\.active\)\s*\{\s*display:\s*none;\s*\}/;
+  const at = css.search(keepList);
+  assert.ok(at > 0, 'the keep-list leaves an active Objectives control in the row, and hides it otherwise');
+  const open = css.lastIndexOf('@media (max-width: 768px) {', at);
+  assert.ok(open > 0 && css.indexOf('{', open) < at, 'the keep-list sits in a max-width: 768px block');
+  const narrow = block(css, css.indexOf('{', open));
+  assert.match(rule(narrow, '.top-nav .search-group > .objective-filter-wrap.active .objective-filter-label'), /display:\s*none/,
+    'its label gives way to the icon, so the row keeps its room');
+  assert.match(rule(narrow, '.objective-filter-dropdown'), /max-width:\s*min\(26rem, calc\(100vw - 6rem\)\)/,
+    'its panel hangs from the control, about 3.5rem in from the window edge, and must not run off the left');
+});
+
 test('styles.css: any step lays the bar out as one flex line, and Clear turns into its icon', () => {
   const fitBlock = fitMediaBlock();
   for (const group of ['.nav-tabs', '.nav-objective-tabs', '.search-group', '.search-input-wrap']) {

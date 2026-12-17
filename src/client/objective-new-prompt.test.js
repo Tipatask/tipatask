@@ -8,7 +8,7 @@ import { Marked } from 'marked';
 // The new-objective prompt beside running sessions, on the real chat-ui.js in a DOM: the Create
 // flyout's New Objective entry (showNewObjectivePrompt()) puts an unsubmitted prompt on screen while
 // a session's turn streams on into its own tab, and each session tab's header carries its own
-// session's mark. The session's socket is a stand-in this file feeds frames to; nothing leaves the
+// session's mark: a spinner while its turn streams, a tick once its plan is in (TPT9665). The session's socket is a stand-in this file feeds frames to; nothing leaves the
 // process.
 
 const BLUEPRINT = 'Add the export endpoint in @api/src/routes/billing.js exportInvoices() and wire the button in '
@@ -55,7 +55,7 @@ function open(t) {
   };
   // The mark each session tab's header carries, by tab id: [kind, accessible name] ('' = none).
   const marks = () => Object.fromEntries(Array.from(body.querySelectorAll('#chat-tab-bar .chat-tab'), (tab) => {
-    const mark = tab.querySelector('.chat-tab-spinner, .chat-tab-ready, .chat-tab-tick, .chat-tab-err');
+    const mark = tab.querySelector('.chat-tab-spinner, .chat-tab-tick');
     return [tab.dataset.tabId, mark ? [mark.className.replace('chat-tab-', ''), mark.getAttribute('aria-label') || ''] : ''];
   }));
   const activeTab = () => body.querySelector('#chat-tab-bar .chat-tab--active');
@@ -96,7 +96,7 @@ test('New Objective while a session streams: an empty prompt on screen, the stre
   socket.onopen();
 
   // two sessions in different states: each tab header says its own
-  assert.deepEqual(marks(), { 'obj-1': ['spinner', 'Planning…'], 'obj-2': ['ready', 'Ready to review'] });
+  assert.deepEqual(marks(), { 'obj-1': ['spinner', 'Planning…'], 'obj-2': ['tick', 'Ready to review'] });
   assert.equal(activeTab().dataset.tabId, 'obj-1');
   assert.equal(composer().disabled, true, 'the session on screen is mid-turn');
 
@@ -112,7 +112,7 @@ test('New Objective while a session streams: an empty prompt on screen, the stre
   assert.equal(composer().disabled, false);
   assert.equal(composer().dataset.tabId, prompt.tabId);
   assert.equal(body.querySelectorAll('#chat-messages .chat-msg').length, 0, 'none of the session\'s messages');
-  assert.deepEqual(marks(), { 'obj-1': ['spinner', 'Planning…'], 'obj-2': ['ready', 'Ready to review'], [prompt.tabId]: '' });
+  assert.deepEqual(marks(), { 'obj-1': ['spinner', 'Planning…'], 'obj-2': ['tick', 'Ready to review'], [prompt.tabId]: '' });
   assert.equal(waiting.chatState.tickSeen, false, 'the other session\'s proposals still wait unseen');
   assert.equal(socket.readyState, 1, 'the running session keeps its socket');
   assert.deepEqual(socket.sent, [], 'and nothing was sent on it');
@@ -130,14 +130,14 @@ test('New Objective while a session streams: an empty prompt on screen, the stre
   assert.equal(body.querySelectorAll('#chat-messages .chat-msg').length, 0);
   assert.equal(marks()['obj-1'][0], 'spinner');
 
-  // its proposals land while the prompt is on screen: the spinner on its tab gives way to the dot
+  // its proposals land while the prompt is on screen: the spinner on its tab gives way to the tick
   frame(socket, { type: 'objective-result', content: 'One task.', cards: [proposal('TPT2', 'Export invoices')] });
   frame(socket, { type: 'exit', code: 0 });
   await drain();
   assert.equal(running.chatState.messages[1].streaming, false);
   assert.equal(running.chatState.messages[1].cards.length, 1);
   assert.equal(running.chatState.tickSeen, false, 'landed off screen: unseen');
-  assert.deepEqual(marks(), { 'obj-1': ['ready', 'Ready to review'], 'obj-2': ['ready', 'Ready to review'], [prompt.tabId]: '' });
+  assert.deepEqual(marks(), { 'obj-1': ['tick', 'Ready to review'], 'obj-2': ['tick', 'Ready to review'], [prompt.tabId]: '' });
   assert.equal(body.querySelector('.chat-container'), pane);
   assert.equal(composer().value, 'Half a prompt', 'what was typed is still there');
 
@@ -146,14 +146,15 @@ test('New Objective while a session streams: an empty prompt on screen, the stre
   assert.equal(activeTab().dataset.tabId, 'obj-1');
   assert.match(body.querySelector('#chat-messages').textContent, /Reading the routes/);
   assert.equal(running.chatState.tickSeen, true);
-  assert.deepEqual(marks(), { 'obj-1': ['tick', ''], 'obj-2': ['ready', 'Ready to review'], [prompt.tabId]: '' });
+  // (TPT9665) looked at: the same tick, named the same — ready is ready, seen or not
+  assert.deepEqual(marks(), { 'obj-1': ['tick', 'Ready to review'], 'obj-2': ['tick', 'Ready to review'], [prompt.tabId]: '' });
 
   // New Objective again: back to the prompt that was not submitted, with its draft — no second one
   assert.equal(chat.showNewObjectivePrompt(), true);
   assert.equal(state.tabsState.length, 3);
   assert.equal(state.activeTabId, prompt.tabId);
   assert.equal(composer().value, 'Half a prompt');
-  assert.deepEqual(marks(), { 'obj-1': ['tick', ''], 'obj-2': ['ready', 'Ready to review'], [prompt.tabId]: '' });
+  assert.deepEqual(marks(), { 'obj-1': ['tick', 'Ready to review'], 'obj-2': ['tick', 'Ready to review'], [prompt.tabId]: '' });
   // and once more on the prompt itself: nothing to do
   const shown = body.querySelector('.chat-container');
   assert.equal(chat.showNewObjectivePrompt(), true);
@@ -161,7 +162,7 @@ test('New Objective while a session streams: an empty prompt on screen, the stre
   await finish();
 });
 
-test('a session painted on screen is seen: its tab shows no ready dot, and none comes back for the same proposals', async (t) => {
+test('a session painted on screen is seen, and its tab shows the same tick as the one still waiting', async (t) => {
   const { chat, state, paint, marks, finish } = open(t);
   const shown = { tabId: 'obj-1', title: 'Billing export', status: 'done', subtaskCtx: null, originTaskKey: null,
     chatState: chatOf('obj-1', [message('user', 'Plan the billing export'),
@@ -178,10 +179,10 @@ test('a session painted on screen is seen: its tab shows no ready dot, and none 
   paint();
   assert.equal(shown.chatState.tickSeen, true);
   assert.equal(other.chatState.tickSeen, false);
-  assert.deepEqual(marks(), { 'obj-1': ['tick', ''], 'obj-2': ['ready', 'Ready to review'] });
-  // the prompt takes the screen: the session that was seen does not go back to "ready"
+  assert.deepEqual(marks(), { 'obj-1': ['tick', 'Ready to review'], 'obj-2': ['tick', 'Ready to review'] });
+  // the prompt takes the screen: the session that was seen keeps its tick, and so does the other
   assert.equal(chat.showNewObjectivePrompt(), true);
   const prompt = state.tabsState[2];
-  assert.deepEqual(marks(), { 'obj-1': ['tick', ''], 'obj-2': ['ready', 'Ready to review'], [prompt.tabId]: '' });
+  assert.deepEqual(marks(), { 'obj-1': ['tick', 'Ready to review'], 'obj-2': ['tick', 'Ready to review'], [prompt.tabId]: '' });
   await finish();
 });

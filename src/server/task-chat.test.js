@@ -144,6 +144,9 @@ for (const provider of ['claude', 'codex', 'pi']) {
     const prompt = buildTaskChatSystemPrompt({ provider, task: TASK });
     assert.match(prompt, /Markdown link with its file name or path.*project-relative path/);
     assert.match(prompt, /\[check\.sql\]\(reports\/check\.sql#L209\)/);
+    // (TPT9670) Cited code goes as a line range the file viewer highlights.
+    assert.match(prompt, /end the destination with #L<start>-L<end> covering exactly the lines you cite/);
+    assert.match(prompt, /\[check\.sql\]\(reports\/check\.sql#L209-L214\)/);
     assert.match(prompt, /TASK CHAT/);
     assert.match(prompt, /TPT420/);
     assert.match(prompt, /cannot change code or any file/);
@@ -163,6 +166,17 @@ for (const provider of ['claude', 'codex', 'pi']) {
     assert.match(prompt, /no interactive question tool/);
   });
 }
+
+test('(TPT9670) a project chat asks for cited code as a line range too, on every provider', () => {
+  for (const provider of ['claude', 'codex', 'pi']) {
+    for (const piMcpBridge of [false, true]) {
+      const prompt = buildTaskChatSystemPrompt({ provider, project: { id: 2, name: 'P' }, piMcpBridge });
+      assert.match(prompt, /PROJECT CHAT/);
+      assert.match(prompt, /#L<start>-L<end> covering exactly the lines you cite, which the file viewer highlights/, `${provider} bridge=${piMcpBridge}`);
+      assert.match(prompt, /\[check\.sql\]\(reports\/check\.sql#L209-L214\); for a single line use #L<line>/, `${provider} bridge=${piMcpBridge}`);
+    }
+  }
+});
 
 test('each provider is told about the tools it actually has', () => {
   const claude = buildTaskChatSystemPrompt({ provider: 'claude', task: TASK });

@@ -1766,11 +1766,6 @@ function createHttpHandler(sessions, getActiveBackend, registryOps = null) {
         // matching migration 056's column default. Settings modal's Memory tab.
         kbSyncAsYouGo: project?.kb_sync_as_you_go === undefined || project?.kb_sync_as_you_go === null
           ? true : !!project.kb_sync_as_you_go,
-        // C1558 — use_objective_grouping (C1556 migration/PATCH). Same fail-open contract:
-        // null/undefined project or column -> default true, matching migration 059's column
-        // default (today's behavior — >1-task objectives get an is_objective parent).
-        useObjectiveGrouping: project?.use_objective_grouping === undefined || project?.use_objective_grouping === null
-          ? true : !!project.use_objective_grouping,
         // Bind a board pick to the account and project that supplied its effective order.
         settingsContext,
         sprintSortOrder: project?.sprint_sort_order === 'desc' ? 'desc' : 'asc',
@@ -2233,16 +2228,6 @@ function createHttpHandler(sessions, getActiveBackend, registryOps = null) {
           return res.end(JSON.stringify({ error: 'kb_sync_as_you_go must be a boolean' }));
         }
         patch.kb_sync_as_you_go = parsed.kb_sync_as_you_go;
-      }
-      if (parsed.use_objective_grouping !== undefined) {
-        // C1558 — hand-mirrors api/src/routes/projects.js's C1556 validation: strict
-        // boolean, no 0/1/'true' coercion, same convention as sprints_enabled/
-        // kb_sync_as_you_go above.
-        if (typeof parsed.use_objective_grouping !== 'boolean') {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
-          return res.end(JSON.stringify({ error: 'use_objective_grouping must be a boolean' }));
-        }
-        patch.use_objective_grouping = parsed.use_objective_grouping;
       }
       if (parsed.sprint_sort_order !== undefined) {
         // C1577 — hand-mirrors api/src/lib/sprint-sort-order.js's SPRINT_SORT_ORDERS, same

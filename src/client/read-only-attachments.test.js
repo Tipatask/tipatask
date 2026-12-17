@@ -62,9 +62,13 @@ test('attachmentFromUrl: uploaded images, files and artifact revisions at their 
   assert.deepEqual(attachmentFromUrl('http://127.0.0.1:4454/api/projects/2/images/41'), { kind: 'image', src: '/api/images/2/41', href: '/api/images/2/41' });
   assert.deepEqual(attachmentFromUrl('https://web.tipatask.com/api/projects/2/files/7?v=1#L12'), { kind: 'file', href: '/api/files/2/7#L12', artifact: false });
   assert.deepEqual(attachmentFromUrl('/api/files/2/7'), { kind: 'file', href: '/api/files/2/7', artifact: false });
+  // (TPT9670) A line range stays on the address, written one way; one line stays one line.
+  assert.deepEqual(attachmentFromUrl('/api/projects/2/files/7#L12-20'), { kind: 'file', href: '/api/files/2/7#L12-L20', artifact: false });
+  assert.deepEqual(attachmentFromUrl('/api/files/2/7#L20-L12'), { kind: 'file', href: '/api/files/2/7#L12-L20', artifact: false });
+  assert.deepEqual(attachmentFromUrl('/api/files/2/7#L5-L5'), { kind: 'file', href: '/api/files/2/7#L5', artifact: false });
   assert.deepEqual(attachmentFromUrl('/api/projects/2/files/artifacts/11/revisions/3/content'),
     { kind: 'file', href: '/api/projects/2/files/artifacts/11/revisions/3/content', artifact: true });
-  for (const other of ['https://example.com/x.png', 'reports/check.sql#L2', 'blob:http://localhost:4455/1', 'javascript:alert(1)', '', null]) {
+  for (const other of ['https://example.com/x.png', 'reports/check.sql#L2', 'reports/check.sql#L2-L4', '/api/files/2/7#L3-', 'blob:http://localhost:4455/1', 'javascript:alert(1)', '', null]) {
     assert.equal(attachmentFromUrl(other), null, String(other));
   }
 });
@@ -119,14 +123,16 @@ test('renderMarkdown: an image written mid-sentence renders as a block on lines 
 }));
 
 test('renderMarkdown: a file link stays inline as a chip with its name, at the same-origin address', () => withPage(({ dom, output }) => {
-  output.innerHTML = renderMarkdown('See [spec.pdf](http://127.0.0.1:4454/api/projects/2/files/7) and [**Spec** v2](/api/projects/2/files/8#L12 "Spec, v2") now.');
+  output.innerHTML = renderMarkdown('See [spec.pdf](http://127.0.0.1:4454/api/projects/2/files/7) and [**Spec** v2](/api/projects/2/files/8#L12 "Spec, v2") now, [§2](/api/files/2/9#L4-L8).');
   const p = output.querySelector('p');
   assert.deepEqual(flow(p), [
     ['text', 'See '],
     ['file', '/api/files/2/7'],
     ['text', ' and '],
     ['file', '/api/files/2/8#L12'],
-    ['text', ' now.'],
+    ['text', ' now, '],
+    ['file', '/api/files/2/9#L4-L8'],
+    ['text', '.'],
   ]);
   const [spec, v2] = p.querySelectorAll('a.file-attachment-link');
   assert.equal(spec.querySelector('.file-attachment-name').textContent, 'spec.pdf');
@@ -136,12 +142,15 @@ test('renderMarkdown: a file link stays inline as a chip with its name, at the s
   assert.equal(v2.getAttribute('title'), 'Spec, v2');
   assert.equal(dom.window.getComputedStyle(spec).display, 'inline-flex', 'an inline box in the line of text');
   // A project artifact is a chip too, downloading in its window.
-  output.innerHTML = renderMarkdown('[survey · r3](/api/projects/2/files/artifacts/11/revisions/3/content) and [line](/api/projects/2/files/artifacts/11/revisions/3/content#L4)');
+  output.innerHTML = renderMarkdown('[survey · r3](/api/projects/2/files/artifacts/11/revisions/3/content) and [line](/api/projects/2/files/artifacts/11/revisions/3/content#L4) and [lines](/api/projects/2/files/artifacts/11/revisions/3/content#L4-8)');
   const artifacts = output.querySelectorAll('a.file-attachment-link');
-  assert.equal(artifacts.length, 2);
+  assert.equal(artifacts.length, 3);
   assert.equal(artifacts[0].hasAttribute('download'), true);
   assert.equal(artifacts[0].textContent, 'survey · r3');
   assert.equal(artifacts[1].hasAttribute('download'), true, 'a line anchor keeps the in-window download');
+  // (TPT9670) So does a line range, written one way on the chip.
+  assert.equal(artifacts[2].getAttribute('href'), '/api/projects/2/files/artifacts/11/revisions/3/content#L4-L8');
+  assert.equal(artifacts[2].hasAttribute('download'), true, 'a line range keeps the in-window download');
 }));
 
 test('renderMarkdown: the URL decides — a link to an image is an image, image syntax naming a file is a chip, other links stay links', () => withPage(({ output }) => {

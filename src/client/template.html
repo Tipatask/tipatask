@@ -398,9 +398,9 @@
         </div>
       </section>
     </div>
-    <!-- (C1182) Workflow tab. (TPT9560) The pane reads: the tab's own rows (the agent permission
-         default, then parent tasks for objectives) under a title for assistive tech only that
-         reads the tab's name, then Board — Show {noun}, Group tasks into and the status table.
+    <!-- (C1182) Workflow tab. (TPT9560) The pane reads: the tab's own row (the agent permission
+         default) under a title for assistive tech only that reads the tab's name, then Board —
+         Show {noun}, Group tasks into and the status table.
          None of these rows carries a scope badge: the toggles are effective project preferences
          (the creator's default or a member's own copy, unless a policy rule locks them), and the
          statuses are project data, which the table's hint says. Fixed labels and hints come from
@@ -414,18 +414,6 @@
         <div class="settings-row" id="settings-permission-mode-row">
           <div class="settings-row-label"></div>
           <div class="settings-row-control"></div>
-        </div>
-        <!-- (C1558) Parent task for objectives — use_objective_grouping toggle (C1556
-             migration/PATCH); the checkbox is set by _populateSettingsObjectiveGroupingRow().
-             Web-app twin: C1557. -->
-        <div class="settings-row" id="settings-objective-grouping-row">
-          <div class="settings-row-label">
-            <label for="settings-objective-grouping-toggle"><span id="settings-objective-grouping-caption"></span></label>
-            <p class="settings-row-hint" id="settings-objective-grouping-hint"></p>
-          </div>
-          <div class="settings-row-control">
-            <input type="checkbox" id="settings-objective-grouping-toggle" aria-describedby="settings-objective-grouping-hint">
-          </div>
         </div>
       </section>
       <section class="settings-section">
@@ -594,7 +582,7 @@ const {
 // (C1235) Per-project group-container noun (Sprint/Batch/Bag/Jar/Group/Step). Same
 // async-trigger-point discipline as statusRegistry above — loadGroupLabel()/
 // resetGroupLabel() called alongside loadStatuses()/resetStatuses() below.
-const { groupTitle, loadGroupLabel, resetGroupLabel, getSprintsEnabled, getObjectiveGroupingEnabled, getSprintSortOrder, nextTaskKeyGuess, fetchNextTaskKey } = window.TipTask.groupLabel;
+const { groupTitle, loadGroupLabel, resetGroupLabel, getSprintsEnabled, getSprintSortOrder, nextTaskKeyGuess, fetchNextTaskKey } = window.TipTask.groupLabel;
 
 const {
   loadDraft, saveDraft, clearDraft, getObjectiveDraftKey,
@@ -634,7 +622,7 @@ const {
   currentActiveSprintPriority,
   computeStatusCounts, statusFilterActive,
   computeAssigneeCounts, assigneeFilterActive,
-  renderFilterBar,
+  renderFilterBar, computeObjectiveOptions, patchObjectiveFilter, objectiveFilterActive, rootBoardTasks,
   taskHasNullSprint, tasksForActiveTab, taskHiddenByGrouping, tasksVisibleUnderGrouping, renderBacklogHintHtml,
   applySearchFilter, clearSearchQuery, showConfirmModal, showDeleteConfirmModal, showSplitModal, showReiterateModal,
   spawnSplitObjectiveTab,
@@ -670,6 +658,9 @@ const { showRecipesModal, saveRecipe, loadRecipes } = window.TipTask;
 const objectiveModal = window.TipTask.objectiveModal;
 // (TPT9390) The left menu's Create flyout — New Objective / New Task, each opening that modal.
 const createFlyout = window.TipTask.createFlyout;
+// (TPT9667) The ready tick (session-tick.js): the mark of the Create item and of the burger menu's
+// Create row once a plan waits unseen, the one a session's tab header and flyout row show too.
+const { SESSION_TICK } = window.TipTask.sessionTick;
 const { openMergeBranchesModal, handleMergeWsMessage } = window.TipTask.mergeBranchesModal; // (TPT345)
 const { attachAudioRecorder } = window.TipTask.audioRecorder;
 // (TPT310) Left-nav plan-usage block: mounted once with the nav panel, reset only on a real project switch.
@@ -679,7 +670,7 @@ const {
   renderObjectiveContent, attachChatHandlers, ensureGlobalChatBindings, captureCardEdits,
   getUnsavedAcceptedCount, getUnsavedAcceptedCountForMsg, getConfirmedTaskIds,
   saveChatState, dismissObjectiveNotification, spawnObjectiveTab, buildObjectiveSeed,
-  showObjectiveSession, showNewObjectivePrompt, sessionNameFromPrompt,
+  showObjectiveSession, showNewObjectivePrompt, sessionNameFromPrompt, tabMark,
 } = chatUI;
 
 const { attachCardHandlers, saveTaskChange, checkAllCardsHandled, updateSaveBar, commitPreviewStep, ensureExistingSnapshot, hydrateModifiedCard } = chatTaskPreview;
@@ -946,7 +937,8 @@ function setLeftNavCollapsed(collapsed) {
   taskBoard.toggleSidebar(collapsed);
 }
 
-// (TPT9435) The Create item's icon, in every state: its activity marks are drawn around it.
+// (TPT9435) The Create item's icon, in every state: its activity marks are drawn around it and on
+// its corner.
 const PLUS_NAV_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>';
 // (TPT9390) On the Create item: it opens a menu to the right.
 const CHEVRON_NAV_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 6 15 12 9 18"/></svg>';
@@ -964,13 +956,30 @@ function getObjectiveNavState() {
   return { isStreaming, isReady };
 }
 
+// (TPT9667) The burger menu's Create row, with the same two marks as the left menu's Create item
+// and the same rule: the planning spinner while any objective turn streams, or — once no turn
+// streams and a plan waits unseen with the Create modal closed — the green tick (session-tick.js);
+// never both, and nothing else. The marks are shapes, so the row is named in the words the left
+// menu's item uses, and only when that item uses them (not while the Create modal is open); with
+// no state it is named by its own text.
+function mobileCreateItemHtml(isNewSection, isStreaming, isReady) {
+  const ready = !isStreaming && isReady && !isNewSection;
+  const mark = isStreaming
+    ? '<span class="mobile-menu-mark mobile-menu-mark--running" aria-hidden="true"><span class="session-spinner"></span></span>'
+    : ready ? `<span class="mobile-menu-mark mobile-menu-mark--ready" aria-hidden="true">${SESSION_TICK}</span>` : '';
+  const stateLabel = isNewSection ? '' : isStreaming ? t('nav.createRunning') : ready ? t('nav.createReady') : '';
+  return `<button class="mobile-menu-item${isNewSection ? ' active' : ''}" data-mobile-tab="new"${stateLabel ? ` aria-label="${escapeAttr(stateLabel)}"` : ''}>${escapeAttr(t('nav.create'))} ...${mark}</button>`;
+}
+
 // (TPT9600) The Create flyout's session rows: every objective session whose prompt was submitted
 // and whose tasks are not saved yet. That is a session tab holding a chat — an unsubmitted tab has
 // none, and saving a session's tasks or closing its tab removes the tab (cleanupChat()), which
 // takes the row with it. Each session carries its own state: `running` while its turn streams
 // (the rule getObjectiveNavState() applies to all tabs together), `ready` once its plan is in —
-// (TPT9629) whenever its tab header in the Create modal (chat-ui.js tabMark()) shows the done tick
-// or the unseen-proposals dot, so the row shows that same tick. `current` is the session the
+// (TPT9665) both read off the session's tab header in the Create modal, chat-ui.js tabMark(): the
+// one rule, so a row and its tab never differ, whichever tab is on screen, whether the session was
+// restored or just ran, and whether its proposals were looked at or not. A session that is neither
+// — a failed turn with nothing to show — has a row and no mark. `current` is the session the
 // Create modal is showing.
 const OBJECTIVE_SESSION_TITLE_MAX = 80;
 
@@ -989,16 +998,13 @@ function getObjectiveSessions(isNewSection) {
   const tabs = Array.isArray(state.tabsState) ? state.tabsState : [];
   const shownTabId = isNewSection && state.activeTab === 'objective' ? state.activeTabId : null;
   return tabs.filter(tab => tab.chatState).map(tab => {
-    const messages = tab.chatState.messages || [];
-    const running = tab.status === 'streaming' || messages.some(m => m.streaming);
-    const current = tab.tabId === shownTabId;
+    const mark = tabMark(tab);
     return {
       id: tab.tabId,
       title: objectiveSessionTitle(tab),
-      running,
-      ready: !running && (tab.status === 'done'
-        || (!current && !tab.chatState.tickSeen && messages.some(m => m.cards && m.cards.length > 0))),
-      current,
+      running: mark === 'running',
+      ready: mark === 'ready',
+      current: tab.tabId === shownTabId,
     };
   });
 }
@@ -1068,7 +1074,7 @@ function openCreateMode(mode, sessionId) {
   // AND innerHTML-wipe an in-progress composer (lost caret, closed File/Import popovers,
   // collapsed textarea). syncLeftNavFromState() is required, not optional: a session row's
   // tickSeen write above flips getObjectiveNavState().isReady, which drives the ready state of
-  // the Create item (its dot, its accessible name), and the tab now on screen decides which
+  // the Create item (its tick, its accessible name), and the tab now on screen decides which
   // flyout item is the current one.
   // Keyboard focus goes back into the modal, and the board behind it is not scrolled.
   if (alreadyShown) {
@@ -1099,7 +1105,7 @@ function syncLeftNavPanel(isTasksSection, isNewSection, isStreaming, isReady) {
           <span class="left-nav-label">${escapeAttr(t('nav.tasks'))}</span>
         </button>
         <button class="left-nav-btn left-nav-btn--primary" data-section="new" type="button">
-          <span class="left-nav-icon">${PLUS_NAV_SVG}</span>
+          <span class="left-nav-icon">${PLUS_NAV_SVG}<span class="left-nav-ready-tick" aria-hidden="true">${SESSION_TICK}</span></span>
           <span class="left-nav-label">${escapeAttr(t('nav.create'))}</span>
           <span class="left-nav-chevron" aria-hidden="true">${CHEVRON_NAV_SVG}</span>
         </button>
@@ -1206,9 +1212,11 @@ function syncLeftNavPanel(isTasksSection, isNewSection, isStreaming, isReady) {
   if (humanHeading) humanHeading.textContent = t('nav.humanTasks');
   newBtn?.classList.toggle('active', isNewSection);
   // (TPT9435) One activity mark on the Create item at a time, and its + icon never changes: the
-  // spinner arc (`loading`) while any objective turn streams, modal open or closed; the dot
-  // (`ready`) only once no turn streams and proposals wait unseen with the Create modal closed.
-  // A running turn therefore clears the dot, and styles.css never paints it on a `loading` or
+  // spinner arc (`loading`) while any objective turn streams, modal open or closed; the tick
+  // (`ready`; (TPT9667) the green check of session-tick.js on the icon's corner, in the markup
+  // above and shown by styles.css) only once no turn streams and proposals wait unseen with the
+  // Create modal closed.
+  // A running turn therefore clears the tick, and styles.css never paints it on a `loading` or
   // `running` item either. (TPT9389) Create is a modal, so a turn can run — and finish — with it
   // closed: `running` then keeps the label at full text strength, and the accessible name names
   // the state instead of the bare "Create". (TPT9390) The name is always set: in the collapsed
@@ -1296,6 +1304,10 @@ let _statusFilterPanelCleanup = null;
 let _peopleFilterPanelOpen = false;
 let _peopleFilterPanelCleanup = null;
 
+// (TPT9661) Objectives-filter panel — same pair again.
+let _objectiveFilterPanelOpen = false;
+let _objectiveFilterPanelCleanup = null;
+
 // (C1258) #app itself (the `app` const below) is NEVER replaced across renders — only its
 // innerHTML is wiped and rebuilt. The preview-card dblclick/focusout/keydown delegates further
 // down bind straight to `app`, so without this guard every single loadAndRender() call added
@@ -1367,7 +1379,8 @@ function _serializeTagDescriptions(map) {
 }
 
 // Fetch dimensions: project, subtask drill-down, sprint-window extension, People scope,
-// and whether search must fetch past the active window's floor. Search text itself and
+// and whether the board must fetch past the active window's floor — a search does, and so does
+// (TPT9661) a ticked objective, whose tasks may sit in any sprint. Search text itself and
 // tag/status/human/member filters stay client-side and do not change the task-list key.
 // A full response has window:null, so retain its mode until search clears; otherwise
 // the next render would revert to the smaller active window.
@@ -1378,13 +1391,63 @@ function _boardTaskCacheContext() {
     : null;
   const searching = state.searchQuery.trim().length > 0;
   if (!searching) _searchFullWindowActive = false;
+  // (TPT9661) Any ticked id widens the fetch, live or not: whether it names a parent row can only be
+  // known from the rows the full window returns, and a restored selection must find them on the
+  // first render. The id of a deleted objective is dropped by the Clear button (task-board.js
+  // filtersCanBeCleared()).
+  const objectiveTicked = (state.objectiveFilter?.size || 0) > 0;
   return {
     project: window.electronAPI?.getProjectPath?.() || 'browser',
     parentKey,
     sprintWindowExtend: parentKey ? 0 : state.sprintWindowExtend,
     assigneeScope: state.assigneeScope || 'me',
-    fullWindow: !parentKey && searching && (!!state.boardWindow?.has_older || _searchFullWindowActive),
+    fullWindow: !parentKey && (objectiveTicked || (searching && (!!state.boardWindow?.has_older || _searchFullWindowActive))),
   };
+}
+
+// ── Objectives filter source (TPT9661) ──
+// The dropdown offers every objective with a matching task in ANY sprint, but the board's own fetch
+// stops at the sprint window's floor (C1259) until a search or a ticked objective asks for the
+// whole project. While the window is partial, opening the dropdown loads the full-window snapshot
+// ONCE into the board task cache, under the very key a ticked objective's render then asks for —
+// so ticking one is a cache hit rather than a second fetch, and the rows keep receiving the cache's
+// in-place patches, soft invalidation and background refresh like any other board. The dropdown
+// lists from that entry; with none (the window is already whole, or the load has not landed or
+// failed) it lists from the rows the board holds, and the next opening tries the load again.
+let _objectiveLoad = null; // { key, promise } — the one full-window load in flight
+
+// The fetch context whose snapshot the dropdown needs, or null when the board already holds every
+// sprint (or is a subtask drill-down, which has no Objectives filter).
+function _objectiveFullContext() {
+  const context = _boardTaskCacheContext();
+  if (context.parentKey || context.fullWindow || !state.boardWindow?.has_older) return null;
+  return { ...context, fullWindow: true };
+}
+
+// The rows the dropdown lists from for the board in view.
+function _objectiveRowsFor(visibleTasks) {
+  const full = _objectiveFullContext();
+  const entry = full ? _boardTaskCache.get(_boardTaskFilterHash(full)) : null;
+  return entry ? entry.tasks.filter(t => !t.isReservation) : visibleTasks;
+}
+
+// Starts (or joins) the load when one is needed: null when there is nothing to load, else a promise
+// that settles once the snapshot is cached (or the load failed — it rejects, and is forgotten).
+function ensureObjectiveRows() {
+  const full = _objectiveFullContext();
+  if (!full) return null;
+  const key = _boardTaskFilterHash(full);
+  if (_boardTaskCache.has(key)) return null;
+  if (_objectiveLoad && _objectiveLoad.key === key) return _objectiveLoad.promise;
+  // A cache invalidation while loading (a task changed, Reload) bumps the generation, and
+  // _rememberBoardSnapshot() then drops the stale snapshot instead of caching it.
+  const generation = _boardTaskCacheGeneration;
+  const load = { key, promise: null };
+  load.promise = fetchBoardSnapshot(full).then(snapshot => { _rememberBoardSnapshot(key, snapshot, full, generation); });
+  _objectiveLoad = load;
+  const forget = () => { if (_objectiveLoad === load) _objectiveLoad = null; };
+  load.promise.then(forget, forget);
+  return load.promise;
 }
 
 function _boardTaskFilterHash(context = _boardTaskCacheContext()) {
@@ -1496,6 +1559,9 @@ function invalidateBoardTaskCache() {
   _boardTaskCacheGeneration++;
   _boardTaskCache.clear();
   _boardTaskRefreshes.clear();
+  // (TPT9661) The Objectives dropdown lists from a cached snapshot (see _objectiveRowsFor()).
+  _objectiveLoad = null;
+  state.objectiveRows = null;
 }
 
 function clearBoardTaskCache() {
@@ -2739,13 +2805,16 @@ async function _loadAndRenderImpl(options = {}, renderGeneration = _loadAndRende
   // it lands past keys already booked.
   const visibleTasks = tasks.filter(t => !t.isReservation);
   // (C1259) See state.js — lets filter-bar click handlers recompute facet counts and
-  // patch chrome without a full loadAndRender(). Deliberately kept UNFILTERED by objective
-  // grouping (C1460, see groupedTasks below) — refreshParentSubtaskLabel() (task-board.js)
-  // looks up a grouping-hidden PARENT by dbId to update its Subtasks N/M count, and
+  // patch chrome without a full loadAndRender(). Deliberately kept UNFILTERED by the objective
+  // cards rule (C1460, see groupedTasks below) — refreshParentSubtaskLabel() (task-board.js)
+  // looks up a hidden PARENT by dbId to update its Subtasks N/M count, and
   // applyObjectiveTaskState() patches rows in place by index; either would silently no-op
   // or go stale against a narrowed array. refreshFilterBarChrome() re-derives its own
-  // grouped view from this same unfiltered list.
+  // root rows from this same unfiltered list.
   state._lastVisibleTasks = visibleTasks;
+  // (TPT9661) The rows the Objectives dropdown lists from: every sprint's, once loaded (see
+  // ensureObjectiveRows()), else the rows just fetched.
+  state.objectiveRows = _objectiveRowsFor(visibleTasks);
   // (C1462) Must run before the innerHTML write below — the desktop/mobile nav tab markup
   // renders declaratively from state.objectiveTabs, so it needs to be current first.
   syncObjectiveTabsState();
@@ -2803,21 +2872,20 @@ async function _loadAndRenderImpl(options = {}, renderGeneration = _loadAndRende
 
   const allTags = [...new Set([...visibleTasks.flatMap(t => t.tags || []), ...state.tagDescriptions.keys()])].sort();
 
-  // (C1460) Objective grouping filter — decides whether an objective's subtasks or its
-  // is_objective parent container is what the root board draws (never both); a no-op on a
-  // subtask drill-down. See board-count-domain.js#tasksVisibleUnderGrouping and
-  // tt-task-board.md § Objective Grouping Filter. Every root-board render/count call below
-  // reads THIS, not raw visibleTasks — state._lastVisibleTasks above stays unfiltered.
-  const groupedTasks = tasksVisibleUnderGrouping(visibleTasks, {
-    objectiveGrouping: getObjectiveGroupingEnabled(),
-    drilldown: state.subtaskStack.length > 0,
-  });
+  // (C1460) Objective cards rule — the root board draws the subtasks of an objective, never an
+  // objective (is_objective) that has subtasks itself; a no-op on a subtask drill-down. See
+  // board-count-domain.js#tasksVisibleUnderGrouping and tt-task-board.md § Objective Cards.
+  // Every root-board render/count call below reads THIS, not raw visibleTasks —
+  // state._lastVisibleTasks above stays unfiltered.
+  // (TPT9661) A ticked objective narrows it further: the board then draws that objective's
+  // leaf tasks in every sprint (task-board.js rootBoardTasks()).
+  const groupedTasks = rootBoardTasks(visibleTasks);
 
   // (C1442) Counts must be scoped to what the ACTIVE tab can actually render — the
   // sprint-grouped Board/List/To-Do tabs drop backlog (no-sprint) tasks entirely, so counting
   // them here would promise a filter match the board has nowhere to draw (see
   // board-count-domain.js and tt-task-board.md § Filter Count Domain). Composition order is
-  // fixed: grouping (C1460) narrows first, tab domain (C1442) narrows what's left.
+  // fixed: the root rows (C1460) narrow first, tab domain (C1442) narrows what's left.
   const countDomain = tasksForActiveTab(groupedTasks, { tab: state.activeTab, sprintsEnabled: getSprintsEnabled() });
   // (C1155) Faceted per-status counts, feeding the status-filter dropdown's option
   // labels — replaces the old unfiltered .summary row's total/pending/etc counts.
@@ -2839,7 +2907,7 @@ async function _loadAndRenderImpl(options = {}, renderGeneration = _loadAndRende
   // (C1460) The subtask-drill-down-vs-root split AND the parent/child filter both now live in
   // groupedTasks (tasksVisibleUnderGrouping is a no-op on a drill-down) — this used to be an
   // inline `!t.parentId` check that never matched (fromApi() never sets `parentId`, see
-  // api-backend.js), i.e. was dead code; the C1460 predicate is what actually hides children now.
+  // api-backend.js), i.e. was dead code; the objective cards rule is what actually hides parents now.
   const rootTasksRaw = groupedTasks;
   // (C1442) Was an inline third copy of the null-sprint predicate — now the shared
   // taskHasNullSprint() from board-count-domain.js, same one the count-domain helper below uses.
@@ -2857,19 +2925,22 @@ async function _loadAndRenderImpl(options = {}, renderGeneration = _loadAndRende
   // it's the full sprint-records list — so this gate is the only thing keeping historical
   // sprints out of the tier list once the task fetch stopped including them.
   const _windowFloor = (state.boardWindow && state.subtaskStack.length === 0) ? state.boardWindow.floor : undefined;
-  // (C1460) A sprint can hold ONLY the children of a grouping-hidden objective — e.g. the
-  // C1464 sprint cascade spreads an objective's subtasks across several sprints and ensures
-  // a `sprints` row exists for each one. Without this, such a sprint would render as a bare
-  // "Batch N" header with zero cards once its only occupants are grouping-hidden. Test against
-  // the UNGROUPED visibleTasks: only skip synthesizing the empty container when the sprint
-  // would ALSO be empty there — a sprint that's genuinely empty (no tasks at all) still gets
-  // its container, same as before.
-  const _sprintHasUngroupedTask = new Set(visibleTasks.filter(t => !taskHasNullSprint(t)).map(t => t.priority ?? 99));
+  // (C1460) A sprint can hold ONLY objectives that have subtasks, which the board never draws —
+  // e.g. the C1464 sprint cascade ensures a `sprints` row for every number an objective's subtasks
+  // use. Without this, such a sprint would render as a bare "Batch N" header with zero cards once
+  // its only occupants are hidden objectives. Test against the UNFILTERED visibleTasks: only skip
+  // synthesizing the empty container when the sprint would ALSO be empty there — a sprint that's
+  // genuinely empty (no tasks at all) still gets its container, same as before.
+  // (TPT9661) Not under an objective filter: tasks outside the objective are hidden by the filter,
+  // and a sprint holding only those still gets its (hidden) container as a cross-sprint drop target.
+  const _sprintHasUngroupedTask = objectiveFilterActive()
+    ? new Set()
+    : new Set(visibleTasks.filter(t => !taskHasNullSprint(t)).map(t => t.priority ?? 99));
   for (const sp of state.sprints) {
     const num = sp.number ?? sp.id;
     if (num == null || tiers[num] != null) continue;
     if (_windowFloor !== undefined && (_windowFloor == null || num < _windowFloor)) continue;
-    if (_sprintHasUngroupedTask.has(num)) continue; // C1460: every task here is grouping-hidden
+    if (_sprintHasUngroupedTask.has(num)) continue; // C1460: every task here is a hidden objective
     tiers[num] = [];
   }
   const tierKeys = Object.keys(tiers).map(Number).sort((a, b) => a - b);
@@ -2883,10 +2954,12 @@ async function _loadAndRenderImpl(options = {}, renderGeneration = _loadAndRende
 
   const isTasksSection = isTasksSectionTab();
   const isNewSection = isNewSectionTab();
-  // (C1460) Grouped, not raw visibleTasks — a board whose every row is grouping-hidden (e.g.
-  // the sole project task is an objective parent's now-invisible child) must show the
+  // (C1460) Root rows, not raw visibleTasks — a board whose every row is a hidden objective (e.g.
+  // the only task in this fetch is an objective whose subtasks fall outside it) must show the
   // New Task/Create Objective CTA (renderEmptyBoardContent), not a stack of bare tier headers.
-  const isEmptyBoard = isTasksSection && groupedTasks.length === 0;
+  // (TPT9661) A ticked objective whose tasks all fall outside this fetch (a People scope that leaves
+  // them out) narrows the board to nothing: that is a filter result like any other, not "No tasks yet".
+  const isEmptyBoard = isTasksSection && groupedTasks.length === 0 && !objectiveFilterActive();
 
   // (C1259) Build ONLY the view that's actually about to be inserted below. This used to
   // build all six views (board/list/todo/backlog/new_task/objective) unconditionally and
@@ -2914,7 +2987,7 @@ async function _loadAndRenderImpl(options = {}, renderGeneration = _loadAndRende
     // Backlog tab instead of leaving an active filter's only match unexplained. No-op
     // (empty string) on every other tab, including the flat board where backlog already
     // renders inline. (C1460) Fed groupedTasks, not raw visibleTasks — renderBacklogContent
-    // above is now grouping-filtered too, so a hint counted over the ungrouped set could
+    // above draws only the root rows too, so a hint counted over the full fetch could
     // promise matches the Backlog tab itself won't show.
     if (state.activeTab === 'board' || state.activeTab === 'list' || state.activeTab === 'todo') {
       tabContent += renderBacklogHintHtml(groupedTasks);
@@ -2977,7 +3050,7 @@ async function _loadAndRenderImpl(options = {}, renderGeneration = _loadAndRende
           return isBoardTab ? [btn, `<span class="nav-objective-tabs" id="nav-objective-tabs">${renderObjectiveNavTabsHtml()}</span>`] : [btn];
         }).join('')}
       </div>` : ''}
-      ${isTasksSection ? /* the .search-group filter bar, localized (TPT9414) */ renderFilterBar(assigneeCounts, statusCounts) : ''}
+      ${isTasksSection ? /* the .search-group filter bar, localized (TPT9414) */ renderFilterBar(assigneeCounts, statusCounts, computeObjectiveOptions()) : ''}
       <button class="burger-btn" aria-label="${escapeAttr(t('nav.menu'))}" aria-expanded="${state.mobileMenuOpen ? 'true' : 'false'}">
         <span></span><span></span><span></span>
       </button>
@@ -2988,7 +3061,7 @@ async function _loadAndRenderImpl(options = {}, renderGeneration = _loadAndRende
           return v.tab === 'board' ? [item, `<div class="mobile-objective-tabs" id="mobile-objective-tabs">${renderObjectiveNavTabsHtml({ mobile: true })}</div>`] : [item];
         }).join('')}
         <div class="mobile-menu-divider"></div>
-        <button class="mobile-menu-item${isNewSection ? ' active' : ''}" data-mobile-tab="new">${escapeAttr(t('nav.create'))} ...${isStreaming ? ' ⟳' : isReady ? ' ✓' : ''}</button>
+        ${mobileCreateItemHtml(isNewSection, isStreaming, isReady)}
         <button class="mobile-menu-item sub-item${state.activeTab === 'objective' ? ' active' : ''}" data-mobile-tab="objective">... ${escapeAttr(t('nav.objective'))}</button>
         <button class="mobile-menu-item sub-item${state.activeTab === 'new_task' ? ' active' : ''}" data-mobile-tab="new_task">... ${escapeAttr(t('nav.task'))}</button>
       </div>
@@ -3150,7 +3223,7 @@ async function _loadAndRenderImpl(options = {}, renderGeneration = _loadAndRende
       updateSearchInputWidth();
       const resetBtn = document.getElementById('search-reset-btn');
       if (resetBtn) {
-        resetBtn.disabled = !(searchInput.value.trim() || state.activeTagFilters.size > 0 || state.humanFilterActive || state.assigneeScope === 'all' || assigneeFilterActive() || statusFilterActive());
+        resetBtn.disabled = !(searchInput.value.trim() || state.activeTagFilters.size > 0 || state.humanFilterActive || state.assigneeScope === 'all' || assigneeFilterActive() || statusFilterActive() || state.objectiveFilter.size > 0);
       }
       clearTimeout(searchDebounceTimer);
       searchDebounceTimer = setTimeout(() => {
@@ -3196,8 +3269,10 @@ async function _loadAndRenderImpl(options = {}, renderGeneration = _loadAndRende
       state.assigneeScope = 'me';
       state.assigneeFilter.clear();
       state.statusFilter.clear();
+      state.objectiveFilter.clear();
       _statusFilterPanelOpen = false;
       _peopleFilterPanelOpen = false;
+      _objectiveFilterPanelOpen = false;
       state.extraStepsLoaded = 0;
       state.allStepsLoaded = false;
       const si = app.querySelector('.search-input');
@@ -3359,6 +3434,100 @@ async function _loadAndRenderImpl(options = {}, renderGeneration = _loadAndRende
       // C1293 comment there), then calls loadAndRender() itself — which is a board-task-cache
       // hit (filters are excluded from that cache key, C1259), so this still costs no network
       // round-trip. It also restores focus to this checkbox once the panel is rebuilt.
+      refreshBoardForFilters(loadAndRender).finally(() => perfEnd(_h));
+    });
+  }
+
+  // ── Objectives filter (TPT9661) ──
+  // The same dropdown recipe as the people and status filters above: an open flag that outlives the
+  // #app.innerHTML rewrite, document listeners torn down and rebound every render. A ticked row
+  // changes what is FETCHED (the full window, _boardTaskCacheContext()) and what the render draws
+  // (task-board.js rootBoardTasks()), so it goes through refreshBoardForFilters() like every filter.
+  // Each row's (i) button sits beside its label, outside it: it closes the dropdown and opens that
+  // objective's edit modal — through the board's own opener — without ever touching the checkbox.
+  if (_objectiveFilterPanelCleanup) { _objectiveFilterPanelCleanup(); _objectiveFilterPanelCleanup = null; }
+  const objectiveFilterWrap = app.querySelector('.objective-filter-wrap');
+  const objectiveFilterTrigger = app.querySelector('.btn-objective-filter');
+  const objectiveFilterPanel = app.querySelector('.objective-filter-dropdown');
+  if (objectiveFilterWrap && objectiveFilterTrigger && objectiveFilterPanel) {
+    const closeObjectiveFilterPanel = () => {
+      _objectiveFilterPanelOpen = false;
+      objectiveFilterPanel.hidden = true;
+      objectiveFilterWrap.classList.remove('open');
+      objectiveFilterTrigger.setAttribute('aria-expanded', 'false');
+      if (_objectiveFilterPanelCleanup) { _objectiveFilterPanelCleanup(); _objectiveFilterPanelCleanup = null; }
+    };
+    // While the board holds only the sprint window, the list needs every sprint's rows: load them
+    // (once) and repaint the list, with a "loading" line meanwhile. A failed load leaves the rows
+    // the board holds, and the next opening tries again.
+    const loadObjectiveRows = () => {
+      const pending = ensureObjectiveRows();
+      if (!pending) return;
+      const loading = objectiveFilterPanel.querySelector('.objective-filter-loading');
+      if (loading) loading.hidden = false;
+      pending.then(() => {
+        state.objectiveRows = _objectiveRowsFor(state._lastVisibleTasks);
+        if (objectiveFilterWrap.isConnected) patchObjectiveFilter(objectiveFilterWrap);
+      }).catch(() => {}).finally(() => { if (loading) loading.hidden = true; });
+    };
+    const openObjectiveFilterPanel = () => {
+      _objectiveFilterPanelOpen = true;
+      objectiveFilterPanel.hidden = false;
+      objectiveFilterWrap.classList.add('open');
+      objectiveFilterTrigger.setAttribute('aria-expanded', 'true');
+      const onDocClick = (ev) => {
+        if (!objectiveFilterWrap.contains(ev.target)) closeObjectiveFilterPanel();
+      };
+      const onKeydown = (ev) => {
+        if (ev.key === 'Escape') {
+          ev.preventDefault();
+          closeObjectiveFilterPanel();
+          objectiveFilterTrigger.focus();
+        }
+      };
+      // Bound after the opening click has passed. The cleanup cancels a bind that has not fired yet, so a
+      // re-render straight after opening cannot leave a listener of the replaced panel behind: it would
+      // read every later click as "outside", close the panel and clear the open flag.
+      const bindTimer = setTimeout(() => {
+        document.addEventListener('click', onDocClick);
+        document.addEventListener('keydown', onKeydown);
+      }, 0);
+      _objectiveFilterPanelCleanup = () => {
+        clearTimeout(bindTimer);
+        document.removeEventListener('click', onDocClick);
+        document.removeEventListener('keydown', onKeydown);
+      };
+      loadObjectiveRows();
+    };
+
+    // Re-open against the freshly rendered panel if it was open before this render.
+    if (_objectiveFilterPanelOpen) openObjectiveFilterPanel();
+
+    // No stopPropagation(), unlike the filters above: the click reaching document is what closes an
+    // open Status or People panel, so two dropdowns never stand open over each other. This panel's
+    // own outside-click listener is bound after the opening click has passed.
+    objectiveFilterTrigger.addEventListener('click', () => {
+      if (objectiveFilterPanel.hidden) openObjectiveFilterPanel();
+      else closeObjectiveFilterPanel();
+    });
+
+    objectiveFilterPanel.addEventListener('click', (e) => {
+      const info = e.target.closest('button[data-objective-info]');
+      if (!info) return;
+      e.preventDefault();
+      closeObjectiveFilterPanel();
+      openBoardTaskEditModal(info.dataset.objectiveInfo, objectiveFilterTrigger);
+    });
+
+    objectiveFilterPanel.addEventListener('change', (e) => {
+      const cb = e.target.closest('input[type="checkbox"][data-objective]');
+      if (!cb) return;
+      const _h = perfStart('objective-filter-toggle');
+      const id = Number(cb.dataset.objective);
+      if (cb.checked) state.objectiveFilter.add(id);
+      else state.objectiveFilter.delete(id);
+      state.extraStepsLoaded = 0;
+      state.allStepsLoaded = false;
       refreshBoardForFilters(loadAndRender).finally(() => perfEnd(_h));
     });
   }

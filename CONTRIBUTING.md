@@ -17,6 +17,7 @@ The suite needs no network, database or real terminal. Try your change in the de
 (`npm run electron`) — that is the product. Browser mode (`node todo-server.js`) is for
 debugging the web layer only.
 
+
 ## Pull requests
 
 TipΔTask is developed in a private repository together with the back office and synced here in

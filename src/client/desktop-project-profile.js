@@ -12,7 +12,7 @@ let current = null;
 const policyRows = {
   language: 'settings-language-row', color_scheme: 'settings-theme-row',
   agent_permission_mode: 'settings-permission-mode-row', kb_sync_as_you_go: 'settings-kb-sync-row',
-  sprints_enabled: 'settings-sprints-enabled-row', use_objective_grouping: 'settings-objective-grouping-row',
+  sprints_enabled: 'settings-sprints-enabled-row',
   task_group_label: 'settings-task-group-label-row', vcs_type: 'settings-vcs-type-row',
 };
 

@@ -49,7 +49,7 @@ function harness(tc, initial = null) {
     _sessionAgentIcon: () => '<svg class="agent-icon"></svg>', isCompleteName: () => false,
     ensureSessionTooltips() {}, resyncSessionTip() {}, humanInProgressRows: () => [], paintHumanTaskRows() {},
     _populateSettingsWorkflowAddForm() {}, _populateSettingsGroupLabelRow() {},
-    _populateSettingsSprintsRow() {}, _populateSettingsObjectiveGroupingRow() {},
+    _populateSettingsSprintsRow() {},
     seedStatuses() {}, _renderWorkflowRows() {},
   });
   vm.runInContext('let _settingsPermissionControl = null; let _workflowStatuses = [];\n' + [

@@ -176,18 +176,17 @@ async function readProjectHarness(backend, projectRoot) {
     console.warn(`[harness] Could not load project work presets: ${err.message}`);
   }
   const harness = project?.projectPresets ? resolvePresetHarness(project.projectPresets) : projectHarness(projectRoot);
-  return { harness, groupingEnabled: Boolean(project?.use_objective_grouping ?? true) };
+  return { harness };
 }
 
 async function projectObjectivePrompt(backend, projectRoot, message) {
-  const { harness, groupingEnabled } = await readProjectHarness(backend, projectRoot);
+  const { harness } = await readProjectHarness(backend, projectRoot);
   const presetRules = presetDirective(harness, 'planner');
   if (!presetRules) return { systemPrompt: message.systemPrompt, presetRules };
   const { buildObjectiveSystemPrompt } = require('../objective-system-prompt.mjs');
   const status = await require('./status-roles').fetchStatusContext(backend);
   const systemPrompt = buildObjectiveSystemPrompt({
     ...status, presetRules, originTaskKey: message.originTaskKey,
-    groupingEnabled,
   });
   return { systemPrompt, presetRules };
 }

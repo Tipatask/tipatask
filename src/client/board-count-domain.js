@@ -32,43 +32,145 @@ export function tasksForActiveTab(tasks, { tab, sprintsEnabled } = {}) {
   return src; // new_task/objective/etc — no board render, no domain narrowing to apply
 }
 
-// ── Objective grouping filter (C1460, TPT9233) ──
-// project.use_objective_grouping (C1556) — the viewer's saved setting — decides whether the root
-// board groups subtasks into their parent:
-//   - ON (grouped): a subtask is drawn only inside its parent — the parent card's Subtasks N/M
-//     drill-in — so the root board hides it.
-//   - OFF (ungrouped): every subtask is its own root card AND the parent stays on the board, so
-//     its progress and drill-in stay reachable (TPT9233; C1460 used to hide a parent once it had
-//     subtasks, which left the parent of an older objective unreachable from the root board).
-// The web board's lib/objective-hierarchy.js applies the same rule. Invariant: a row is hidden
-// only when a row present in this SAME fetch leads to it (the visible row is the door to it via
-// the drill-in / Subtasks button). That one rule buys two things for free:
-//   - Orphan children stay visible. A child whose parent didn't make it into this fetch —
-//     assignee-scoped fetch with a teammate-owned parent (api-backend.js
-//     filterToOwnOrUnassigned), or the sprint window's floor rising past the parent's
-//     priority while a child sits higher — would otherwise be unreachable: the parent card
-//     is the only route to the drill-down board.
-//   - Nested objectives still collapse correctly. Objective B under objective A: B is hidden
-//     (A is present), and B's own children are hidden too, because presence is computed over
-//     every row in the fetch, not just the rows that survive filtering.
-export function taskHiddenByGrouping(t, { objectiveGrouping, drilldown, presentDbIds } = {}) {
-  if (drilldown) return false; // getChildren() rows carry parentDbId too (fromApi()) — never filter here
-  if (objectiveGrouping) {
-    // `t.parentId` (string task_key) is never populated by api-backend.js's fromApi() on the
-    // read path today — kept as defence-in-depth in case that ever changes.
-    return (t?.parentDbId != null && !!presentDbIds?.has(t.parentDbId)) || !!t?.parentId;
-  }
-  // Grouping off: nothing is hidden — the subtasks render as plain root cards and their parent
-  // keeps its own card (objective highlight, Subtasks N/M). Childless objectives (a web-created
-  // objective before its subtasks are generated, C1559) were never hidden either.
-  return false;
+// ── Objective cards (C1460, TPT9233, TPT9662) ──
+// The root board never draws an objective (is_objective) that has subtasks. Such an objective is a
+// container: what the board draws are its subtasks, each a root card in its own sprint, and the
+// objective itself is reached through the Objectives filter (below), which lists every parent. An
+// objective with NO subtasks is always a card (a web-created one before its subtasks are
+// generated, C1559), and so is an ordinary parent task — one without the is_objective flag, whose
+// Start button and `Subtasks N/M` drill-in stay on the board. There is no project setting for any
+// of this. The web board applies the same rule (api/web/src/lib/board-window.js boardRootRows()).
+//
+// "Has subtasks" is objectiveHierarchy()'s isParent() below — the one definition the Objectives
+// filter shares: a row of the SAME fetch names the task as its parent, or `hasChildren` says so
+// (the API's children_count, C1340, which also covers subtasks this fetch left out: an
+// assignee-scoped fetch, the sprint window's floor). Nested objectives collapse the same way —
+// each has subtasks, so each is hidden, and only the leaf tasks are drawn.
+
+// t: one fetched row. opts.drilldown: state.subtaskStack.length > 0. opts.isParent: the isParent()
+// of objectiveHierarchy() over the same fetch; without it the row's own `hasChildren` decides.
+export function taskHiddenByGrouping(t, { drilldown, isParent } = {}) {
+  // getChildren() rows carry parentDbId too (fromApi()) — a subtask drill-down board is never filtered.
+  if (drilldown || !t || t.dbId == null || !t.isObjective) return false;
+  return isParent ? isParent(t.dbId) : !!t.hasChildren;
 }
 
 // tasks: fetched rows (root-board fetch OR a drill-down's getChildren() rows).
-// opts.objectiveGrouping: getObjectiveGroupingEnabled(). opts.drilldown: state.subtaskStack.length > 0.
-export function tasksVisibleUnderGrouping(tasks, { objectiveGrouping, drilldown } = {}) {
+// opts.drilldown: state.subtaskStack.length > 0. The drill-down board is one parent's children, so
+// nothing is hidden there, a child that is itself an objective included.
+export function tasksVisibleUnderGrouping(tasks, { drilldown } = {}) {
   const src = Array.isArray(tasks) ? tasks : [];
-  if (drilldown || !objectiveGrouping) return src; // nothing is hidden ungrouped (TPT9233)
-  const presentDbIds = new Set(src.map(t => t?.dbId).filter(v => v != null));
-  return src.filter(t => !taskHiddenByGrouping(t, { objectiveGrouping, drilldown, presentDbIds }));
+  if (drilldown) return src;
+  const { isParent } = objectiveHierarchy(src);
+  return src.filter(t => !taskHiddenByGrouping(t, { isParent }));
+}
+
+// ── Objectives filter (TPT9661) ──
+// A parent task is an "objective" here: any task with subtasks, whether or not it carries the
+// is_objective flag (a parent built by hand has none). The Objectives filter narrows the root board
+// to the subtasks of the objectives the user ticked, in any sprint, nested objectives included.
+// What it draws are the LEAF tasks of the ticked objectives' subtrees — tasks with no subtasks of
+// their own. A parent task is the container the filter looks inside, never a card in it.
+//
+// Everything below is a pure function of the fetched rows (dbId, parentDbId, hasChildren, id,
+// title). The rows must be the board's full-window list: a windowed one omits older sprints, so
+// an objective whose tasks all sit there would be missing (task-board.js asks for the full list
+// the moment the filter is used, template.html § Objectives filter source).
+
+// Rows by dbId, the subtasks present under each parent, and the leaf test every function below
+// shares. `hasChildren` (the API's children_count, C1340) covers a parent whose subtasks the fetch
+// did not return (an assignee-scoped fetch, a window floor), so such a row is never taken for a leaf.
+function objectiveHierarchy(tasks) {
+  const rows = new Map();
+  for (const t of Array.isArray(tasks) ? tasks : []) {
+    if (t && t.dbId != null) rows.set(t.dbId, t);
+  }
+  const children = new Map();
+  for (const t of rows.values()) {
+    if (t.parentDbId == null || t.parentDbId === t.dbId) continue;
+    const siblings = children.get(t.parentDbId);
+    if (siblings) siblings.push(t);
+    else children.set(t.parentDbId, [t]);
+  }
+  const isParent = id => children.has(id) || !!rows.get(id)?.hasChildren;
+  return { rows, children, isParent, isLeaf: t => !isParent(t.dbId) };
+}
+
+// The ids of `selected` (a Set or array of dbIds) that name a parent row present in `tasks`, and
+// the dbIds of the leaf tasks beneath them at any depth. `scope` is null while no selected id
+// qualifies — a stale or foreign id filters nothing instead of emptying the board.
+export function resolveObjectiveFilter(tasks, selected) {
+  const picked = [...(selected || [])];
+  if (picked.length === 0) return { ids: new Set(), scope: null };
+  const { rows, children, isParent, isLeaf } = objectiveHierarchy(tasks);
+  const ids = new Set(picked.filter(id => rows.has(id) && isParent(id)));
+  if (ids.size === 0) return { ids, scope: null };
+  const scope = new Set();
+  const seen = new Set();
+  const stack = [...ids];
+  while (stack.length > 0) {
+    const id = stack.pop();
+    if (seen.has(id)) continue; // a parent cycle in bad data must not loop
+    seen.add(id);
+    for (const child of children.get(id) || []) {
+      if (isLeaf(child)) scope.add(child.dbId);
+      else stack.push(child.dbId);
+    }
+  }
+  return { ids, scope };
+}
+
+// The Objectives dropdown's rows, from the board's full-window rows.
+//   opts.matches(task) — whether a leaf task passes every OTHER filter (status, people, tags,
+//     search, the active tab's sprint domain); omitted = every task does.
+//   opts.selected      — the ticked objective dbIds. A ticked objective stays listed with (0) when
+//     the other filters leave it nothing, so it can still be unticked.
+// An objective is listed with the number of its leaf tasks that pass `matches`, counted at any
+// depth: a nested objective's tasks count towards each objective above it. Objectives with no
+// matching task are left out. Order: depth-first, newest objective first among siblings, a nested
+// objective right under its parent. Returns [{ dbId, taskKey, title, count, depth }].
+export function objectiveFilterOptions(tasks, { matches, selected } = {}) {
+  const { rows, isParent, isLeaf } = objectiveHierarchy(tasks);
+  const counts = new Map();
+  for (const t of rows.values()) {
+    if (!isLeaf(t) || (typeof matches === 'function' && !matches(t))) continue;
+    const seen = new Set([t.dbId]);
+    for (let up = rows.get(t.parentDbId); up && !seen.has(up.dbId); up = rows.get(up.parentDbId)) {
+      seen.add(up.dbId);
+      counts.set(up.dbId, (counts.get(up.dbId) || 0) + 1);
+    }
+  }
+  const listed = new Set(counts.keys());
+  for (const id of selected || []) {
+    if (rows.has(id) && isParent(id)) listed.add(id);
+  }
+  // The nearest listed ancestor is an option's visual parent; one with none is a top-level row.
+  const under = new Map();
+  const top = [];
+  for (const id of listed) {
+    const seen = new Set([id]);
+    let up = rows.get(rows.get(id).parentDbId);
+    while (up && !listed.has(up.dbId) && !seen.has(up.dbId)) {
+      seen.add(up.dbId);
+      up = rows.get(up.parentDbId);
+    }
+    const parentId = up && listed.has(up.dbId) && !seen.has(up.dbId) ? up.dbId : null;
+    if (parentId == null) top.push(id);
+    else if (under.has(parentId)) under.get(parentId).push(id);
+    else under.set(parentId, [id]);
+  }
+  const newestFirst = (a, b) => Number(b) - Number(a);
+  const out = [];
+  const emitted = new Set();
+  const emit = (id, depth) => {
+    if (emitted.has(id)) return;
+    emitted.add(id);
+    const t = rows.get(id);
+    out.push({ dbId: id, taskKey: t.id, title: t.title || t.id, count: counts.get(id) || 0, depth });
+    for (const child of (under.get(id) || []).sort(newestFirst)) emit(child, depth + 1);
+  };
+  for (const id of top.sort(newestFirst)) emit(id, 0);
+  // Rows of a parent cycle (bad data) have no top-level ancestor: list them rather than lose them.
+  for (const id of [...listed].sort(newestFirst)) emit(id, 0);
+  return out;
 }

@@ -68,6 +68,7 @@ function resetFilters() {
   Object.assign(mod.state, {
     activeTab: 'board', searchQuery: '', humanFilterActive: false, assigneeScope: 'me',
     statusFilter: new Set(), projectMembers: [], _lastVisibleTasks: [], subtaskStack: [],
+    objectiveFilter: new Set(), objectiveRows: null,
   });
   mod.state.activeTagFilters.clear();
   mod.state.assigneeFilter.clear();
@@ -81,8 +82,23 @@ beforeEach(() => {
 });
 
 // What template.html's _loadAndRenderImpl() puts in the top nav on a tasks-section tab.
-function renderBar() {
-  app.innerHTML = mod.board.renderFilterBar(mod.board.computeAssigneeCounts([]), mod.board.computeStatusCounts([]));
+function renderBar(objectiveOptions) {
+  app.innerHTML = mod.board.renderFilterBar(mod.board.computeAssigneeCounts([]), mod.board.computeStatusCounts([]), objectiveOptions);
+}
+
+// (TPT9661) Two objectives over the board's rows: Alpha holds a sprint 3 and a sprint 7 task, Beta
+// one in sprint 9. Titles carry markup so every render below also proves they are escaped.
+function objectiveRows() {
+  const row = (id, dbId, parentDbId, priority, title, hasChildren = false) => ({
+    id, dbId, parentDbId, hasChildren, priority, title, status: 'pending', category: 'CODING', tags: [],
+  });
+  return [
+    row('OBJ1', 101, null, 5, 'Alpha "first" <b>objective</b>', true),
+    row('OBJ1-A', 111, 101, 3, 'Alpha one'),
+    row('OBJ1-B', 112, 101, 7, 'Alpha two'),
+    row('OBJ2', 102, null, 5, 'Beta objective', true),
+    row('OBJ2-A', 121, 102, 9, 'Beta one'),
+  ];
 }
 
 // The four controls' texts as the user and a screen reader get them.
@@ -215,6 +231,10 @@ test('Clear is enabled exactly when there is a filter to reset, through every pa
     ['All Tasks scope', s => { s.assigneeScope = 'all'; }, false],
     ['member', s => { s.assigneeFilter.add(3); }, false],
     ['status', s => { s.statusFilter.add('pending'); }, false],
+    // (TPT9661) A ticked objective narrows the board; one whose task is gone narrows nothing, yet
+    // stays saved and keeps fetching every sprint, so Clear must still be able to drop it.
+    ['objective', s => { s._lastVisibleTasks = objectiveRows(); s.objectiveFilter.add(101); }, false],
+    ['an objective that is gone', s => { s.objectiveFilter.add(999); }, false],
   ];
   for (const [name, apply, disabled] of cases) {
     resetFilters();
@@ -237,7 +257,7 @@ test('the bar keeps the structure, classes and ids its bindings and styles selec
   assert.equal(group !== null && group.parentElement === app, true, 'one .search-group');
   // styles.css hides every direct child but these three below 768px — keep them direct children.
   assert.deepEqual([...group.children].map(el => el.className),
-    ['tag-filter-wrap', 'people-filter-wrap', 'status-filter-wrap', 'search-input-wrap', 'btn-board-refresh']);
+    ['tag-filter-wrap', 'people-filter-wrap', 'status-filter-wrap', 'objective-filter-wrap', 'search-input-wrap', 'btn-board-refresh']);
   assert.equal(group.querySelector('.tag-filter-wrap > button.btn-tag-filter') !== null, true);
   const input = group.querySelector('.search-input-wrap > .search-field > input.search-input');
   assert.equal(input?.getAttribute('type'), 'text');
@@ -245,9 +265,22 @@ test('the bar keeps the structure, classes and ids its bindings and styles selec
     'the inline X starts hidden with no phrase');
   assert.equal(group.querySelector('.search-input-wrap > button#search-reset-btn.search-reset-btn') !== null, true);
   assert.equal(group.querySelector('button#btn-board-refresh.btn-board-refresh') !== null, true);
-  for (const selector of ['.btn-tag-filter', '.search-clear-btn', '#search-reset-btn', '#btn-board-refresh']) {
+  for (const selector of ['.btn-tag-filter', '.search-clear-btn', '#search-reset-btn', '#btn-board-refresh', '.btn-objective-filter']) {
     assert.equal(group.querySelector(`${selector} > svg[aria-hidden="true"]`) !== null, true, `${selector}: decorative icon`);
   }
+  // (TPT9661) The Objectives dropdown: a trigger that names its popup, and a hidden panel holding
+  // the scrolling list and the two status lines — the bindings and the styles select by these.
+  const objectives = group.querySelector('.objective-filter-wrap');
+  const trigger = objectives.querySelector(':scope > button.btn-objective-filter[type="button"]');
+  assert.equal(trigger?.getAttribute('aria-haspopup'), 'true');
+  assert.equal(trigger?.getAttribute('aria-expanded'), 'false');
+  assert.equal(trigger?.querySelector(':scope > span.objective-filter-label') !== null, true, 'the label sits in its own span');
+  const panel = objectives.querySelector(':scope > .objective-filter-dropdown');
+  assert.equal(panel?.hidden, true);
+  assert.equal(panel?.querySelector(':scope > .objective-filter-list') !== null, true);
+  assert.equal(panel?.querySelector(':scope > .objective-filter-note.objective-filter-empty:not([hidden])') !== null, true,
+    'with no objective the panel says so');
+  assert.equal(panel?.querySelector(':scope > .objective-filter-note.objective-filter-loading[hidden]') !== null, true);
 
   // Active tag filters add their chips in front of the tag filter button.
   mod.state.activeTagFilters.add('ui');
@@ -320,10 +353,160 @@ test('template.html renders the top nav filter bar through renderFilterBar(), wi
   const end = html.indexOf('</nav>', start);
   assert.ok(start >= 0 && end > start, 'top nav markup found');
   const nav = html.slice(start, end);
-  assert.match(nav, /\$\{isTasksSection \? (?:\/\*[^*]*\*\/ )?renderFilterBar\(assigneeCounts, statusCounts\) : ''\}/);
+  assert.match(nav, /\$\{isTasksSection \? (?:\/\*[^*]*\*\/ )?renderFilterBar\(assigneeCounts, statusCounts, computeObjectiveOptions\(\)\) : ''\}/);
   assert.equal(nav.includes('class="search-group"'), false, 'the bar markup lives in renderFilterBar() only');
   assert.match(nav, /<button class="burger-btn" aria-label="\$\{escapeAttr\(t\('nav\.menu'\)\)\}"/);
   for (const literal of ['Filter by tag', 'Search tasks', 'Refresh board', '>Clear<', 'aria-label="Menu"']) {
     assert.equal(nav.includes(literal), false, `template.html top nav still holds "${literal}"`);
   }
+});
+
+// ── Objectives filter (TPT9661) ──
+
+const OBJECTIVE_TEXT = {
+  en: { all: 'Objectives', two: '2 objectives', title: 'Filter by objective', open: 'Open OBJ1 details' },
+  uk: { all: 'Мети', two: '2 мети', title: 'Фільтр за метою', open: 'Відкрити деталі OBJ1' },
+  zh: { all: '目标', two: '2 个目标', title: '按目标筛选', open: '打开 OBJ1 的详情' },
+  es: { all: 'Objetivos', two: '2 objetivos', title: 'Filtrar por objetivo', open: 'Abrir detalles de OBJ1' },
+};
+
+test('the Objectives filter renders its labels in every locale, none of them English', () => {
+  const rows = objectiveRows();
+  for (const lang of LANGS) {
+    mod.setLocale(lang);
+    mod.state.objectiveFilter.clear();
+    mod.state._lastVisibleTasks = rows;
+    renderBar(mod.board.computeObjectiveOptions(rows));
+    const want = OBJECTIVE_TEXT[lang];
+    const table = mod.LOCALES[lang];
+    const trigger = app.querySelector('.btn-objective-filter');
+    assert.equal(trigger.getAttribute('title'), want.title, `${lang}: trigger title`);
+    assert.equal(trigger.getAttribute('aria-label'), want.title, `${lang}: trigger name`);
+    assert.equal(trigger.querySelector('.objective-filter-label').textContent, want.all, `${lang}: trigger label`);
+    const info = app.querySelector('button[data-objective-info="OBJ1"]');
+    assert.equal(info.getAttribute('title'), want.open, `${lang}: (i) title`);
+    assert.equal(info.getAttribute('aria-label'), want.open, `${lang}: (i) name`);
+    assert.equal(app.querySelector('.objective-filter-empty').textContent, table['filter.objectivesEmpty'], `${lang}: empty line`);
+    assert.equal(app.querySelector('.objective-filter-loading').textContent, table['filter.objectivesLoading'], `${lang}: loading line`);
+    // Two picks read as a count, in the locale's plural form.
+    mod.state.objectiveFilter.add(101); mod.state.objectiveFilter.add(102);
+    mod.board.patchObjectiveFilter(app.querySelector('.objective-filter-wrap'), mod.board.computeObjectiveOptions(rows));
+    assert.equal(app.querySelector('.objective-filter-label').textContent, want.two, `${lang}: two picks`);
+    if (lang === 'en') continue;
+    for (const key of ['filter.byObjective', 'filter.objectivesAll', 'filter.objectiveInfo', 'filter.objectivesEmpty', 'filter.objectivesLoading']) {
+      assert.notEqual(table[key], mod.LOCALES.en[key], `${lang}: ${key} is the English text`);
+    }
+  }
+});
+
+test('Ukrainian counts the picks in all three plural forms', () => {
+  mod.setLocale('uk');
+  const rows = [{ id: 'P', dbId: 1, hasChildren: true, priority: 1, title: 'P', status: 'pending', tags: [] }];
+  for (let i = 2; i <= 22; i++) rows.push({ id: `P${i}`, dbId: i, hasChildren: true, priority: 1, title: `P${i}`, status: 'pending', tags: [] });
+  const withLeaf = rows.map((r, i) => ({ ...r, hasChildren: false, id: `L${i}`, dbId: 100 + i, parentDbId: r.dbId }));
+  const all = [...rows, ...withLeaf];
+  const options = mod.board.computeObjectiveOptions(all);
+  const label = n => {
+    mod.state.objectiveFilter = new Set(rows.slice(0, n).map(r => r.dbId));
+    renderBar(options);
+    return app.querySelector('.objective-filter-label').textContent;
+  };
+  assert.equal(label(2), '2 мети');
+  assert.equal(label(5), '5 мет');
+  assert.equal(label(21), '21 мета');
+});
+
+test('an objective title is escaped in the row, its tooltip and the trigger', () => {
+  const rows = objectiveRows();
+  mod.state._lastVisibleTasks = rows;
+  mod.state.objectiveFilter.add(101);
+  renderBar(mod.board.computeObjectiveOptions(rows));
+  const title = 'Alpha "first" <b>objective</b>';
+  assert.equal(app.querySelector('.objective-filter-wrap b'), null, 'no injected markup');
+  assert.equal(app.querySelector('.objective-filter-label').textContent, title);
+  const pick = app.querySelector('input[data-objective="101"]').closest('label');
+  assert.equal(pick.querySelector('.objective-filter-title').textContent, title);
+  assert.equal(pick.getAttribute('title'), `OBJ1 · ${title}`);
+});
+
+test('the (i) button is a sibling of the row label, so pressing it cannot tick the row', () => {
+  const rows = objectiveRows();
+  mod.state._lastVisibleTasks = rows;
+  renderBar(mod.board.computeObjectiveOptions(rows));
+  for (const option of app.querySelectorAll('.objective-filter-option')) {
+    const info = option.querySelector('button[data-objective-info]');
+    const label = option.querySelector('label.objective-filter-pick');
+    assert.ok(info && label);
+    assert.equal(info.parentElement, option);
+    assert.equal(label.contains(info), false);
+    assert.equal(info.getAttribute('type'), 'button');
+    assert.equal(label.querySelectorAll('input[type="checkbox"]').length, 1);
+  }
+});
+
+test('a subtask drill-down has no Objectives filter, and the bar gets it back on the root board', () => {
+  mod.state.subtaskStack = [{ taskKey: 'OBJ1' }];
+  renderBar(mod.board.computeObjectiveOptions(objectiveRows()));
+  assert.equal(app.querySelector('.objective-filter-wrap'), null);
+  assert.deepEqual([...app.querySelector('.search-group').children].map(el => el.className),
+    ['tag-filter-wrap', 'people-filter-wrap', 'status-filter-wrap', 'search-input-wrap', 'btn-board-refresh']);
+  mod.state.subtaskStack = [];
+  renderBar(mod.board.computeObjectiveOptions(objectiveRows()));
+  assert.equal(app.querySelector('.objective-filter-wrap') !== null, true);
+});
+
+test('a ticked objective that is not listed never reads as a selection', () => {
+  mod.state.objectiveFilter.add(999);
+  renderBar([]);
+  assert.equal(app.querySelector('.objective-filter-label').textContent, 'Objectives');
+  assert.equal(app.querySelector('.objective-filter-wrap').classList.contains('active'), false);
+});
+
+test('the chrome refresh patches the Objectives dropdown in place: label, counts, checks, and the rows when they change', () => {
+  const rows = objectiveRows();
+  mod.state._lastVisibleTasks = rows;
+  renderBar(mod.board.computeObjectiveOptions(rows));
+  const wrap = () => app.querySelector('.objective-filter-wrap');
+  const box = id => [...app.querySelectorAll('input[data-objective]')].find(el => el.dataset.objective === String(id));
+  const counts = () => [...app.querySelectorAll('.objective-filter-option')]
+    .map(el => `${el.querySelector('input').dataset.objective}${el.querySelector('.objective-filter-count').textContent}`);
+  assert.deepEqual(counts(), ['102(1)', '101(2)']);
+  const before = box(101);
+
+  // A tick: the same checkbox elements stay, now checked, and the trigger turns active.
+  mod.state.objectiveFilter.add(101);
+  mod.board.refreshFilterBarChrome(app);
+  assert.equal(box(101), before, 'the row was patched, not rebuilt');
+  assert.equal(box(101).checked, true);
+  assert.equal(wrap().classList.contains('active'), true);
+  assert.match(app.querySelector('.objective-filter-label').textContent, /^Alpha/);
+
+  // Another filter changes the counts: Alpha's sprint 7 task is no longer pending.
+  rows[2].status = 'completed';
+  mod.state.statusFilter.add('pending');
+  mod.board.refreshFilterBarChrome(app);
+  assert.deepEqual(counts(), ['102(1)', '101(1)']);
+  assert.equal(box(101), before);
+
+  // A filter that leaves Beta without a task takes its row away; Alpha stays, ticked.
+  rows[4].status = 'completed';
+  mod.board.refreshFilterBarChrome(app);
+  assert.deepEqual(counts(), ['101(1)']);
+  assert.equal(box(101).checked, true);
+
+  // The rows return with the full window; a focused checkbox stays focused through the rebuild.
+  rows[4].status = 'pending';
+  box(101).focus();
+  mod.board.refreshFilterBarChrome(app);
+  assert.deepEqual(counts(), ['102(1)', '101(1)']);
+  assert.equal(document.activeElement, box(101), 'focus survives the rebuild');
+  assert.equal(app.querySelector('.objective-filter-empty').hidden, true);
+
+  // Nothing matches any more: the panel says so.
+  rows[4].status = 'completed'; rows[1].status = 'completed';
+  mod.state.objectiveFilter.clear();
+  mod.board.refreshFilterBarChrome(app);
+  assert.deepEqual(counts(), []);
+  assert.equal(app.querySelector('.objective-filter-empty').hidden, false);
+  assert.equal(wrap().classList.contains('active'), false);
 });

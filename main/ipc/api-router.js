@@ -374,9 +374,6 @@ function registerApiHandlers() {
       // C1490 — kb_sync_as_you_go, kept identical to ws-handlers.js's GET /api/project/settings.
       kbSyncAsYouGo: project?.kb_sync_as_you_go === undefined || project?.kb_sync_as_you_go === null
         ? true : !!project.kb_sync_as_you_go,
-      // C1558 — use_objective_grouping, kept identical to ws-handlers.js's GET /api/project/settings.
-      useObjectiveGrouping: project?.use_objective_grouping === undefined || project?.use_objective_grouping === null
-        ? true : !!project.use_objective_grouping,
       // Bind a board pick to the account and project that supplied its effective order.
       settingsContext,
       sprintSortOrder: project?.sprint_sort_order === 'desc' ? 'desc' : 'asc',

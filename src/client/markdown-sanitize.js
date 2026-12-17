@@ -12,8 +12,8 @@ const ALLOWED_ATTR = [
   'align', 'alt', 'checked', 'class', 'disabled', 'href', 'loading', 'src', 'start', 'title', 'type',
 ];
 // A project artifact revision's download address (attachment-markup.js), with the optional source
-// line anchor a link may carry.
-const ARTIFACT_CONTENT_RE = /^\/api\/projects\/\d+\/files\/artifacts\/\d+\/revisions\/\d+\/content(?:#L[1-9]\d*)?$/;
+// line anchor a link may carry: one line (`#L12`) or (TPT9670) a range (`#L12-L20`, `#L12-20`).
+const ARTIFACT_CONTENT_RE = /^\/api\/projects\/\d+\/files\/artifacts\/\d+\/revisions\/\d+\/content(?:#L[1-9]\d*(?:-L?[1-9]\d*)?)?$/;
 const PURIFIERS = new WeakMap();
 
 function permittedUrl(value, attribute, win) {

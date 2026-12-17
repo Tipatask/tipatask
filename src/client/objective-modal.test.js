@@ -640,10 +640,10 @@ test('styles.css: narrow windows get the whole width; the Create views take thei
   assert.equal(css.includes('--chat-chrome-above'), false);
   assert.equal(css.includes('.top-nav--bare'), false, 'the page-era bare top nav is gone with the Create page');
   assert.equal(templateSrc.includes('top-nav--bare'), false);
-  // the left menu's Create item: the arc while a turn runs, the dot once proposals wait unseen
-  // (create-flyout.test.js pins that the two are never painted together)
+  // the left menu's Create item: the arc while a turn runs, the green tick once proposals wait
+  // unseen (create-flyout.test.js pins that the two are never painted together)
   assert.match(css, /\.left-nav-btn--primary\.loading \.left-nav-icon::after \{[^}]*border-top-color: var\(--c-primary-border\);/);
-  assert.match(css, /\.left-nav-btn--primary\.ready:not\(\.loading\):not\(\.running\) \.left-nav-icon::before \{[^}]*background: var\(--c-success\);/);
+  assert.match(css, /\.left-nav-btn--primary\.ready:not\(\.loading\):not\(\.running\) \.left-nav-ready-tick \{[^}]*color: var\(--c-success\);/);
 });
 
 // (TPT9452) Two content frames. Inside the dialog's edge the Objective view draws one content
@@ -817,7 +817,7 @@ const { attachOriginalSpecPayload, getOriginalSpec } = await import('./objective
 const { missingSourceRefsBlock } = await import('../server/spec-comment.js');
 const { attachNewTagsPayload } = await import('./objective-new-tags.js');
 const originTask = await import('./objective-origin-task.js');
-const { shouldCreateObjectiveParent } = await import('./objective-parent-task.js');
+const { shouldCreateObjectiveParent, buildObjectiveParentTask, insertObjectiveParent, newObjectiveParentClientId } = await import('./objective-parent-task.js');
 const { buildUsedIds, upsertTaskEntry } = await import('./utils.js');
 const { normalizeSingleItemList } = await import('./description-list.js');
 const { reconcileModifiedCards } = await import('./modified-task-merge.js');
@@ -897,8 +897,9 @@ function createModalPage(tabs, { onWrite = () => {} } = {}) {
 
   const preview = vm.createContext({
     ...shared, ...originTask, attachOriginalSpecPayload, getOriginalSpec, missingSourceRefsBlock, attachNewTagsPayload,
-    shouldCreateObjectiveParent, buildUsedIds, upsertTaskEntry, normalizeSingleItemList, reconcileModifiedCards,
-    getObjectiveGroupingEnabled: () => false, getLocale: () => 'en', piTaskPickError, translate: key => key, projectHeader: () => ({}),
+    shouldCreateObjectiveParent, buildObjectiveParentTask, insertObjectiveParent, newObjectiveParentClientId,
+    buildUsedIds, upsertTaskEntry, normalizeSingleItemList, reconcileModifiedCards,
+    getLocale: () => 'en', piTaskPickError, translate: key => key, projectHeader: () => ({}),
     isStartName: status => status === 'pending', startName: () => 'pending', loadStatuses: async () => [],
     captureCardEdits() {}, syncObjectiveStage() {}, noteObjectiveSaved() {}, showSavingIndicator() {}, hideSavingIndicator() {},
     showSaveToast() {}, saveChatState() {}, discardUnsavedProposals() {}, showToast: (text, type) => log.toasts.push(text),
@@ -911,7 +912,10 @@ function createModalPage(tabs, { onWrite = () => {} } = {}) {
       }
       log.writes++;
       onWrite(page);
-      return { ok: true, json: async () => ({ idRemap: {} }) };
+      // The two new tasks are saved under a parent task; the API answers with the real key it reserved for it.
+      const sent = JSON.parse(options.body.match(/```json\s*\n([\s\S]*?)```/)[1]);
+      const idRemap = Object.fromEntries(sent.tasks.filter(task => task.isObjective).map(task => [task.id, 'TPT90']));
+      return { ok: true, json: async () => ({ idRemap }) };
     },
   });
   vm.runInContext(`${moduleBody(read('chat-task-preview.js'))}\nattachCardHandlers();`, preview);

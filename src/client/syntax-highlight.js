@@ -45,10 +45,37 @@ import typescript from 'highlight.js/lib/languages/typescript';
 import xml from 'highlight.js/lib/languages/xml';
 import yaml from 'highlight.js/lib/languages/yaml';
 
+// (TPT9672) highlight.js's `php-template` (HTML with `<?php … ?>` regions) with a complete list of
+// what may hide a `?>` inside a region. The grammar finds the end of a region by skipping what can
+// hold a `?>` that does not end it, keeps the skipped text, and hands the whole region to `php` to
+// colour. A skip that opens and never closes swallows the rest of the file, the region is never
+// handed over, and the file comes back as plain text. The bundled list had only `/* */` and quoted
+// strings without escapes, so one apostrophe in a `// can't` or `# it's` comment, a `'it\'s'` or a
+// heredoc line did that. This list is what PHP itself skips; a new construct that can hold an
+// unpaired quote or a `?>` needs its rule here.
+function phpTemplateGrammar(hljs) {
+  const grammar = phpTemplate(hljs);
+  const region = grammar.contains?.find(mode => mode.subLanguage === 'php');
+  if (!region) return grammar;
+  // A backslash takes the next character with it, so `'it\'s'` and "say \"hi\"" are one string each.
+  const escape = { begin: /\\[\s\S]/, skip: true };
+  region.contains = [
+    { begin: /\/\*/, end: /\*\//, skip: true },
+    // To the end of the line or up to a `?>` on it: PHP ends a line comment, and the block, there.
+    // `#[` opens a PHP 8 attribute, which is code.
+    { begin: /\/\/|#(?!\[)/, end: /(?=\?>)|$/, skip: true },
+    { begin: /'/, end: /'/, skip: true, contains: [escape] },
+    { begin: /"/, end: /"/, skip: true, contains: [escape] },
+    // <<<ID, <<<"ID" and <<<'ID' up to the line that starts with ID.
+    hljs.END_SAME_AS_BEGIN({ begin: /<<<[ \t]*["']?(\w+)["']?\r?\n/, end: /^[ \t]*(\w+)\b/, skip: true }),
+  ];
+  return grammar;
+}
+
 const GRAMMARS = {
   bash, c, cmake, cpp, csharp, css, dart, diff, dockerfile, dos, elixir, go, graphql, groovy, ini,
   java, javascript, json, kotlin, less, lua, makefile, markdown, objectivec, perl, php,
-  'php-template': phpTemplate, powershell, protobuf, python, r, ruby, rust, scala, scss, sql, swift,
+  'php-template': phpTemplateGrammar, powershell, protobuf, python, r, ruby, rust, scala, scss, sql, swift,
   typescript, xml, yaml,
 };
 

@@ -8,7 +8,7 @@ import { identityBrandColors, normalizeBrandColors, sameBrandColors } from '../b
 const fieldLabels = {
   language: 'settings.language', color_scheme: 'settings.theme', task_group_label: 'settings.workflow.groupLabel',
   agent_permission_mode: 'field.permissionMode', kb_sync_as_you_go: 'settings.memory.syncAsYouGo',
-  use_objective_grouping: 'settings.workflow.objectiveGrouping', sprints_enabled: 'settings.workflow.sprintsEnabled',
+  sprints_enabled: 'settings.workflow.sprintsEnabled',
   vcs_type: 'settings.vcs.tab', vcs_worktree_enabled: 'settings.vcs.worktreeLabel', vcs_commit_enabled: 'settings.vcs.commitLabel',
   vcs_pr_enabled: 'settings.vcs.prLabel', vcs_merge_enabled: 'settings.vcs.mergeLabel',
   sprint_duration_days: 'profile.duration',

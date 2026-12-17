@@ -6,9 +6,10 @@
 // the three ways it opens (click, hover, keyboard), where it sits and when it closes.
 //
 // (TPT9600) Under New Objective the menu lists the objective sessions that are not saved yet —
-// one row each, with the session's title and its own planning / ready mark (TPT9629: once ready,
-// the tick its tab header in the Create modal shows). The page says which
-// sessions those are (syncCreateFlyout()'s `sessions`); a row's pick is `onSelect('objective',
+// one row each, with the session's title and its own mark. (TPT9665) There are two marks, the two
+// its tab header in the Create modal shows: the planning spinner while the plan runs and, once it is
+// in, the green tick (session-tick.js). A row in neither state shows no mark at all. The page says
+// which sessions those are (syncCreateFlyout()'s `sessions`); a row's pick is `onSelect('objective',
 // sessionId)`.
 // (TPT9601) The New Objective entry itself stands for the new-objective prompt alone — the
 // objective tab that was not submitted yet: it carries no session's status, and it is the current
@@ -146,6 +147,14 @@ function setAttr(el, name, value) {
   }
 }
 
+// (TPT9665) The ready mark is the tab's tick, an SVG (session-tick.js): it goes in when a row turns
+// ready and out when it stops, and a sync that changes nothing leaves the drawn one as it is.
+function setTick(mark, ready) {
+  const drawn = mark.firstElementChild !== null;
+  if (ready && !drawn) mark.innerHTML = SESSION_TICK;
+  else if (!ready && drawn) mark.textContent = '';
+}
+
 // ── Session rows (TPT9600) ──
 
 // What the page passed, as the rows need it: one entry per session id, in the page's order.
@@ -168,8 +177,10 @@ function sessionList(sessions) {
 }
 
 // A row is named by its title alone; the status, while it has one, is its description. The mark
-// is the status for the eye — a spinner while the plan runs, (TPT9629) the tick its tab header in
-// the Create modal shows (session-tick.js) once the plan is in — and is named in the same words.
+// is the status for the eye — a spinner while the plan runs, (TPT9665) the tick its tab header in
+// the Create modal shows (session-tick.js) once the plan is in, nothing otherwise — and is named
+// in the same words. The empty mark stays in the row: it is the first grid column's content, so
+// the titles of rows with and without a status line up.
 function buildSessionRow(id) {
   const n = ++_sessionRowCount;
   const row = document.createElement('button');
@@ -193,10 +204,11 @@ function paintSessionRow(row, session) {
     : session.state === 'ready' ? t('nav.createFlyoutReady') : '';
   setText(status, label);
   setAttr(row, 'aria-describedby', session.state ? status.id : null);
-  // (TPT9629) The mark: an empty ring or spinner, the tab's tick once ready. While it shows a status
-  // it is an image named in that status's words, and a tooltip; the plain ring stays hidden.
+  // (TPT9665) The mark: the spinner while planning, the tab's tick once ready, blank otherwise.
+  // While it shows a status it is an image named in that status's words, and a tooltip; a blank
+  // mark is hidden from assistive technology.
   const mark = row.querySelector('.create-flyout-session-mark');
-  setText(mark, session.state === 'ready' ? SESSION_TICK : '');
+  setTick(mark, session.state === 'ready');
   setAttr(mark, 'role', label ? 'img' : null);
   setAttr(mark, 'aria-label', label || null);
   setAttr(mark, 'title', label || null);
@@ -241,10 +253,10 @@ function syncSessionRows(el, list) {
  * (TPT9600) `sessions` lists the objective sessions whose prompt was submitted and whose tasks
  * are not saved yet, in the order of the Create modal's session tabs:
  * `{ id, title, running, ready, current }` each. Every one gets a row under New Objective with
- * its title (cut with an ellipsis where the row ends), its own spinner (`running`) or (TPT9629)
+ * its title (cut with an ellipsis where the row ends), its own spinner (`running`) or (TPT9665)
  * the tick its tab header shows once its plan is in (`ready`, session-tick.js), each named in the
- * project language, and the current mark while the Create modal shows that session (`current`). A
- * session left out of the list loses its row.
+ * project language — a session that is neither shows no mark — and the current mark while the
+ * Create modal shows that session (`current`). A session left out of the list loses its row.
  *
  * (TPT9601) One item is current at a time. While the modal shows the objective, that is the row
  * of the session on screen, and the New Objective entry only when no session is — the modal is

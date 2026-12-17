@@ -123,7 +123,6 @@ test('follow-up and closed-socket retry retain split context without adding hidd
   assert.equal(state.chatState.messages[2].content, 'Use three tasks');
   sockets[0].readyState = 3;
   env.buildObjectivePrompt = () => ({ systemPrompt: 'planner rules', userPrompt: 'retry' });
-  env.getObjectiveGroupingEnabled = () => true;
   await env.sendChatMessage('Try again');
   sockets[1].onopen();
   assert.equal(sockets[1].sent[0].rehashIntent, 'split');
@@ -183,7 +182,7 @@ for (const previous of [null, split, discuss]) {
       assert.equal(state.chatState, null);
 
       const { userPrompt, systemPrompt } = buildObjectivePrompt('Build a calendar', null, null, {
-        groupingEnabled: true, originTaskKey: env.tabOriginTaskKey(),
+        originTaskKey: env.tabOriginTaskKey(),
       });
       env.startChat(userPrompt, 'Build a calendar', systemPrompt);
       sockets.at(-1).onopen();
@@ -279,7 +278,7 @@ test('a plain New Objective after discuss carries no intent, and unknown modes a
 test('a blank subtask kickoff dispatches one start that still carries the split parent', () => {
   const { env, state, sockets } = chat();
   env.spawnObjectiveTab('', split);
-  const { userPrompt, systemPrompt } = buildObjectivePrompt(BLANK_SUBTASK_BRIEF, null, null, { groupingEnabled: true, originTaskKey: null });
+  const { userPrompt, systemPrompt } = buildObjectivePrompt(BLANK_SUBTASK_BRIEF, null, null, { originTaskKey: null });
   // startChat's userText argument stays '' — only the prompt payload substitutes the nudge.
   env.startChat(userPrompt, '', systemPrompt);
   sockets[0].onopen();
@@ -382,7 +381,6 @@ test('the effort picked with the model rides on start, follow-up, retry and rest
   state.objectiveModel = 'claude:opus';
   sockets[0].readyState = 3;
   env.buildObjectivePrompt = () => ({ systemPrompt: 'planner rules', userPrompt: 'retry' });
-  env.getObjectiveGroupingEnabled = () => true;
   await env.sendChatMessage('Try again');
   sockets[1].onopen();
   frame = sockets[1].sent[0];

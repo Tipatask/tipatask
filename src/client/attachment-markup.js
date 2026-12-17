@@ -12,20 +12,30 @@
 
 // Read the authored href, before the browser resolves it against the Task App's URL. An uploaded
 // image or file (absolute API URL, the API's relative path, or the Task App's own proxy path) and
-// a pinned artifact revision give `{ href, line }` with `href` the same-origin address; a
-// project-relative path gives `{ path, line }` (the chat file viewer opens either); anything else
-// gives null. `line` is the source line of a trailing `#L<n>` anchor, else null.
+// a pinned artifact revision give `{ href, line, endLine }` with `href` the same-origin address; a
+// project-relative path gives `{ path, line, endLine }` (the chat file viewer opens either);
+// anything else gives null. (TPT9670) A trailing anchor names the source lines the link cites:
+// `#L12` one line, `#L12-L20` or `#L12-20` a range, given either way round. `line` is its first
+// line and `endLine` its last (equal for one line); both are null with no anchor. A malformed
+// anchor (`#L0`, `#L12-`) leaves the link an ordinary one.
 export function fileRefFromHref(href) {
   if (typeof href !== 'string' || !href || /[\x00-\x1f\x7f\\]/.test(href)) return null;
-  const lineMatch = /#L([1-9]\d*)$/.exec(href);
-  const line = lineMatch ? Number(lineMatch[1]) : null;
-  if (line !== null && !Number.isSafeInteger(line)) return null;
+  const lineMatch = /#L([1-9]\d*)(?:-L?([1-9]\d*))?$/.exec(href);
+  let line = null;
+  let endLine = null;
+  if (lineMatch) {
+    const first = Number(lineMatch[1]);
+    const last = lineMatch[2] === undefined ? first : Number(lineMatch[2]);
+    if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last)) return null;
+    line = Math.min(first, last);
+    endLine = Math.max(first, last);
+  }
   const raw = lineMatch ? href.slice(0, lineMatch.index) : href;
   const attachment = /^(?:https?:\/\/[^/?#\s]+)?\/api\/projects\/(\d+)\/(files|images)\/(\d+)(?:\?[^#]*)?$/i.exec(raw);
-  if (attachment) return { href: '/api/' + attachment[2] + '/' + attachment[1] + '/' + attachment[3], line };
-  if (/^\/api\/(?:files|images)\/\d+\/\d+$/.test(raw)) return { href: raw, line };
+  if (attachment) return { href: '/api/' + attachment[2] + '/' + attachment[1] + '/' + attachment[3], line, endLine };
+  if (/^\/api\/(?:files|images)\/\d+\/\d+$/.test(raw)) return { href: raw, line, endLine };
   const artifact = /^(?:https?:\/\/[^/?#\s]+)?(\/api\/projects\/\d+\/files\/artifacts\/\d+\/revisions\/\d+\/content)$/i.exec(raw);
-  if (artifact) return { href: artifact[1], line };
+  if (artifact) return { href: artifact[1], line, endLine };
   if (/[?#]/.test(raw)) return null;
   let path;
   try { path = decodeURIComponent(raw); } catch { return null; }
@@ -33,16 +43,24 @@ export function fileRefFromHref(href) {
   const parts = path.split('/');
   if (parts.includes('..')) return null;
   path = parts.filter(part => part && part !== '.').join('/');
-  return path ? { path, line } : null;
+  return path ? { path, line, endLine } : null;
+}
+
+// The line anchor of a reference read by fileRefFromHref(): `#L12`, `#L12-L20` for a range, or
+// nothing.
+export function lineAnchor({ line, endLine } = {}) {
+  if (!line) return '';
+  return endLine > line ? `#L${line}-L${endLine}` : `#L${line}`;
 }
 
 // The attachment a link or image URL names, at its same-origin address, or null for any other
 // URL: `{ kind: 'image', src, href }` for an uploaded image; `{ kind: 'file', href, artifact }` for
-// an uploaded file (a `#L` line anchor kept on `href`) or a project artifact revision (`artifact`).
+// an uploaded file (its line anchor, one line or a range, kept on `href`) or a project artifact
+// revision (`artifact`).
 export function attachmentFromUrl(url) {
   const ref = fileRefFromHref(url);
   if (!ref || !ref.href) return null;
-  const href = ref.href + (ref.line ? `#L${ref.line}` : '');
+  const href = ref.href + lineAnchor(ref);
   if (ref.href.startsWith('/api/images/')) return { kind: 'image', src: ref.href, href };
   return { kind: 'file', href, artifact: ref.href.includes('/files/artifacts/') };
 }

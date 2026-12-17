@@ -69,9 +69,9 @@ async function deliver(t, id, state, { missingFirst = false, simple = false, ori
   t.after(() => { Object.assign(config, previous); capture = null; });
   const root = project(t);
   const { buildObjectivePrompt } = await import('../../client/utils.js');
-  const planner = buildObjectivePrompt(objective, null, null, { originTaskKey: origin ? 'TPT999' : null, groupingEnabled: false });
+  const planner = buildObjectivePrompt(objective, null, null, { originTaskKey: origin ? 'TPT999' : null });
   const scoped = await require('../project-seeder').projectObjectivePrompt({
-    getProjectSettings: async () => ({ projectPresets, use_objective_grouping: false }),
+    getProjectSettings: async () => ({ projectPresets }),
   }, root, { ...planner, originTaskKey: origin ? 'TPT999' : null });
   const session = createSession(null, null, 'fixture-tab', root);
   Object.assign(session, {
@@ -185,7 +185,7 @@ for (const id of Object.keys(providers)) {
     const { delivered } = await deliver(t, id, 'fresh', { missingFirst: true, origin: false });
     occurrences(delivered, objective);
     for (const marker of prefetchMarkers) occurrences(delivered, marker, 0);
-    assert.match(delivered, /grouping turned OFF/);
+    assert.match(delivered, /auto-created ONLY when this objective proposes more than one new task/);
   });
 
   test(`${id} spawn: SIMPLE_MODE excludes planner and static bundles`, async (t) => {

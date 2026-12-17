@@ -3,6 +3,12 @@
 <head>
 <meta charset="utf-8">
 <title>TipΔTask</title>
+<script>
+  // Choose the background before the body exists so only one image loads.
+  if (new URLSearchParams(location.search).get('theme') === 'christmas') {
+    document.documentElement.classList.add('christmas');
+  }
+</script>
 <style>
   /* C1006: STATIC splash. No @keyframes / animation / transition rules — the
      main process is blocked for most of this window's lifetime, and a startup
@@ -53,6 +59,7 @@
     -webkit-user-select: none;
     user-select: none;
   }
+  html.christmas body { background-image: url('splash-bg-christmas.webp'); }
   .splash-main {
     display: flex;
     flex-direction: column;

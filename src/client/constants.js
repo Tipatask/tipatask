@@ -14,11 +14,17 @@ export const ACTIVE_NEW_TAB_KEY = 'todo-active-new-form';
 export const LAST_PROMPT_KEY = 'todo-last-prompt';
 export const CHAT_STATE_KEY = 'todo-chat-state';
 
-// ── Chain dependency highlight colors ──
-export const CHAIN_COLORS = [
-  '#7c3aed', '#0891b2', '#c026d3', '#ea580c',
-  '#0d9488', '#4f46e5', '#db2777', '#65a30d',
-];
+// ── (TPT9659) Dependency chain palette ──
+// One fixed, ordered palette. chain-colors.js gives each dependency chain one entry for good and
+// stores its index, so entries are never reordered, replaced or removed — only appended. All are
+// mid-tones of the same relative luminance (about 0.27), the band that clears 3:1 on every
+// palette's card, light and dark (chain-colors.test.js reads the cards from styles.css). Far-apart
+// hues sit next to each other, since new chains take the next least-used entry: purple, green,
+// pink, amber, cyan, red, blue, teal.
+export const CHAIN_COLORS = Object.freeze([
+  '#b472e1', '#48a132', '#df62a4', '#c08200',
+  '#009ac3', '#ea6452', '#5c8af7', '#00a186',
+]);
 
 // ── Truncation limit for task descriptions ──
 // Was 4000 (C1065): preset-A seeded descriptions grew close to that ceiling

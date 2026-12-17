@@ -160,14 +160,13 @@ export function newObjectiveParentClientId(now = Date.now(), usedIds = new Set()
   return next;
 }
 
-// Skip conditions: grouping disabled project-wide (projects.use_objective_grouping = 0,
-// C1558 — opts.groupingEnabled defaults true so every pre-C1558 caller/test keeps today's
-// behavior), subtask mode (cs.parentTaskKey already targets an existing parent), this chat
+// Skip conditions: subtask mode (cs.parentTaskKey already targets an existing parent), this chat
 // already created/reused a parent (cs.objectiveParentKey set), or fewer than two new tasks —
-// a lone task needs no container (C1415).
-export function shouldCreateObjectiveParent(cs, newTaskCount, { groupingEnabled = true } = {}) {
+// a lone task needs no container (C1415). Every other save with two or more new tasks gets a
+// parent: there is no project setting that turns it off (the board never draws the parent,
+// only its subtasks — board-count-domain.js tasksVisibleUnderGrouping()).
+export function shouldCreateObjectiveParent(cs, newTaskCount) {
   if (!cs) return false;
-  if (!groupingEnabled) return false;
   if (cs.parentTaskKey) return false;
   if (cs.objectiveParentKey) return false;
   return Number(newTaskCount) > 1;

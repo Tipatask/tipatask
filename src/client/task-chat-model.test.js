@@ -823,19 +823,35 @@ test('i18n: the Discuss strings exist in every locale with their placeholders', 
 });
 
 test('fileRefFromHref recognizes project files, attachments and pinned revisions', () => {
-  assert.deepEqual(m.fileRefFromHref('./reports/My%20file.sql#L209'), { path: 'reports/My file.sql', line: 209 });
-  assert.deepEqual(m.fileRefFromHref('LICENSE'), { path: 'LICENSE', line: null });
-  assert.deepEqual(m.fileRefFromHref(PDF + '#L8'), { href: '/api/files/2/7', line: 8 });
-  assert.deepEqual(m.fileRefFromHref('/api/images/2/41'), { href: '/api/images/2/41', line: null });
+  assert.deepEqual(m.fileRefFromHref('./reports/My%20file.sql#L209'), { path: 'reports/My file.sql', line: 209, endLine: 209 });
+  assert.deepEqual(m.fileRefFromHref('LICENSE'), { path: 'LICENSE', line: null, endLine: null });
+  assert.deepEqual(m.fileRefFromHref(PDF + '#L8'), { href: '/api/files/2/7', line: 8, endLine: 8 });
+  assert.deepEqual(m.fileRefFromHref('/api/images/2/41'), { href: '/api/images/2/41', line: null, endLine: null });
   const artifact = '/api/projects/2/files/artifacts/12/revisions/3/content';
-  assert.deepEqual(m.fileRefFromHref('reports/brief.pdf'), { path: 'reports/brief.pdf', line: null });
-  assert.deepEqual(m.fileRefFromHref('/api/projects/2/files/7'), { href: '/api/files/2/7', line: null });
-  assert.deepEqual(m.fileRefFromHref('/api/files/2/7'), { href: '/api/files/2/7', line: null });
-  assert.deepEqual(m.fileRefFromHref('https://web.tipatask.com/api/projects/2/images/41'), { href: '/api/images/2/41', line: null });
-  assert.deepEqual(m.fileRefFromHref('https://web.tipatask.com' + artifact), { href: artifact, line: null });
-  assert.deepEqual(m.fileRefFromHref(artifact), { href: artifact, line: null });
+  assert.deepEqual(m.fileRefFromHref('reports/brief.pdf'), { path: 'reports/brief.pdf', line: null, endLine: null });
+  assert.deepEqual(m.fileRefFromHref('/api/projects/2/files/7'), { href: '/api/files/2/7', line: null, endLine: null });
+  assert.deepEqual(m.fileRefFromHref('/api/files/2/7'), { href: '/api/files/2/7', line: null, endLine: null });
+  assert.deepEqual(m.fileRefFromHref('https://web.tipatask.com/api/projects/2/images/41'), { href: '/api/images/2/41', line: null, endLine: null });
+  assert.deepEqual(m.fileRefFromHref('https://web.tipatask.com' + artifact), { href: artifact, line: null, endLine: null });
+  assert.deepEqual(m.fileRefFromHref(artifact), { href: artifact, line: null, endLine: null });
   for (const ordinary of ['https://example.com/docs.md#L2', '//example.com/file.pdf', 'mailto:a@b.com',
     '#task-1', '?page=2', '/tasks', '../outside', 'x/%2E%2E/y', 'C:/data.txt', 'a%00', '%zz', 'file:///a']) {
+    assert.equal(m.fileRefFromHref(ordinary), null, ordinary);
+  }
+});
+
+test('(TPT9670) fileRefFromHref reads a line range: #L12-L20 and #L12-20, either way round', () => {
+  assert.deepEqual(m.fileRefFromHref('reports/check.sql#L12-L20'), { path: 'reports/check.sql', line: 12, endLine: 20 });
+  assert.deepEqual(m.fileRefFromHref('reports/check.sql#L12-20'), { path: 'reports/check.sql', line: 12, endLine: 20 });
+  assert.deepEqual(m.fileRefFromHref('reports/check.sql#L20-L12'), { path: 'reports/check.sql', line: 12, endLine: 20 }, 'a reversed range');
+  assert.deepEqual(m.fileRefFromHref('reports/check.sql#L7-L7'), { path: 'reports/check.sql', line: 7, endLine: 7 });
+  assert.deepEqual(m.fileRefFromHref('reports/check.sql#L12'), { path: 'reports/check.sql', line: 12, endLine: 12 }, 'one line still parses');
+  assert.deepEqual(m.fileRefFromHref(PDF + '#L3-L9'), { href: '/api/files/2/7', line: 3, endLine: 9 });
+  const artifact = '/api/projects/2/files/artifacts/12/revisions/3/content';
+  assert.deepEqual(m.fileRefFromHref(artifact + '#L4-6'), { href: artifact, line: 4, endLine: 6 });
+  // A malformed anchor leaves the link an ordinary one, as #L0 always did.
+  for (const ordinary of ['a.sql#L0', 'a.sql#L12-', 'a.sql#L12-L0', 'a.sql#L0-L3', 'a.sql#L12-L20-L30', 'a.sql#L12-LL20',
+    'a.sql#L12--20', 'a.sql#L12-L', 'a.sql#l12-l20', 'a.sql#L12_L20', 'a.sql#L99999999999999999999-L1']) {
     assert.equal(m.fileRefFromHref(ordinary), null, ordinary);
   }
 });

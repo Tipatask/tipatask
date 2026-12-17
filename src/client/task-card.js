@@ -13,11 +13,12 @@ import { escapeAttr, renderMarkdown, truncateMarkdownAtParagraph, renderTagBadge
 import { t as translate } from './i18n.js';
 import { startTerminalSession } from './ws-client.js';
 import { trackQueuedStart } from './queued-start-rollback.js';
-import { configuredAgentModel, showBulkAgentStartModal, terminateSessionFromCard, refreshParentSubtaskLabel, updateClaudeButtons, filterPiStarts, toastStartFailures, revertRefusedStarts, getProjectTaskList, ensureProjectTaskList, patchProjectTaskList, projectTaskRow } from './task-board.js';
+import { configuredAgentModel, showBulkAgentStartModal, terminateSessionFromCard, refreshParentSubtaskLabel, updateClaudeButtons, filterPiStarts, toastStartFailures, revertRefusedStarts, getProjectTaskList, ensureProjectTaskList, patchProjectTaskList, projectTaskRow, syncChainColors } from './task-board.js';
 import { agentNotice, openAgentSelectorModal, openTerminal } from './console-modal.js';
 import { groupTitle, getSprintsEnabled } from './group-label.js';
 import { perfStart, perfEnd } from './perf-log.js';
 import { buildSubtasksLabel } from './subtask-count.js';
+import { chainColorOf, chainMembersOf } from './chain-colors.js';
 import { attentionClass, isAttentionRaised, clearAttention } from './attention-state.js';
 import { activityChipHtml, refreshActivityChip } from './task-activity.js';
 import { MERGE_DOT, mergeButtonHtml, syncTaskMergeCard, initializeTaskMerge } from './task-merge.js';
@@ -1338,25 +1339,58 @@ function boardCardsById(root) {
   return byId;
 }
 
+// (TPT9660) The ids of every rendered card in `taskId`'s dependency chain, `taskId` included when
+// it has a card: the chain chain-colors.js saved (chainMembersOf(), which links cards through
+// tasks the board does not show) together with the links the rendered cards hold
+// (getFullDependencyChain(), for a chain not colored yet). Saved keys are lowercased, so cards
+// match case-insensitively; the ids returned are the cards' own data-id values.
+export function chainCardIds(taskId, root = document.getElementById('app')) {
+  const cardsByKey = new Map();
+  for (const [id, card] of boardCardsById(root)) {
+    const key = id.toLowerCase();
+    if (!cardsByKey.has(key)) cardsByKey.set(key, card);
+  }
+  const keys = new Set(chainMembersOf(taskId));
+  keys.add(String(taskId).toLowerCase());
+  for (const id of getFullDependencyChain(taskId)) keys.add(String(id).toLowerCase());
+  const ids = new Set();
+  for (const key of keys) {
+    const card = cardsByKey.get(key);
+    if (card) ids.add(card.dataset.id);
+  }
+  return ids;
+}
+
+// (TPT9660) The ring color of `taskId`'s chain: its saved chain color (chain-colors.js), or —
+// for a task with no dependency link, or a new chain before the project task list has loaded —
+// the CHAIN_COLORS entry the highlight cycle stands at. `advance` moves that cycle on whichever
+// color is used, as the pinned Highlight actions always did: template.html's render restore steps
+// it back one before re-applying, so every apply must step it forward one.
+function chainRingColor(taskId, { advance = false } = {}) {
+  const cycle = CHAIN_COLORS[state.chainHighlightColorIndex % CHAIN_COLORS.length];
+  if (advance) state.chainHighlightColorIndex++;
+  return chainColorOf(taskId) || cycle;
+}
+
+const ringShadow = color => `0 0 0 3px ${color}, 0 2px 8px ${color}40`;
+
+function ringCard(el, color, shadowValue) {
+  el.classList.add('chain-hl');
+  el.style.setProperty('--chain-hl-shadow', shadowValue);
+  el.style.setProperty('--chain-hl-color', color);
+}
+
+// (TPT9660) Hover and the pinned card click: rings every rendered card of the card's dependency
+// chain, upstream and downstream, in the chain's saved color. Returns the ids it ringed.
 export function highlightCardAndDeps(id) {
   const appEl = document.getElementById('app');
-  const card = appEl.querySelector(`.card[data-id="${id}"]`);
-  if (!card) return;
-  const color = CHAIN_COLORS[state.chainHighlightColorIndex % CHAIN_COLORS.length];
-  const shadowValue = `0 0 0 3px ${color}, 0 2px 8px ${color}40`;
-  card.classList.add('chain-hl');
-  card.style.setProperty('--chain-hl-shadow', shadowValue);
-  card.style.setProperty('--chain-hl-color', color);
-  const deps = JSON.parse(card.dataset.deps || '[]');
   const cardsById = boardCardsById(appEl);
-  for (const depId of deps) {
-    const dep = cardsById.get(String(depId));
-    if (dep) {
-      dep.classList.add('chain-hl');
-      dep.style.setProperty('--chain-hl-shadow', shadowValue);
-      dep.style.setProperty('--chain-hl-color', color);
-    }
-  }
+  if (!cardsById.has(String(id))) return new Set();
+  const color = chainRingColor(id);
+  const shadowValue = ringShadow(color);
+  const ids = chainCardIds(id, appEl);
+  for (const ringId of ids) ringCard(cardsById.get(ringId), color, shadowValue);
+  return ids;
 }
 
 export function clearHighlights() {
@@ -1460,10 +1494,10 @@ function _ringCards(appEl, ids, color, shadowValue) {
 
 export function applyChainHighlight(taskId) {
   const appEl = document.getElementById('app');
-  const color = CHAIN_COLORS[state.chainHighlightColorIndex % CHAIN_COLORS.length];
-  state.chainHighlightColorIndex++;
-  const chainIds = getFullDependencyChain(taskId);
-  const shadowValue = `0 0 0 3px ${color}, 0 2px 8px ${color}40`;
+  // (TPT9660) The chain's saved color, the one hover rings it in.
+  const color = chainRingColor(taskId, { advance: true });
+  const chainIds = chainCardIds(taskId, appEl);
+  const shadowValue = ringShadow(color);
   const allCards = appEl.querySelectorAll('.card[data-id]');
   _ringCards(appEl, chainIds, color, shadowValue);
   allCards.forEach(card => {
@@ -1507,11 +1541,12 @@ export function applyObjectiveHighlight(taskId) {
 
   const allCards = appEl.querySelectorAll('.card[data-id]');
   _ringCards(appEl, subtreeIds, color, shadowValue);
-  // (C1460) subtreeIds is just {taskId} whenever every child this objective actually has is
-  // grouping-hidden (objective grouping ON, the normal case) or out of the sprint window
-  // (the pre-existing caveat above) — blurring the rest of the board to ring one card alone
-  // reads as "the whole board vanished" rather than a highlight. Ring-only, no blur, in that
-  // case; the click is still a pin-expand via expandCard() at the call site.
+  // (C1460) subtreeIds is just {taskId} whenever none of this objective's children is drawn
+  // here — a childless objective, an objective nested on a subtask board (that board holds one
+  // level, TPT9662: the root board never draws an objective that has subtasks), or children out
+  // of the sprint window (the pre-existing caveat above) — blurring the rest of the board to ring
+  // one card alone reads as "the whole board vanished" rather than a highlight. Ring-only, no
+  // blur, in that case; the click is still a pin-expand via expandCard() at the call site.
   if (subtreeIds.size > 1) {
     allCards.forEach(card => {
       if (!subtreeIds.has(card.dataset.id)) {
@@ -1528,15 +1563,20 @@ export function applyObjectiveHighlight(taskId) {
 // Related") matches what it actually rings: the dependency chain (getFullDependencyChain,
 // both directions) UNION the card's family (collectFamilyIds — its own subtask descendants,
 // its parent objective, and that parent's other children/siblings). Purely DOM-driven, same
-// caveats as the two functions above: a card outside the current sprint window's render, or
-// hidden by objective grouping, is unreachable and stays unhighlighted.
+// caveats as the two functions above: a card outside the current sprint window's render, or an
+// objective the root board never draws (one with subtasks, TPT9662), is unreachable and stays
+// unhighlighted.
 export function applyRelatedHighlight(taskId) {
   const appEl = document.getElementById('app');
   const sourceCard = appEl.querySelector(`.card[data-id="${taskId}"]`);
   if (!sourceCard) return;
+  // (TPT9660) The dependency chain rings in its saved chain color, the one hover shows; the family
+  // (subtasks, parent, siblings) outside the chain in the highlight cycle's color. A task with no
+  // chain color rings all of them in the cycle's color.
+  const chainColor = chainColorOf(taskId);
   const color = CHAIN_COLORS[state.chainHighlightColorIndex % CHAIN_COLORS.length];
   state.chainHighlightColorIndex++;
-  const shadowValue = `0 0 0 3px ${color}, 0 2px 8px ${color}40`;
+  const shadowValue = ringShadow(color);
 
   const allCards = appEl.querySelectorAll('.card[data-id]');
   const nodes = [...allCards].map(c => ({
@@ -1544,11 +1584,16 @@ export function applyRelatedHighlight(taskId) {
     dbId: c.dataset.dbId || null,
     parentDbId: c.dataset.parentDbId || null,
   }));
-  const chainIds = getFullDependencyChain(taskId);
+  const chainIds = chainCardIds(taskId, appEl);
   const familyIds = collectFamilyIds(nodes, taskId);
   const relatedIds = new Set([...chainIds, ...familyIds]);
 
-  _ringCards(appEl, relatedIds, color, shadowValue);
+  if (chainColor) {
+    _ringCards(appEl, [...familyIds].filter(id => !chainIds.has(id)), color, shadowValue);
+    _ringCards(appEl, chainIds, chainColor, ringShadow(chainColor));
+  } else {
+    _ringCards(appEl, relatedIds, color, shadowValue);
+  }
 
   // (C1569) Drill-down board renders the parent objective as a .parent-task-pane, not a
   // .card — ring that too when it's present, so "Highlight Related" on a subtask actually
@@ -2435,6 +2480,8 @@ export function setupCardInteractions(appEl) {
   // Keys no loaded source knows warm the project task list.
   syncDependencyKeys(document);
   warmDependencyKeyStatuses(appEl);
+  // (TPT9659) Colors the chains of the rows this render fetched; a chain keeps its color for good.
+  syncChainColors();
 
   // ── Status select change handlers ──
   appEl.querySelectorAll('.status-select').forEach(sel => {
@@ -2779,14 +2826,14 @@ export function setupCardInteractions(appEl) {
           state.selectedCardId = id;
           clearHighlights();
           clearChainHighlights();
-          highlightCardAndDeps(id);
+          const ringedIds = highlightCardAndDeps(id);
           expandCard(card, 'pinned');
           const focusBtn = card.querySelector('.btn-focus-card');
           if (focusBtn) focusBtn.classList.add('active');
-          const deps = JSON.parse(card.dataset.deps || '[]');
+          // (TPT9660) Opens the folded sprints holding any card of the chain.
           const cardsById = boardCardsById(appEl);
-          for (const depId of deps) {
-            const depCard = cardsById.get(String(depId));
+          for (const depId of ringedIds) {
+            const depCard = depId === id ? null : cardsById.get(depId);
             if (depCard) {
               const depTier = depCard.closest('.tier');
               if (depTier && depTier.classList.contains('collapsed')) {

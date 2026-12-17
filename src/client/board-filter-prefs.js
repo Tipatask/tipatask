@@ -1,7 +1,8 @@
 // ── Board filter persistence helpers ──
-// Pure serialize/sanitize pair for the Task App board's six filter dimensions
+// Pure serialize/sanitize pair for the Task App board's seven filter dimensions
 // (state.searchQuery/humanFilterActive/statusFilter/activeTagFilters/assigneeScope/
-// assigneeFilter — the last two added C1407), persisted into .tipatask/config.json's
+// assigneeFilter/objectiveFilter — assigneeScope and assigneeFilter added C1407,
+// objectiveFilter TPT9661), persisted into .tipatask/config.json's
 // `boardFilters` key — see applyProjectBoardFilters()/persistBoardFilters() in
 // task-board.js for the read/write call sites, and tt-project-config.md § boardFilters
 // for the on-disk shape. No DOM/network here, same idiom as dep-graph.js/
@@ -17,6 +18,8 @@ export function serializeBoardFilters(state) {
     // (C1407) People filter.
     assigneeScope: state.assigneeScope === 'all' ? 'all' : 'me',
     assignees: [...(state.assigneeFilter || [])],
+    // (TPT9661) Objectives filter — the ticked objectives' numeric task ids (dbId), not their keys.
+    objectives: [...(state.objectiveFilter || [])],
   };
 }
 
@@ -35,6 +38,10 @@ export function serializeBoardFilters(state) {
 // reasoning as tags above: they render as checkable rows regardless, so a stale id
 // (a member later removed from the project) is simply an unchecked row with no
 // matching member to show, not a silent empty board.
+// (TPT9661) objectives likewise keeps ids without checking them against the project: the board
+// lists only the objectives it can find among the loaded tasks and a saved id it cannot find
+// filters nothing (task-board.js resolveObjectiveFilter()), so a deleted objective is never a
+// silent empty board either. Only a well-formed id survives — a positive whole number, once.
 export function sanitizeBoardFilters(raw, knownStatuses) {
   const r = raw && typeof raw === 'object' ? raw : {};
   const known = new Set(Array.isArray(knownStatuses) ? knownStatuses : []);
@@ -45,6 +52,9 @@ export function sanitizeBoardFilters(raw, knownStatuses) {
   const assignees = Array.isArray(r.assignees)
     ? r.assignees.filter(a => a === 'none' || (typeof a === 'number' && Number.isFinite(a)))
     : [];
+  const objectives = Array.isArray(r.objectives)
+    ? [...new Set(r.objectives.filter(id => Number.isInteger(id) && id > 0))]
+    : [];
   return {
     search: typeof r.search === 'string' ? r.search : '',
     human: !!r.human,
@@ -52,5 +62,6 @@ export function sanitizeBoardFilters(raw, knownStatuses) {
     tags,
     assigneeScope: r.assigneeScope === 'all' ? 'all' : 'me',
     assignees,
+    objectives,
   };
 }
