@@ -6,7 +6,8 @@
 // next begins: a progress note before its tool calls, then the answer) and, through the
 // session's onTaskChatMutation hook, `task-chat-task` (a task the agent created or updated).
 // Shared by the Claude, Codex and Pi turn loops, which only translate their own stream events
-// into the calls below. No I/O.
+// into the calls below. Also what the objective check reads: the tasks a chat created that no
+// objective holds (ungroupedCreatedTasks()) and the hidden turn asking to group them. No I/O.
 
 const crypto = require('node:crypto');
 
@@ -99,10 +100,12 @@ function parseAskUserBlocks(text) {
 
 // ── Per-turn state ────────────────────────────────────────────────────────────
 
+// `readBacks`: the promise of each task read-back still settling (toolFinished()), so the end of
+// the turn can wait for its task events (settleTaskChatTurn()).
 function turnState(session) {
   if (!session._taskChatTurn) {
     session._taskChatTurn = {
-      dialogs: [], tools: [], taskEvents: [], breaks: [], separatePending: false, sent: new Map(), inputs: new Map(),
+      dialogs: [], tools: [], taskEvents: [], breaks: [], separatePending: false, sent: new Map(), inputs: new Map(), readBacks: [],
     };
   }
   return session._taskChatTurn;
@@ -303,28 +306,39 @@ function taskKeyFromResult(text) {
   return match ? match[1] : '';
 }
 
-// Is this call one that creates or updates a task? -> { action, taskKey } | null. `taskKey` is
-// empty for a create: the key only exists in the result.
+// Is this call one that creates, updates or deletes a task? -> { action, taskKey } | null.
+// `taskKey` is empty for a create: the key only exists in the result.
 function classifyTaskMutation({ name, server, tool, input } = {}) {
   const identity = toolIdentity({ name, server, tool });
   const args = input && typeof input === 'object' ? input : {};
+  const argKey = typeof args.task_key === 'string' ? args.task_key : '';
   if (identity.server === REMOTE_MCP) {
     if (identity.tool === 'create_task') return { action: 'created', taskKey: '' };
-    if (identity.tool === 'update_task') return { action: 'updated', taskKey: typeof args.task_key === 'string' ? args.task_key : '' };
+    if (identity.tool === 'update_task') return { action: 'updated', taskKey: argKey };
+    if (identity.tool === 'delete_task') return { action: 'deleted', taskKey: argKey };
     return null;
   }
   if (identity.tool === PI_TASK_API_TOOL) {
     const method = String(args.method || 'GET').toUpperCase();
     const path = String(args.path || '').split('?')[0].replace(/\/+$/, '');
     if (method === 'POST' && /^\/?tasks$/.test(path)) return { action: 'created', taskKey: '' };
-    const patch = method === 'PATCH' && /^\/?tasks\/([^/]+)$/.exec(path);
-    if (patch) return { action: 'updated', taskKey: patch[1] };
+    const one = /^\/?tasks\/([^/]+)$/.exec(path);
+    if (one && method === 'PATCH') return { action: 'updated', taskKey: one[1] };
+    if (one && method === 'DELETE') return { action: 'deleted', taskKey: one[1] };
   }
   return null;
 }
 
+// The keys of the tasks this chat's agent deleted, kept for the chat's whole life: a deletion
+// has no task to read back, so it is no task event, and it outlives the turn it happened in.
+function deletedTaskKeys(session) {
+  if (!(session._taskChatDeleted instanceof Set)) session._taskChatDeleted = new Set();
+  return session._taskChatDeleted;
+}
+
 // A tool call ended. Sends its closing frame once; a successful create/update also reaches the
-// session's onTaskChatMutation hook, whose (possibly async) return value is kept as a task event.
+// session's onTaskChatMutation hook, whose (possibly async) return value is kept as a task event,
+// and a successful delete is remembered (deletedTaskKeys()).
 function toolFinished(session, send, { id, name, server, tool, input, isError, result } = {}) {
   const turn = turnState(session);
   let record = id ? turn.tools.find(t => t.id === id) : null;
@@ -342,17 +356,35 @@ function toolFinished(session, send, { id, name, server, tool, input, isError, r
   if (failure) record.error = clip(failure, MAX_ERROR_CHARS);
   sendTool(session, send || sessionSender(session), turn, record);
 
-  if (!failure && typeof session.onTaskChatMutation === 'function') {
-    const mutation = classifyTaskMutation({ ...record, input: turn.inputs.get(record.id) });
-    const taskKey = mutation && (mutation.taskKey || taskKeyFromResult(text));
+  const mutation = failure ? null : classifyTaskMutation({ ...record, input: turn.inputs.get(record.id) });
+  if (mutation && mutation.action === 'deleted') {
+    if (mutation.taskKey) deletedTaskKeys(session).add(mutation.taskKey);
+  } else if (mutation && typeof session.onTaskChatMutation === 'function') {
+    const taskKey = mutation.taskKey || taskKeyFromResult(text);
     if (taskKey) {
-      Promise.resolve()
+      turn.readBacks.push(Promise.resolve()
         .then(() => session.onTaskChatMutation({ action: mutation.action, taskKey, toolId: record.id }))
         .then((event) => { if (event && event.task) turn.taskEvents.push(event); })
-        .catch(() => { /* the hook reports its own failures */ });
+        .catch(() => { /* the hook reports its own failures */ }));
     }
   }
   return record;
+}
+
+// Resolves once every task read-back the turn started has settled (each one swallows its own
+// failure, so this never rejects). A turn with none resolves on the next microtask.
+function settleTaskChatTurn(session) {
+  const turn = session && session._taskChatTurn;
+  return Promise.all(turn && Array.isArray(turn.readBacks) ? turn.readBacks.slice() : []).then(() => undefined);
+}
+
+// A provider finished a task-chat turn with a reply (Claude finalizeCloseTurn(), Codex
+// finalizeCodexTurn(), Pi finalizePiTurn()): tell the session's onTaskChatTurnEnd hook
+// (ws-handlers.js requestObjectiveGrouping()). Never called for a failed or stopped turn; never
+// throws into the provider's close handler.
+function taskChatTurnEnded(session) {
+  if (!session || session.type !== 'taskChat' || typeof session.onTaskChatTurnEnd !== 'function') return;
+  try { session.onTaskChatTurnEnd(); } catch { /* the hook reports its own failures */ }
 }
 
 // ── History and reconnect ─────────────────────────────────────────────────────
@@ -490,12 +522,118 @@ function buildTaskEditNote(edits) {
   return `\`\`\`task_edits\n${JSON.stringify({ note: TASK_EDITS_NOTE, tasks })}\n\`\`\``;
 }
 
+// ── Related tasks without an objective ────────────────────────────────────────
+
+// Two or more related tasks a chat creates go under one objective (task-chat.js
+// relatedTasksSection()). A prompt rule can be missed, so the server checks what each chat
+// created: after a turn, ws-handlers.js requestObjectiveGrouping() asks the agent, in one hidden
+// turn, to group the tasks this returns. The hidden turn's message is one fenced
+// `objective_check` block holding single-line JSON, like `task_edits`: the closing fence is the
+// only other line that starts with three backticks. A client never shows that message.
+const OBJECTIVE_CHECK_RE = /^```objective_check[^\n]*\n[^\n]*\n```/;
+const MAX_CHECK_TITLE_CHARS = 200;
+
+// Every task event the chat holds, oldest first, as { event, byCheck }: finished turns' (on their
+// assistant message, attachTaskChatWidgets()) and the turn still open. The last turn's array is
+// both, counted once. `byCheck`: the objective check's own turn made it — the reply that follows a
+// check message, or the open turn when the check message is the last one.
+function chatTaskEvents(session) {
+  const events = [];
+  const seen = new Set();
+  const add = (list, byCheck) => {
+    if (!Array.isArray(list)) return;
+    for (const event of list) {
+      if (!event || !event.task || seen.has(event)) continue;
+      seen.add(event);
+      events.push({ event, byCheck });
+    }
+  };
+  const messages = Array.isArray(session.messages) ? session.messages : [];
+  messages.forEach((m, i) => {
+    if (m) add(m.taskEvents, m.role === 'assistant' && isObjectiveCheckMessage(messages[i - 1]));
+  });
+  if (session._taskChatTurn) add(session._taskChatTurn.taskEvents, isObjectiveCheckMessage(messages[messages.length - 1]));
+  return events;
+}
+
+// An objective, or a task under one: the API's task JSON (api-backend.js fromApi()) as the read-back
+// gives it, or raw API field names.
+function isGroupedTask(task) {
+  return task.isObjective === true || task.is_objective === true || task.is_objective === 1
+    || task.parentDbId != null || task.parent_id != null
+    || (typeof task.parentKey === 'string' && task.parentKey !== '');
+}
+
+// The tasks this chat created that stand on their own: no parent, not an objective, not deleted
+// by the agent since (deletedTaskKeys()). Each is its latest copy in the chat — a later update's
+// read-back or the user's hand edit (ws-handlers.js handleTaskChatUserEdit()) replaces it — in
+// the order they were created. A single task is no group: fewer than two gives [].
+// A task the check's own turn created never counts: the check allows no task but the objective,
+// and an API whose task tools drop the objective flag would save that objective as a plain task —
+// a new key, so every later turn would ask again and the agent would make another objective.
+function ungroupedCreatedTasks(session) {
+  if (!session) return [];
+  const deleted = session._taskChatDeleted instanceof Set ? session._taskChatDeleted : null;
+  const created = [];
+  const latest = new Map();
+  for (const { event, byCheck } of chatTaskEvents(session)) {
+    const key = typeof event.task.id === 'string' ? event.task.id : '';
+    if (!key) continue;
+    if (event.action === 'created' && !byCheck && !created.includes(key)) created.push(key);
+    latest.set(key, event.task);
+  }
+  const loose = created
+    .filter(key => !(deleted && deleted.has(key)))
+    .map(key => latest.get(key))
+    .filter(task => task && !isGroupedTask(task));
+  return loose.length >= 2 ? loose : [];
+}
+
+// `tasks` (ungroupedCreatedTasks()) and `calls` ({ create, link }: the session's tool vocabulary,
+// task-chat.js objectiveCalls()) -> the hidden turn's message, or '' for no task. It names the
+// calls itself: Codex and Pi read the system prompt only on a fresh turn.
+function buildObjectiveCheckNote(tasks, calls = {}) {
+  const list = (Array.isArray(tasks) ? tasks : [])
+    .filter(task => task && typeof task.id === 'string' && task.id)
+    .map(task => ({
+      id: task.id,
+      title: clip(task.title, MAX_CHECK_TITLE_CHARS),
+      category: task.category || 'CODING',
+      priority: task.priority ?? null,
+      status: task.status || '',
+    }));
+  if (list.length === 0) return '';
+  const note = [
+    'Server check, not a message from the user: you created these tasks in this chat, and none of them is an objective or has one.',
+    'Apply the related-tasks rule to them now. Tasks that belong together go under one objective: reuse an objective that already holds this work,',
+    `otherwise create it (${calls.create || 'an objective task'}), then put each of those tasks under it with ${calls.link || 'its parent set to the objective'}.`,
+    'Leave a task that is unrelated to the others as it is, and change nothing when the user asked for these tasks to stay separate.',
+    'Do not ask the user anything and create no task other than the objective.',
+    'Then reply in one or two sentences, in the language of this conversation: name the objective and the tasks now under it, or say why they stay as they are.',
+  ].join(' ');
+  return `\`\`\`objective_check\n${JSON.stringify({ note, tasks: list })}\n\`\`\``;
+}
+
+// A user turn the server wrote for the check: flagged on the live chat (`objectiveCheck`), or
+// recognized by its text in a conversation read back from the provider's session.
+function isObjectiveCheckMessage(message) {
+  return !!(message && message.role === 'user'
+    && (message.objectiveCheck || (typeof message.content === 'string' && OBJECTIVE_CHECK_RE.test(message.content))));
+}
+
 module.exports = {
   ASK_USER_CONTRACT,
   ASK_USER_REMINDER,
   TASK_EDITS_RE,
+  OBJECTIVE_CHECK_RE,
   changedTaskFields,
   buildTaskEditNote,
+  ungroupedCreatedTasks,
+  isGroupedTask,
+  buildObjectiveCheckNote,
+  isObjectiveCheckMessage,
+  settleTaskChatTurn,
+  taskChatTurnEnded,
   parseAskUserBlocks,
   resetTaskChatTurn,
   sessionSender,

@@ -30,17 +30,33 @@ test('an objective whose tasks all fall outside the fetch is a filter result, no
     /const isEmptyBoard = isTasksSection && groupedTasks\.length === 0 && !objectiveFilterActive\(\);/);
 });
 
-test('the render lists objectives from the full-window rows and passes them to the filter bar', () => {
-  assert.match(template, /state\.objectiveRows = _objectiveRowsFor\(visibleTasks\);/);
+test('the render lists objectives through the rows hook and passes the options to the filter bar', () => {
+  // (TPT9699) template.html installs the rule once and task-board.js reads it at every use; the render
+  // keeps no copy of the rows, since a copy kept between renders is what went stale.
+  assert.match(template, /^state\.objectiveRowsFor = _objectiveRowsFor;$/m);
   assert.match(template, /renderFilterBar\(assigneeCounts, statusCounts, computeObjectiveOptions\(\)\)/);
+  assert.equal(/state\.objectiveRows(?![A-Za-z])/.test(template), false, 'no per-render copy of the dropdown rows');
+});
+
+test('the dropdown lists the cached full-window rows plus the board rows they lack, and reloads rows an event marked stale', () => {
+  const source = between('// ── Objectives filter source (TPT9661, TPT9699) ──', 'function _boardTaskFilterHash(');
+  // The list: the snapshot plus every board row it lacks (objectiveListRows(), board-count-domain.js).
+  assert.match(source, /return entry \? objectiveListRows\(entry\.tasks, visibleTasks\) : visibleTasks;/);
+  // A snapshot with storedAt 0 (staleBoardTaskCache()) is loaded again; a fresh one is not.
+  assert.match(source, /if \(entry && entry\.storedAt !== 0\) return null;/);
+  // A load that began before the latest invalidation is dropped by _rememberBoardSnapshot(), so it is never joined.
+  assert.match(source, /_objectiveLoad\.key === key && _objectiveLoad\.generation === generation/);
+  // Opening the panel shows what events changed in the rows since the last render, then asks for the load.
+  const wiring = between('// ── Objectives filter (TPT9661) ──', '// ── Board refresh button ──');
+  assert.match(wiring, /patchObjectiveFilter\(objectiveFilterWrap\);\s*loadObjectiveRows\(\);\s*\};/);
 });
 
 test('the fetch context widens for a ticked objective, keyed in the cache like a search that widens it', () => {
-  const context = between('function _boardTaskCacheContext() {', '// ── Objectives filter source (TPT9661) ──');
+  const context = between('function _boardTaskCacheContext() {', '// ── Objectives filter source (TPT9661, TPT9699) ──');
   assert.match(context, /fullWindow: !parentKey && \(objectiveTicked \|\| \(searching &&/);
   assert.match(context, /state\.objectiveFilter\?\.size/);
   // The snapshot the dropdown loads is cached under the key that ticking an objective then asks for.
-  const source = between('// ── Objectives filter source (TPT9661) ──', 'function _boardTaskFilterHash(');
+  const source = between('// ── Objectives filter source (TPT9661, TPT9699) ──', 'function _boardTaskFilterHash(');
   assert.match(source, /\{ \.\.\.context, fullWindow: true \}/);
   assert.match(source, /_rememberBoardSnapshot\(key, snapshot, full, generation\)/);
 });

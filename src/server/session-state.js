@@ -108,6 +108,10 @@ function createSession(ws, pending, tabId, projectPath) {
     _taskChatTurn: null,      // the running turn's dialogs/tools/task events (task-chat-widgets.js); reset per turn
     _codexTurn: null,         // Codex task-chat ownership token; settled before failure/Stop releases the turn
     onTaskChatMutation: null, // set by ws-handlers.js at start-task-chat: a create/update tool call succeeded
+    onTaskChatTurnEnd: null,  // set by ws-handlers.js for task/project chats: a turn ended with a reply (objective check, requestObjectiveGrouping())
+    _taskChatDeleted: null,   // Set of task keys this chat's agent deleted (task-chat-widgets.js deletedTaskKeys())
+    _objectiveCheck: null,    // { cancelled } token of an objective check deciding whether to run; Stop and a user message cancel it
+    _objectiveCheckedKeys: null, // Set of task keys an objective check already asked about — a set is asked about once
     onNativeSession: null,    // set by ws-handlers.js for task/project chats: a provider emitted its session id or finished a turn (chat-history index)
     _resumedHistory: null,    // { historyId, provider, nativeSessionId, transcriptUnavailable } when the chat continues a native session from the history index
     _historySearchPrior: null, // { keywords, first, latest } of the resumed entry, folded into each later history record

@@ -133,9 +133,9 @@ function locateNativeSession(entry, opts = {}, cache = new Map()) {
 
 // Internal attachment URLs (task-chat composer uploads) and inline blobs carry no meaning.
 const ATTACHMENT_URL_RE = /\/api\/(?:projects\/[^/\s)]+\/)?(?:images|files)\/|^(?:blob|data):/i;
-const WIDGET_FENCE_RE = /```(?:ask_user|task_edits)[^\n]*\n[\s\S]*?(?:```|$)/gi;
+const WIDGET_FENCE_RE = /```(?:ask_user|task_edits|objective_check)[^\n]*\n[\s\S]*?(?:```|$)/gi;
 
-// Message text as a person reads it: no task_edits / ask_user blocks, no resume reminder, no
+// Message text as a person reads it: no task_edits / ask_user / objective_check blocks, no resume reminder, no
 // attachment references or URLs. `keepCode` keeps the inside of code fences (identifiers are
 // good search terms); otherwise fenced blocks are dropped (excerpts).
 function cleanChatText(text, { keepCode = false } = {}) {
@@ -217,11 +217,11 @@ function extractKeywords(texts, { prior = [], max = KEYWORD_COUNT } = {}) {
 }
 
 // The entry's search data from a chat's session.messages (restored messages included; the
-// generated seed and the hidden resume marker are not conversation). `prior` is the stored
-// { keywords, first, latest } of the entry a chat was resumed from.
+// generated seed, the hidden resume marker and the objective check's turn are not conversation).
+// `prior` is the stored { keywords, first, latest } of the entry a chat was resumed from.
 function buildSearchData(messages, prior = null) {
   const conv = (Array.isArray(messages) ? messages : [])
-    .filter(m => m && !m.seed && !m.resumed && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string');
+    .filter(m => m && !m.seed && !m.resumed && !m.objectiveCheck && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string');
   const userTexts = conv.filter(m => m.role === 'user').map(m => cleanChatText(m.content)).filter(Boolean);
   const first = (prior && prior.first) || clipExcerpt(userTexts[0] || '');
   const latest = clipExcerpt(userTexts[userTexts.length - 1] || '') || (prior && prior.latest) || '';

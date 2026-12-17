@@ -1498,3 +1498,248 @@ test('(TPT9116) a new task chat sends one chat-history-updated on its first nati
   assert.equal(unstamped.sent.length, 0);
   assert.equal(framesOf(ws, 'chat-history-updated').length, 0, 'never on the chat socket itself');
 });
+
+// ── Objective check: tasks a chat created that no objective holds ──
+// A turn runs through the real widget hooks: each create/update/delete call returns, the task is
+// read back (handleTaskChatMutation()), the events land on the reply, and the provider reports the
+// turn end (session.onTaskChatTurnEnd -> requestObjectiveGrouping()). dispatch.spawnTurn is a spy.
+
+const LOOSE_ROWS = {
+  TPT10: { id: 'TPT10', dbId: 10, title: 'Register the venue domain', category: 'HUMAN', priority: 5, status: 'pending', parentDbId: null, isObjective: false },
+  TPT11: { id: 'TPT11', dbId: 11, title: 'Build the venue landing page', category: 'CODING', priority: 5, status: 'pending', parentDbId: null, isObjective: false },
+  TPT12: { id: 'TPT12', dbId: 12, title: 'Announce the venue', category: 'CODING', priority: 6, status: 'pending', parentDbId: null, isObjective: false },
+  TPT13: { id: 'TPT13', dbId: 13, title: 'Print the venue flyers', category: 'HUMAN', priority: 6, status: 'pending', parentDbId: null, isObjective: false },
+};
+
+// `read(key, n)`: the row the API answers on the n-th read of that key (1 = the turn's read-back).
+function rowsBackend({ rows = LOOSE_ROWS, read, gate, extra = {} } = {}) {
+  const reads = new Map();
+  return fakeBackend({
+    getTask: async (key) => {
+      if (key === 'TPT1') return TASK;
+      const n = (reads.get(key) || 0) + 1;
+      reads.set(key, n);
+      if (gate) await gate;
+      return read ? read(key, n) : (rows[key] || null);
+    },
+    ...extra,
+  });
+}
+
+async function agentTurn(session, { created = [], updated = [], deleted = [], dialogs = [], content = 'Done.', user = 'Plan the venue launch.' } = {}) {
+  if (user) session.messages.push({ role: 'user', content: user, timestamp: 1 });
+  widgets.resetTaskChatTurn(session);
+  const call = (id, name, input, result) => {
+    widgets.toolStarted(session, () => {}, { id, name, input });
+    widgets.toolFinished(session, () => {}, { id, result });
+  };
+  for (const key of created) call(`c-${key}`, 'mcp__tipatask__create_task', { title: key }, JSON.stringify({ task: { id: key } }));
+  for (const [key, input] of updated) call(`u-${key}`, 'mcp__tipatask__update_task', { task_key: key, ...input }, JSON.stringify({ task: { id: key } }));
+  for (const key of deleted) call(`d-${key}`, 'mcp__tipatask__delete_task', { task_key: key }, '{"deleted":true}');
+  const reply = { role: 'assistant', content, timestamp: 2 };
+  widgets.attachTaskChatWidgets(session, reply);
+  if (dialogs.length) (reply.dialogs || (reply.dialogs = [])).push(...dialogs);
+  session.messages.push(reply);
+  session.onTaskChatTurnEnd();
+  await flush();
+  return reply;
+}
+
+const checkBody = message => JSON.parse(message.content.split('\n')[1]);
+const spawns = h => h.named('dispatch.spawnTurn').length;
+
+test('after a turn leaves two tasks without an objective, one hidden turn asks the agent to group them', async () => {
+  const h = harness();
+  const { session, ws } = await startedChat(h, { backend: rowsBackend() });
+  assert.equal(typeof session.onTaskChatTurnEnd, 'function');
+  await agentTurn(session, { created: ['TPT10', 'TPT11'] });
+  assert.equal(spawns(h), 2, 'the start, then the check');
+  const check = session.messages.at(-1);
+  assert.equal(check.role, 'user');
+  assert.deepEqual(Array.from(check.objectiveCheck.keys), ['TPT10', 'TPT11']);
+  assert.match(check.content, /^```objective_check\n[^\n]+\n```$/);
+  const body = checkBody(check);
+  assert.deepEqual(body.tasks.map(t => [t.id, t.category, t.priority]), [['TPT10', 'HUMAN', 5], ['TPT11', 'CODING', 5]]);
+  assert.ok(body.note.includes('`create_task` with `is_objective: true`'), 'Claude is told its MCP calls');
+  assert.ok(body.note.includes('`update_task` with `parent_key` set to the objective\'s key'));
+  const frames = framesOf(ws, 'task-chat-objective-check');
+  assert.equal(frames.length, 1);
+  assert.deepEqual(frames[0].keys, ['TPT10', 'TPT11']);
+  assert.equal(frames[0].taskKey, 'TPT1');
+  assert.equal(frames[0].tabId, session.tabId);
+  assert.equal(session._objectiveCheck, null);
+});
+
+test('the check cannot loop: its reply never starts another, and a set of keys is asked about once', async () => {
+  const h = harness();
+  const { session } = await startedChat(h, { backend: rowsBackend() });
+  await agentTurn(session, { created: ['TPT10', 'TPT11'] });
+  assert.equal(spawns(h), 2);
+  // The check's turn on an API whose task tools drop is_objective and parent_key: its objective
+  // TPT12 is saved as a plain task and nothing is linked. Its reply starts no check...
+  await agentTurn(session, { user: null, created: ['TPT12'], updated: [['TPT10', { parent_key: 'TPT12' }]], content: 'Put them under TPT12.' });
+  assert.equal(spawns(h), 2, 'the reply to a check starts no check');
+  // ...and later turns never ask again: TPT12 is the check's own task, the rest were asked.
+  await agentTurn(session);
+  await agentTurn(session);
+  assert.equal(spawns(h), 2, 'no new objective on every later turn');
+  // A new loose task makes a new set, asked once.
+  await agentTurn(session, { created: ['TPT13'] });
+  assert.equal(spawns(h), 3);
+  assert.deepEqual(Array.from(session.messages.at(-1).objectiveCheck.keys), ['TPT10', 'TPT11', 'TPT13']);
+  await agentTurn(session, { user: null, content: 'They stay separate.' });
+  await agentTurn(session);
+  assert.equal(spawns(h), 3);
+});
+
+test('linked, objective, deleted and single tasks start no check', async () => {
+  const cases = [
+    ['a single task', { created: ['TPT10'] }],
+    ['deleted by the agent afterwards', { created: ['TPT10', 'TPT11'], deleted: ['TPT11'] }],
+    ['created under an objective', { created: ['TPT10', 'TPT11'] }, { read: key => ({ ...LOOSE_ROWS[key], parentDbId: 900, parentKey: 'TPT900' }) }],
+    ['one of them made the objective', { created: ['TPT10', 'TPT11'] }, { read: key => ({ ...LOOSE_ROWS[key], isObjective: key === 'TPT10' }) }],
+    ['linked by a later update in the turn', { created: ['TPT10', 'TPT11'], updated: [['TPT11', { parent_key: 'TPT900' }]] },
+      { read: (key, n) => (key === 'TPT11' && n > 1 ? { ...LOOSE_ROWS.TPT11, parentDbId: 900 } : LOOSE_ROWS[key]) }],
+    ['linked on the board before the check', { created: ['TPT10', 'TPT11'] }, { read: (key, n) => (n > 1 ? { ...LOOSE_ROWS[key], parentDbId: 900 } : LOOSE_ROWS[key]) }],
+    ['deleted outside the chat', { created: ['TPT10', 'TPT11'] }, { read: (key, n) => (key === 'TPT11' && n > 1 ? null : LOOSE_ROWS[key]) }],
+  ];
+  for (const [label, turn, backend] of cases) {
+    const h = harness();
+    const { session, ws } = await startedChat(h, { backend: rowsBackend(backend) });
+    await agentTurn(session, turn);
+    assert.equal(spawns(h), 1, label);
+    assert.equal(framesOf(ws, 'task-chat-objective-check').length, 0, label);
+    assert.equal(session.messages.at(-1).role, 'assistant', label);
+  }
+});
+
+test('a failed read before the check asks nothing, and the next turn checks again', async () => {
+  let fail = true;
+  const h = harness();
+  const { session } = await startedChat(h, { backend: rowsBackend({ read: (key, n) => { if (n > 1 && fail) throw new Error('503'); return LOOSE_ROWS[key]; } }) });
+  await agentTurn(session, { created: ['TPT10', 'TPT11'] });
+  assert.equal(spawns(h), 1);
+  fail = false;
+  await agentTurn(session);
+  assert.equal(spawns(h), 2, 'the keys were never asked about');
+});
+
+test('no check while a dialog waits for the user; the turn after the answer checks', async () => {
+  const h = harness();
+  const { session } = await startedChat(h, { backend: rowsBackend() });
+  const [dialog] = widgets.parseAskUserBlocks(DIALOG_TEXT);
+  await agentTurn(session, { created: ['TPT10', 'TPT11'], dialogs: [dialog], content: DIALOG_TEXT });
+  assert.equal(spawns(h), 1);
+  dialog.answer = { selected: ['Backlog'], indexes: [1], other: '' };
+  await agentTurn(session, { user: 'Answer to "Which sprint?": Backlog' });
+  assert.equal(spawns(h), 2);
+});
+
+test('Stop before the check starts its turn cancels it; the keys stay unasked', async () => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const h = harness();
+  const backend = rowsBackend();
+  const { session, ws } = await startedChat(h, { backend });
+  backend.getTask = async key => { if (key !== 'TPT1') await gate; return key === 'TPT1' ? TASK : LOOSE_ROWS[key] || null; };
+  await agentTurn(session, { created: ['TPT10', 'TPT11'] });
+  assert.equal(spawns(h), 1, 'still waiting for the read-backs');
+  await send(ws, { type: 'abort' });
+  release();
+  await flush();
+  assert.equal(spawns(h), 1);
+  assert.equal(framesOf(ws, 'task-chat-objective-check').length, 0);
+  assert.equal(session.messages.at(-1).role, 'assistant', 'nothing was dropped or added');
+  session._aborted = false; // the next turn's spawn resets it
+  await agentTurn(session);
+  assert.equal(spawns(h), 2, 'the next turn end asks');
+});
+
+test('a message the user sends while the check decides wins: the check is dropped', async () => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const h = harness();
+  const backend = rowsBackend();
+  const { session, ws } = await startedChat(h, { backend });
+  backend.getTask = async key => { if (key !== 'TPT1') await gate; return key === 'TPT1' ? TASK : LOOSE_ROWS[key] || null; };
+  await agentTurn(session, { created: ['TPT10', 'TPT11'] });
+  await send(ws, { type: 'task-chat-message', content: 'Keep them separate.' });
+  release();
+  await flush();
+  assert.equal(spawns(h), 2, 'the start and the user\'s turn');
+  assert.equal(session.messages.at(-1).content, 'Keep them separate.');
+  assert.equal(framesOf(ws, 'error').length, 0, 'the user\'s message is never refused as busy');
+  assert.equal(framesOf(ws, 'task-chat-objective-check').length, 0);
+});
+
+test('no check without an attached client, on a torn-down chat, or while a turn runs', async () => {
+  for (const [label, setup] of [
+    ['socket closed', ({ ws }) => { ws.emit('close'); }],
+    ['torn down', ({ session }) => { session._closed = true; }],
+    ['a turn running', ({ session }) => { session.proc = { pid: 7 }; }],
+    ['a turn spawning', ({ session }) => { session._spawning = true; }],
+  ]) {
+    const h = harness();
+    const chat = await startedChat(h, { backend: rowsBackend() });
+    setup(chat);
+    await flush();
+    await agentTurn(chat.session, { created: ['TPT10', 'TPT11'] });
+    assert.equal(spawns(h), 1, label);
+    assert.equal(chat.session.messages.at(-1).role, 'assistant', label);
+  }
+});
+
+test('Stop during the check\'s turn drops its hidden message, and the same tasks are not asked about again', async () => {
+  const h = harness();
+  const { session, ws } = await startedChat(h, { backend: rowsBackend() });
+  const reply = await agentTurn(session, { created: ['TPT10', 'TPT11'] });
+  assert.equal(spawns(h), 2);
+  session.proc = { pid: 8 };
+  await send(ws, { type: 'abort' });
+  assert.equal(session.messages.at(-1), reply, 'the hidden message is dropped like a typed one');
+  assert.equal(framesOf(ws, 'generation-aborted').length, 1);
+  session._aborted = false;
+  await agentTurn(session);
+  assert.equal(spawns(h), 2, 'asked once: Stop does not reopen the set');
+});
+
+test('a client that reattaches during the check gets the hidden turn flagged in its history', async () => {
+  const h = harness();
+  const { session, ws, sessions, backend } = await startedChat(h, { backend: rowsBackend() });
+  await agentTurn(session, { created: ['TPT10', 'TPT11'] });
+  session.proc = { pid: 9 };
+  ws.emit('close');
+  const ws2 = await connect(h, sessions, backend);
+  const reset = framesOf(ws2, 'chat-history-reset')[0];
+  assert.equal(reset.running, true);
+  assert.deepEqual(reset.messages.at(-1).objectiveCheck, { keys: ['TPT10', 'TPT11'] });
+  assert.equal(reset.messages.at(-2).role, 'assistant');
+});
+
+test('Codex and Pi chats are told their own calls; a project chat checks too', async () => {
+  for (const [provider, create, link] of [
+    ['codex', '`create_task` with `is_objective: true`', '`update_task` with `parent_key` set to the objective\'s key'],
+    ['pi', 'POST /tasks with "is_objective":true', 'PATCH /tasks/<the task\'s KEY> with {"parent_id":<the objective\'s numeric id>}'],
+  ]) {
+    const h = harness({ provider });
+    const { session } = await startedChat(h, { backend: rowsBackend() });
+    session.providerType = provider;
+    await agentTurn(session, { created: ['TPT10', 'TPT11'] });
+    assert.equal(spawns(h), 2, provider);
+    const { note } = checkBody(session.messages.at(-1));
+    assert.ok(note.includes(`otherwise create it (${create}), then put each of those tasks under it with ${link}.`), provider);
+    if (provider === 'pi') assert.doesNotMatch(note, /parent_key|`update_task`/);
+  }
+  const h = harness();
+  const sessions = new Map();
+  const backend = projectBackend('2', 'Alpha');
+  backend.getTask = async key => LOOSE_ROWS[key] || null;
+  const ws = await connect(h, sessions, backend, 'projectChat:2', '/proj/a');
+  await send(ws, { type: 'start-project-chat' });
+  const session = sessions.get('projectChat:2\0/proj/a');
+  await agentTurn(session, { created: ['TPT10', 'TPT11'] });
+  assert.equal(spawns(h), 2, 'project chat');
+  const [frame] = framesOf(ws, 'task-chat-objective-check');
+  assert.equal(frame.taskKey, null);
+  assert.deepEqual(frame.keys, ['TPT10', 'TPT11']);
+});

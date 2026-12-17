@@ -423,6 +423,15 @@ export function stripTaskEditNote(text) {
   return text.replace(TASK_EDITS_RE, '');
 }
 
+// The user turn the server writes for its objective check (server: buildObjectiveCheckNote(),
+// one fenced `objective_check` block): it asks the agent to group the tasks the chat created and
+// is no turn of the user's. Flagged `objectiveCheck` on a live chat; a conversation read back from
+// the provider's session has only its text.
+export function isObjectiveCheckTurn(message) {
+  return !!(message && message.role === 'user'
+    && (message.objectiveCheck || (typeof message.content === 'string' && message.content.startsWith('```objective_check'))));
+}
+
 // What a message's Copy action puts on the clipboard: its markdown source as the transcript shows
 // it — a reply's answer alone (replyAnswer(): no progress notes, no `ask_user` fence, which the
 // dialog widget stands for), a user turn without the `task_edits` note. Attachment references
@@ -437,8 +446,9 @@ export function messageCopyText(message) {
 
 // Server history -> transcript entries. The generated first message (`seed: true`: task JSON,
 // comments, opening ask) is context for the agent, not part of the conversation; so is the
-// `task_edits` block a user turn may open with. A dialog answer turn (isDialogAnswerTurn()) is
-// left out: the answered dialog on the reply before it shows the picks.
+// `task_edits` block a user turn may open with, and the objective check's turn
+// (isObjectiveCheckTurn()), whose reply follows the reply before it. A dialog answer turn
+// (isDialogAnswerTurn()) is left out: the answered dialog on the reply before it shows the picks.
 //
 // A chat resumed from history (TPT539) holds the earlier conversation read back from the
 // provider's session (`restored: true`, shown as ordinary turns) and then the hidden resume
@@ -449,7 +459,8 @@ export function messageCopyText(message) {
 // answer exactly as the live turn did. A restored reply has boundaries and no tools.
 export function visibleHistory(serverMessages) {
   return (Array.isArray(serverMessages) ? serverMessages : [])
-    .filter(m => m && (m.resumed || (!m.seed && !isDialogAnswerTurn(m) && (m.role === 'user' || m.role === 'assistant'))))
+    .filter(m => m && (m.resumed || (!m.seed && !isDialogAnswerTurn(m) && !isObjectiveCheckTurn(m)
+      && (m.role === 'user' || m.role === 'assistant'))))
     .map(m => m.resumed ? resumedIndicator(m) : ({
       ...(m.restored ? { restored: true } : {}),
       role: m.role,

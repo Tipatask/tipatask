@@ -853,6 +853,11 @@ function fromApi(t) {
     id: t.task_key,
     projectId: t.project_id ?? null,
     parentDbId: t.parent_id ?? null,
+    // The parent's task key, read-only: only GET /tasks/:key sends it (parent_key, a same-project
+    // self-join, null without a parent), so only a getTask() row carries the field. A task chat's
+    // seed shows it, so the agent can put new tasks under this task's objective by key.
+    // toApi() never sends it back.
+    ...(Object.hasOwn(t, 'parent_key') ? { parentKey: t.parent_key ?? null } : {}),
     // (C1433) numeric row id, kept alongside parentDbId so the board can match a card to
     // its children client-side. Deliberately NOT `parentId` — that field name is a
     // write-path-only task_key (task-backend.js) and populating it on the read path

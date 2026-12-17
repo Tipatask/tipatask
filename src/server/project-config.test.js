@@ -1373,3 +1373,58 @@ test('rows config.json holds without a key on this machine are listed for Settin
     ['us.anthropic.claude', ''],
   ]);
 });
+
+// Re-authentication submits no PI_MODELS when no model row was picked (buildReauthConfig()).
+test('a save without PI_MODELS stores the token and leaves keyless rows and stored keys as they are', (t) => {
+  const root = makeRoot();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const target = { API_BASE_URL: 'https://reauth.example.test', API_PROJECT_ID: '52' };
+  writeProjectConfig(root, { ...target, PI_MODELS: [{ model: 'openrouter/a/one', apiKey: 'sk-reauth-one' }] });
+  // The committed file also holds a row this machine has no key for.
+  const rows = [{ model: 'openrouter/a/one' }, { model: 'openrouter/moonshotai/kimi-k3' }];
+  fs.writeFileSync(configPath(root), JSON.stringify({ ...target, TASK_AGENT: 'codex', PI_MODELS: rows }));
+  const storeBefore = fs.readFileSync(keyStoreFile(), 'utf8');
+
+  const existing = readProjectConfig(root);
+  const patch = { ...rendererProjectConfig(existing), API_TOKEN: 'reauth-token', TASK_AGENT: 'claude', AVAILABLE_AGENTS: 'claude' };
+  // What the server does with the rows sent back as they were read: refuse the whole save.
+  assert.throws(() => mergeRendererProjectConfig(existing, patch, { allowApiToken: true }), /Incomplete or duplicate Pi model row/);
+
+  delete patch.PI_MODELS;
+  writeProjectConfig(root, mergeRendererProjectConfig(existing, patch, { allowApiToken: true }));
+
+  assert.equal(readAccount(target.API_BASE_URL).token, 'reauth-token');
+  const onDisk = JSON.parse(fs.readFileSync(configPath(root), 'utf8'));
+  assert.deepEqual(onDisk.PI_MODELS, rows, 'every row, in place, the keyless one included');
+  assert.equal(onDisk.TASK_AGENT, 'claude');
+  assert.equal(fs.readFileSync(keyStoreFile(), 'utf8'), storeBefore, 'the key store is untouched');
+  assert.deepEqual(readPiEntries(readProjectConfig(root)), [{ model: 'openrouter/a/one', apiKey: 'sk-reauth-one' }]);
+});
+
+// apiKeyAction 'missing' is how re-authentication sends back a row this machine has no key for.
+test('a row sent back as "missing" stays in config.json without a key, and only if config.json already holds it', (t) => {
+  const root = makeRoot();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const target = { API_BASE_URL: 'https://missing.example.test', API_PROJECT_ID: '53' };
+  writeProjectConfig(root, { ...target, PI_MODELS: [{ model: 'openrouter/a/one', apiKey: 'sk-missing-one' }] });
+  const image = { model: 'openrouter/b/image', purpose: 'image', imageDefaults: { aspectRatio: '1:1', count: 1, outputFolder: 'generated-images/' } };
+  const rows = [{ model: 'deepseek-flash', provider: 'deepseek' }, { model: 'openrouter/a/one' }, image];
+  fs.writeFileSync(configPath(root), JSON.stringify({ ...target, PI_MODELS: rows }));
+  const existing = readProjectConfig(root);
+  const sent = rendererPiModels(existing).map((row) => (row.hasApiKey ? row : { ...row, apiKeyAction: 'missing' }));
+
+  const merged = mergeRendererProjectConfig(existing, { PI_MODELS: sent });
+  assert.deepEqual(merged.PI_MODELS, [rows[0], { ...rows[1], apiKey: 'sk-missing-one' }, image]);
+  writeProjectConfig(root, merged);
+  assert.deepEqual(JSON.parse(fs.readFileSync(configPath(root), 'utf8')).PI_MODELS, rows);
+
+  // A key saved after the window read the row is kept.
+  writeProjectConfig(root, { ...readProjectConfig(root), PI_MODELS: [{ ...rows[0], apiKey: 'sk-missing-ds' }, ...rows.slice(1)] });
+  writeProjectConfig(root, mergeRendererProjectConfig(readProjectConfig(root), { PI_MODELS: sent }));
+  assert.deepEqual(readPiEntries(readProjectConfig(root)).map((row) => row.apiKey), ['sk-missing-ds', 'sk-missing-one']);
+
+  const refuse = (row, message) => assert.throws(() => mergeRendererProjectConfig(existing, { PI_MODELS: [row] }), message);
+  refuse({ ...sent[0], credentialRef: { model: 'not-saved', provider: 'deepseek' } }, /unavailable for this project/);
+  refuse({ ...sent[0], provider: 'anthropic' }, /Changing provider/);
+  refuse({ ...sent[0], apiKeyAction: 'clear' }, /Incomplete or duplicate Pi model row/);
+});

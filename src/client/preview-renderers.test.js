@@ -38,6 +38,36 @@ test('a registered kind draws its own content and an unknown kind uses localized
   }
 });
 
+test('directory previews use localized states and keyboard-focusable buttons with literal names, folders first', () => {
+  const entries = [
+    { name: 'a.txt', kind: 'file' }, { name: 'vps10', kind: 'directory' },
+    { name: '<img src=x>', kind: 'file' }, { name: 'vps2', kind: 'directory' },
+  ];
+  for (const [locale, strings] of Object.entries(LOCALES)) {
+    setLocale(locale);
+    assert.equal(renderPreview({ kind: 'directory', entries: [] }).textContent, strings['taskChat.viewer.directory.empty']);
+    const opened = [];
+    const root = renderPreview({ kind: 'directory', entries, truncated: true, onOpenEntry: name => opened.push(name) });
+    document.body.append(root);
+    assert.equal(root.querySelector('[role="status"]').textContent, strings['taskChat.viewer.directory.truncated']);
+    assert.equal(root.querySelector('img'), null);
+    const buttons = [...root.querySelectorAll('li button')];
+    assert.deepEqual(buttons.slice(0, 2).map(b => b.querySelector('bdi').textContent), ['vps2', 'vps10']);
+    assert.equal(buttons.length, entries.length);
+    for (const [i, button] of buttons.entries()) {
+      assert.equal(button.type, 'button');
+      button.focus();
+      assert.equal(document.activeElement, button);
+      assert.equal(button.querySelector('.visually-hidden').textContent,
+        strings['taskChat.viewer.directory.' + (i < 2 ? 'folder' : 'file')]);
+      button.click();
+      assert.equal(opened[i], button.querySelector('bdi').textContent);
+    }
+    assert.ok(opened.includes('<img src=x>'));
+    root.remove();
+  }
+});
+
 test('Markdown uses reply formatting, source lines are numbered, images and PDFs have dedicated elements', () => {
   const markdown = { kind: 'markdown', content: '# Report\n\n<img onerror=bad()>' };
   assert.equal(renderPreview(markdown).querySelector('h1').textContent, 'Report');

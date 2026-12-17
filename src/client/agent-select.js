@@ -321,6 +321,14 @@ export function normalizePiModels(value) {
   return rows.length ? rows : [{ model: '', apiKey: '' }];
 }
 
+// True when a row's provider needs an API key and the row has neither a typed one nor a saved one.
+function _lacksKey(row) {
+  const meta = piProviderMeta(row?.provider);
+  const preservesKey = row?.apiKeyAction === 'preserve' && row?.hasApiKey
+    && normalizePiProvider(row?.credentialRef?.provider) === meta.id;
+  return meta.keyRequired && !String(row?.apiKey ?? '').trim() && !preservesKey;
+}
+
 // (TPT191) What a row still lacks, as a field name, or '' when it is complete: a model id
 // always; an API key unless the provider's `keyRequired` is false; a valid base URL on a
 // custom-endpoint row. The same three rules sanitizePiModels() drops a row on server-side.
@@ -328,13 +336,15 @@ function _rowGap(row) {
   const imageIssue = imageSettingsIssue(row);
   if (imageIssue) return imageIssue;
   if (!String(row?.model ?? '').trim()) return 'model';
-  const meta = piProviderMeta(row?.provider);
-  const preservesKey = row?.apiKeyAction === 'preserve' && row?.hasApiKey
-    && normalizePiProvider(row?.credentialRef?.provider) === meta.id;
-  if (meta.keyRequired && !String(row?.apiKey ?? '').trim() && !preservesKey) return 'apiKey';
-  if (meta.id === PI_CUSTOM_PROVIDER && !normalizePiBaseUrl(row?.baseUrl)) return 'baseUrl';
+  if (_lacksKey(row)) return 'apiKey';
+  if (normalizePiProvider(row?.provider) === PI_CUSTOM_PROVIDER && !normalizePiBaseUrl(row?.baseUrl)) return 'baseUrl';
   return '';
 }
+
+// A row config.json already holds that lacks only its key on this machine (rendererPiModels()
+// reports it with `hasApiKey: false`). Re-authentication may leave such a row as it is.
+const _isSavedKeyless = (row) => _rowGap(row) === 'apiKey' && row?.hasApiKey === false
+  && !!row.credentialRef && normalizePiProvider(row.credentialRef.provider) === normalizePiProvider(row.provider);
 
 /**
  * Persistence filter shared by the create wizard, setup-modal and agents-modal: trimmed rows
@@ -344,9 +354,14 @@ function _rowGap(row) {
  * the server's sanitizePiModels() produces, and an OpenRouter row's id is stored WITH its
  * `openrouter/` prefix whichever form the caller holds (idempotent, never doubled). Returns
  * fresh plain objects, safe to structured-clone across IPC.
+ * `keepKeyless` (re-authentication) also keeps, in place, each saved row that lacks only its key,
+ * with `apiKeyAction: 'missing'`: the server then leaves that row in config.json without a key.
  */
-export function computePiSaveRows(piModels) {
-  return (piModels || []).map((m) => _piRow(m)).filter((m) => !_rowGap(m));
+export function computePiSaveRows(piModels, { keepKeyless = false } = {}) {
+  return (piModels || []).map((m) => _piRow(m)).flatMap((m) => {
+    if (!_rowGap(m)) return [m];
+    return keepKeyless && _isSavedKeyless(m) ? [{ ...m, apiKeyAction: 'missing' }] : [];
+  });
 }
 
 /**
@@ -381,25 +396,47 @@ export function orderPiModelsForSave(rows, defaultIdx) {
  */
 export function addPiModelIssue(rows, draft, editIdx = -1) {
   const gap = _rowGap(draft);
-  if (gap === 'model') return t('agentSelect.errModelRequired');
-  if (gap === 'apiKey') return t('agentSelect.errApiKeyRequired');
-  if (gap === 'baseUrl') return t('agentSelect.errBaseUrlRequired');
-  if (gap) return t(`agentSelect.err.${gap}`);
+  if (gap) return _gapText(gap);
   const key = _saveKey(draft);
   const clash = (rows || []).some((r, i) => i !== editIdx && _saveKey(r) === key);
   return clash ? t('agentSelect.duplicateModel') : null;
 }
 
-// Internal: first problem with the current rows, or null when they're all usable.
-// Backs the exported piCredentialsMissing() gate. The UI itself can no longer produce a
-// blank or duplicate row (the form validates first), so this now guards disk-seeded state.
-function _piRowsIssue(models) {
-  if (!models.length) return t('agentSelect.addAtLeastOneModel');
-  if (models.some((m) => _rowGap(m))) return t('agentSelect.fixOtherModelRows');
+function _gapText(gap) {
+  if (gap === 'model') return t('agentSelect.errModelRequired');
+  if (gap === 'apiKey') return t('agentSelect.errApiKeyRequired');
+  if (gap === 'baseUrl') return t('agentSelect.errBaseUrlRequired');
+  return t(`agentSelect.err.${gap}`);
+}
+
+// A row's on-screen name, the same on its card and in the messages about it.
+function _rowName(row) {
+  const { label } = piProviderMeta(row?.provider);
+  const model = stripPiModelPrefix(row?.model, row?.provider);
+  return model ? `${label} · ${model}` : label;
+}
+
+/**
+ * Why the enabled Pi rows of `value` (the shapes piCredentialsMissing() takes) cannot be used, as
+ * the message a blocked Next shows, or null when they can. It names the model and what it lacks;
+ * every row without its API key is listed at once. The form validates each row it commits, so
+ * this is about rows read from config.json.
+ * `keepKeyless` (re-authentication) accepts saved rows that lack only their key — the rows
+ * computePiSaveRows() keeps under the same option.
+ */
+export function piRowsIssue(value, { keepKeyless = false } = {}) {
+  if (!value?.availableAgents?.includes('pi')) return null;
+  const models = normalizePiModels(value);
+  if (models.every((m) => !m.model)) return t('agentSelect.addAtLeastOneModel');
+  const gaps = models.map((row) => ({ row, gap: keepKeyless && _isSavedKeyless(row) ? '' : _rowGap(row) }));
+  const keyless = gaps.filter(({ gap }) => gap === 'apiKey');
+  if (keyless.length) return t('agentSelect.rowsMissingKey', { names: keyless.map(({ row }) => _rowName(row)).join(', ') });
+  const broken = gaps.find(({ gap }) => gap);
+  if (broken) return `${_rowName(broken.row)}: ${_gapText(broken.gap)}`;
   const seen = new Set();
   for (const m of models) {
     const key = _saveKey(m);
-    if (seen.has(key)) return t('agentSelect.duplicateModel');
+    if (seen.has(key)) return `${_rowName(m)}: ${t('agentSelect.duplicateModel')}`;
     seen.add(key);
   }
   return null;
@@ -414,7 +451,9 @@ function _piRowsIssue(models) {
  *   pi-unavailable pi CLI missing — exactly ONE dimmed card          disabled, no Add button
  * Every Pi card keeps `id: 'pi'` — the emitted taskAgent must stay the literal 'pi'; `piIdx`
  * (the row's display index) is the only discriminator between two Pi cards. A `pi-model` card's
- * `noTools` is true only for a custom-endpoint row declared `tools: false` (its "No tools" badge).
+ * `noTools` is true only for a custom-endpoint row declared `tools: false` (its "No tools" badge);
+ * `keyMissing` for a row, on or off, whose provider needs an API key it does not have (its "API key
+ * missing" badge). A provider the registry does not know yet is not judged: it may need no key.
  */
 export function buildAgentCardRows({ agents, piModels = [], enabledIds = [], defaultId = '', piDefaultIdx = -1, single = false }) {
   const out = [];
@@ -443,11 +482,13 @@ export function buildAgentCardRows({ agents, piModels = [], enabledIds = [], def
         const meta = piProviderMeta(row.provider);
         const providerLabel = meta.label;
         const modelText = stripPiModelPrefix(row.model, row.provider);
+        const providerKnown = _piProviders.some((p) => p.id === meta.id);
         out.push({
           kind: 'pi-model', id, piIdx: i, color, available: true,
           enabled: row.enabled !== false, isDefault: defaultId === 'pi' && i === piDefaultIdx,
           providerLabel, modelText, storedModel: _piRow(row).model,
-          name: `${providerLabel} · ${modelText}`, reason: '', hasCheckbox: !single, hasRadio: true,
+          name: _rowName(row), reason: '', hasCheckbox: !single, hasRadio: true,
+          keyMissing: providerKnown && _lacksKey(row),
           noTools: !isImageModel(row) && meta.id === PI_CUSTOM_PROVIDER && row.tools === false,
           imagePurpose: isImageModel(row),
         });
@@ -1176,13 +1217,14 @@ function _cardHtml(d, model = null, { uid = '', editing = false } = {}) {
   // (TPT567) Launcher path + probe exit/output behind the negative — the only place a packaged
   // app ever shows them. Second row of the card, under the name/status line.
   const detailHtml = !d.available ? _detailHtml(d.detail) : '';
-  // An image-model row says so; a custom row declared `tools: false` gets the warning badge, whose
-  // tooltip says what it can and cannot run.
-  const badgeHtml = d.imagePurpose
-    ? `<span class="setup-modal-agent-badge setup-modal-agent-badge--purpose">${_esc(t('agentSelect.purposeImage'))}</span>`
-    : d.noTools
-    ? `<span class="setup-modal-agent-badge" title="${_esc(t('agentSelect.noToolsHint'))}">${_esc(t('agentSelect.noTools'))}</span>`
-    : '';
+  // An image-model row says so. The warning badges: a custom row declared `tools: false`, and a row
+  // without the API key it needs; their tooltips say what that means and what to do.
+  const badges = [
+    d.imagePurpose && `<span class="setup-modal-agent-badge setup-modal-agent-badge--purpose">${_esc(t('agentSelect.purposeImage'))}</span>`,
+    d.noTools && `<span class="setup-modal-agent-badge" title="${_esc(t('agentSelect.noToolsHint'))}">${_esc(t('agentSelect.noTools'))}</span>`,
+    d.keyMissing && `<span class="setup-modal-agent-badge" title="${_esc(t('agentSelect.keyMissingHint'))}">${_esc(t('agentSelect.keyMissing'))}</span>`,
+  ].filter(Boolean).join('');
+  const badgeHtml = badges && `<span class="setup-modal-agent-badges">${badges}</span>`;
   const isPi = d.kind === 'pi-model' || d.kind === 'pi-empty';
   // Off: installed but switched off — still re-checkable until the host saves, just quieter.
   const off = d.available && !d.enabled && d.kind !== 'pi-empty';
@@ -1395,12 +1437,11 @@ function _modelOptionsHtml(entry, current) {
 // Shared gate: true when Pi ("Other Model") is enabled and its rows aren't usable — any
 // row missing a model name or API key, or two rows naming the same model. Accepts BOTH
 // shapes: the C1121 `piModels` array and the legacy scalar `piModel`/`piApiKey` pair
-// setup-modal.js still passes (C1122 upgrades it). Callers (project-creation-wizard.js,
-// setup-modal.js, agents-modal.js) use this to disable Next/Confirm/Save. Duplicates are
+// setup-modal.js still passes (C1122 upgrades it). agents-modal.js disables Save with it; the
+// create wizard and setup-modal.js show piRowsIssue()'s message on a blocked Next. Duplicates are
 // judged on the SAVED id (`openrouter/` prefix included), matching sanitizePiModels().
 export function piCredentialsMissing(value) {
-  if (!value?.availableAgents?.includes('pi')) return false;
-  return _piRowsIssue(normalizePiModels(value)) !== null;
+  return piRowsIssue(value) !== null;
 }
 
 // Short row label for an unavailable agent. Uses the server detect() reason when

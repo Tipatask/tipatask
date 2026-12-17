@@ -7,6 +7,7 @@ const { buffer } = require('node:stream/consumers');
 
 const TEXT_LIMIT = 1024 * 1024;
 const MEDIA_LIMIT = 10 * TEXT_LIMIT;
+const DIRECTORY_LIMIT = 200;
 const MEDIA_MIME = new Map(Object.entries({
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif',
   '.webp': 'image/webp', '.avif': 'image/avif', '.svg': 'image/svg+xml', '.ico': 'image/x-icon',
@@ -67,11 +68,40 @@ async function resolvePreviewPath(projectRoot, relPath) {
   } catch (err) { throw fileError(err); }
 }
 
+async function directoryPreview(projectRoot, relPath, target, initial) {
+  const entries = [];
+  let truncated = false;
+  // Stop at the first extra visible child. The async iterator closes the directory
+  // even on break, without materializing a large tree or reading any file contents.
+  for await (const entry of await fs.opendir(target)) {
+    let type = entry;
+    try {
+      // Check both names even for regular children: the parent itself may be an
+      // alias of e.g. .codex, where auth.json is protected.
+      const child = await resolvePreviewPath(projectRoot, path.join(relPath, entry.name));
+      if (entry.isSymbolicLink()) type = await fs.lstat(child);
+    } catch (err) {
+      if ([400, 403, 404].includes(fileError(err).statusCode)) continue;
+      throw err;
+    }
+    if (!type.isFile() && !type.isDirectory()) continue;
+    if (entries.length === DIRECTORY_LIMIT) { truncated = true; break; }
+    entries.push({ name: entry.name, kind: type.isDirectory() ? 'directory' : 'file' });
+  }
+  // Discard the listing if the directory was replaced or its link was redirected.
+  if (target !== await resolvePreviewPath(projectRoot, relPath)) throw previewError(403);
+  const named = await fs.lstat(target, { bigint: true });
+  if (initial.dev !== named.dev || initial.ino !== named.ino) throw previewError(403);
+  return { kind: 'directory', path: path.normalize(relPath).split(path.sep).join('/'), entries, truncated };
+}
+
 async function readFilePreview(projectRoot, relPath) {
   const target = await resolvePreviewPath(projectRoot, relPath);
   try {
     // Check the regular file before open (devices and pipes can have open-time side effects).
-    if (!(await fs.lstat(target)).isFile()) throw previewError(404);
+    const initial = await fs.lstat(target, { bigint: true });
+    if (initial.isDirectory()) return await directoryPreview(projectRoot, relPath, target, initial);
+    if (!initial.isFile()) throw previewError(404);
     const handle = await fs.open(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const stat = await handle.stat({ bigint: true });

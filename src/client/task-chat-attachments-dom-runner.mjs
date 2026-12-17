@@ -351,6 +351,50 @@ try {
   await settle();
   assert.equal(pending.aborted, true);
   assert.equal(document.querySelectorAll('.preview-drawer').length, 0);
+
+  // Task and project replies open folders through the same viewer. A child name
+  // containing URL punctuation must reach the checkout unchanged.
+  const folder = 'scripts/vps';
+  const nested = folder + '/backup';
+  const name = 'plan #1 100%.txt';
+  const child = nested + '/' + name;
+  globalThis.fetch = async (url, opts) => {
+    if (url === '/api/project-config') return Response.json({ config: { API_PROJECT_ID: '2' } });
+    if (!url.startsWith('/api/project/file-preview?')) return originalFetch(url, opts);
+    const path = new URL(url, window.location.href).searchParams.get('path');
+    if (path === folder) return Response.json({ kind: 'directory', entries: [{ kind: 'directory', name: 'backup' }] });
+    if (path === nested) return Response.json({ kind: 'directory', entries: [{ kind: 'file', name }] });
+    if (path === child) return Response.json({ kind: 'text', content: 'Saved plan' });
+    return new Response(null, { status: 404 });
+  };
+  const panel = () => query('.preview-drawer-panel:not([hidden])');
+  const rendered = () => new Promise(resolve => setImmediate(resolve));
+  for (const project of [false, true]) {
+    if (project) await taskChat.openProjectChat();
+    else await taskChat.open('TPT2');
+    const socket = sockets.at(-1);
+    assert.match(socket.url, project ? /projectChat/ : /taskChat/);
+    socket.frame({ type: 'chat-history-reset', running: false, messages: [
+      { role: 'assistant', content: 'Upload [scripts/vps](scripts/vps). See [missing](missing).' },
+    ] });
+    const link = query('.task-chat-md a[href="scripts/vps"]');
+    link.click();
+    await rendered();
+    const parent = panel();
+    for (const path of [nested, child]) {
+      panel().querySelector('.file-preview-directory button').click();
+      await rendered();
+      assert.equal(document.activeElement.title, path, 'the new tab gets focus');
+    }
+    assert.equal(panel().querySelector('code').textContent, 'Saved plan');
+    link.click();
+    assert.equal(panel() === parent, true);
+    assert.deepEqual(tabs().map(tab => tab.title), [folder, nested, child]);
+    query('.task-chat-md a[href="missing"]').click();
+    await rendered();
+    assert.equal(panel().textContent, 'File not found.');
+    taskChat.close();
+  }
   console.log('TPT9279_INLINE_IMAGES_PASS');
 } catch (err) {
   console.error(err);

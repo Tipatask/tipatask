@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 const {
   taskHasNullSprint, tasksForActiveTab, taskHiddenByGrouping, tasksVisibleUnderGrouping,
-  objectiveFilterOptions, resolveObjectiveFilter,
+  objectiveFilterOptions, objectiveListRows, resolveObjectiveFilter,
 } = await import('./board-count-domain.js');
 
 // ── taskHasNullSprint ──
@@ -319,6 +319,53 @@ test('objectiveFilterOptions: siblings are newest first at every level', () => {
     { id: 'L1', dbId: 5, parentDbId: 3 }, { id: 'L2', dbId: 6, parentDbId: 4 }, { id: 'L3', dbId: 7, parentDbId: 2 },
   ];
   assert.deepEqual(ids(objectiveFilterOptions(rowsNow)), ['O2', 'O1', 'N2', 'N1']);
+});
+
+// ── Objectives dropdown rows while the board's fetch is windowed (TPT9699) ──
+
+test('objectiveListRows: the snapshot, plus every board row it lacks (a parent batch created after it was loaded)', () => {
+  const snapshot = objectiveRows();
+  const batch = [
+    { id: 'TPT30', dbId: 30, title: 'Fresh objective', isObjective: true, hasChildren: true, priority: 0 },
+    { id: 'TPT31', dbId: 31, parentDbId: 30, title: 'F1', priority: 9, status: 'pending' },
+    { id: 'TPT32', dbId: 32, parentDbId: 30, title: 'F2', priority: 9, status: 'pending' },
+    { id: 'TPT33', dbId: 33, parentDbId: 30, title: 'F3', priority: 10, status: 'pending' },
+  ];
+  const board = [{ id: 'TPT20', dbId: 20, title: 'P', priority: 4, status: 'pending' }, ...batch];
+  const rows = objectiveListRows(snapshot, board);
+  assert.deepEqual(rows.map(t => t.id), [...snapshot.map(t => t.id), 'TPT30', 'TPT31', 'TPT32', 'TPT33']);
+  // The new parent is a dropdown row at once, counting its three subtasks, with its key.
+  const out = objectiveFilterOptions(rows);
+  assert.deepEqual(out.find(o => o.taskKey === 'TPT30'), { dbId: 30, taskKey: 'TPT30', title: 'Fresh objective', count: 3, depth: 0 });
+  // Without the board's rows the snapshot alone would have missed it: the bug this rule fixes.
+  assert.equal(objectiveFilterOptions(snapshot).some(o => o.taskKey === 'TPT30'), false);
+});
+
+test('objectiveListRows: a row both hold keeps the snapshot copy, and is listed once', () => {
+  const snapshot = [{ id: 'T1', dbId: 1, title: 'from the snapshot', hasChildren: true }, { id: 'T2', dbId: 2, parentDbId: 1 }];
+  const board = [{ id: 'T1', dbId: 1, title: 'from the board', hasChildren: true }, { id: 'T3', dbId: 3 }];
+  const rows = objectiveListRows(snapshot, board);
+  assert.deepEqual(rows.map(t => [t.id, t.title]), [['T1', 'from the snapshot'], ['T2', undefined], ['T3', undefined]]);
+});
+
+test('objectiveListRows: reservation placeholders are never rows, from either side', () => {
+  const snapshot = [{ id: 'T1', dbId: 1 }, { id: 'RES1', dbId: 2, isReservation: true }];
+  const board = [{ id: 'RES2', dbId: 3, isReservation: true }, { id: 'T4', dbId: 4 }];
+  assert.deepEqual(objectiveListRows(snapshot, board).map(t => t.id), ['T1', 'T4']);
+});
+
+test('objectiveListRows: returns a new list and changes neither input; bad input is an empty side', () => {
+  const snapshot = [{ id: 'T1', dbId: 1 }];
+  const board = [{ id: 'T2', dbId: 2 }];
+  const before = JSON.stringify([snapshot, board]);
+  const rows = objectiveListRows(snapshot, board);
+  assert.notEqual(rows, snapshot);
+  assert.notEqual(rows, board);
+  assert.equal(JSON.stringify([snapshot, board]), before);
+  assert.deepEqual(objectiveListRows(null, board).map(t => t.id), ['T2']);
+  assert.deepEqual(objectiveListRows(snapshot, undefined).map(t => t.id), ['T1']);
+  assert.deepEqual(objectiveListRows(undefined, null), []);
+  assert.deepEqual(objectiveListRows([null, { id: 'T1' }], [null, { id: 'T1' }, undefined]).map(t => t.id), ['T1']);
 });
 
 test('objectiveFilterOptions: a title-less parent is listed by its key; bad input does not throw', () => {

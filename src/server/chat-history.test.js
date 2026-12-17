@@ -9,7 +9,7 @@ const {
   isHistoryId, nativeStorageRef, locateNativeSession, filterHistory, publicHistoryRow,
   historyAvailability, cleanChatText, clipExcerpt, extractKeywords, buildSearchData, KEYWORD_COUNT, EXCERPT_CHARS,
 } = require('./chat-history');
-const { ASK_USER_REMINDER } = require('./task-chat-widgets');
+const { ASK_USER_REMINDER, buildObjectiveCheckNote } = require('./task-chat-widgets');
 const { claudeProjectDirName } = require('./task-agent/final-message');
 const { piDefaultSessionDir } = require('./pi-custom-endpoint');
 
@@ -169,6 +169,25 @@ test('buildSearchData skips the seed and resume marker, keeps the first excerpt 
   assert.equal(resumed.excerpts.latest, 'Latest question');
   assert.ok(resumed.keywords.includes('pelican'));
   assert.deepEqual(buildSearchData([], { keywords: [], first: '', latest: 'kept' }).excerpts, { first: '', latest: 'kept' });
+});
+
+test('buildSearchData leaves out the objective check\'s hidden turn, flagged or read back', () => {
+  const note = buildObjectiveCheckNote([{ id: 'TPT10', title: 'Register zebradomain' }, { id: 'TPT11', title: 'Build zebrapage' }], { create: 'C', link: 'L' });
+  const messages = [
+    { role: 'user', content: 'SEED', seed: true },
+    { role: 'user', content: 'Plan the flamingo launch' },
+    { role: 'assistant', content: 'Created two tasks.' },
+    { role: 'user', content: note, objectiveCheck: { keys: ['TPT10', 'TPT11'] } },
+    { role: 'assistant', content: 'Both now sit under one objective.' },
+  ];
+  const data = buildSearchData(messages);
+  assert.deepEqual(data.excerpts, { first: 'Plan the flamingo launch', latest: 'Plan the flamingo launch' });
+  assert.ok(!data.keywords.some(k => /zebra|objective_check|server/.test(k)), data.keywords.join(','));
+  // A resumed chat reads the same text back from the native transcript, without the flag.
+  const readBack = buildSearchData([...messages.slice(0, 3), { role: 'user', content: `${note}\n\n${ASK_USER_REMINDER}` }]);
+  assert.equal(readBack.excerpts.latest, 'Plan the flamingo launch');
+  assert.ok(!readBack.keywords.some(k => /zebra/.test(k)));
+  assert.equal(cleanChatText(note).trim(), '');
 });
 
 test('filterHistory q matches keywords and excerpts too', () => {

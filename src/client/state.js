@@ -78,10 +78,13 @@ const state = {
   // against the loaded rows: an id with no parent row among them filters nothing
   // (board-count-domain.js resolveObjectiveFilter()).
   objectiveFilter: new Set(),
-  // (TPT9661) The rows the Objectives dropdown lists from: the full-window rows while the board's own
-  // fetch is windowed (loaded when the dropdown opens, template.html ensureObjectiveRows()), else
-  // null — the dropdown then lists from the rows the board holds (_lastVisibleTasks).
-  objectiveRows: null,
+  // (TPT9661, TPT9699) Where the Objectives dropdown gets its rows: a function (boardRows) => rows that
+  // template.html installs (_objectiveRowsFor()) and task-board.js calls at every use, with the rows
+  // the board holds (_lastVisibleTasks). While the board's own fetch is windowed it answers the
+  // full-window snapshot (loaded when the dropdown opens, ensureObjectiveRows()) plus the board rows
+  // that snapshot lacks; otherwise the board rows themselves. null = no hook: the board rows.
+  // A function and not a copy of the rows: a copy kept between renders is what went stale.
+  objectiveRowsFor: null,
 
   // Load More — whether all steps are shown
   allStepsLoaded: false,

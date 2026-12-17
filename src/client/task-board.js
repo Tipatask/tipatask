@@ -51,7 +51,7 @@ import { clearAttention, dismissLostSession, mergeSessionsSnapshot, syncAttentio
 import { syncAllFinishCards } from './task-finish.js';
 import { syncActivityChips } from './task-activity.js';
 import { SESSION_ORIGIN_BADGE } from './session-origin.js';
-import { taskHasNullSprint, tasksForActiveTab, taskHiddenByGrouping, tasksVisibleUnderGrouping, objectiveFilterOptions, resolveObjectiveFilter } from './board-count-domain.js';
+import { taskHasNullSprint, tasksForActiveTab, taskHiddenByGrouping, tasksVisibleUnderGrouping, objectiveFilterOptions, objectiveListRows, resolveObjectiveFilter } from './board-count-domain.js';
 import { formSprintValue } from './new-task-sprint.js';
 import { VCS_TYPES, VCS_GIT_FLAGS, buildVcsPatchBody } from './vcs-form.js';
 import { shouldTypeToFilter } from './type-to-filter.js';
@@ -315,7 +315,7 @@ export function rootBoardTasks(visibleTasks) {
 // call sites and the count-domain wiring need no separate import. Composition order at
 // every call site is fixed: the objective cards rule (rootBoardTasks()) narrows first, then
 // tasksForActiveTab (C1442) narrows the result to the active tab's render domain.
-export { taskHasNullSprint, tasksForActiveTab, taskHiddenByGrouping, tasksVisibleUnderGrouping };
+export { taskHasNullSprint, tasksForActiveTab, taskHiddenByGrouping, tasksVisibleUnderGrouping, objectiveListRows };
 
 function sprintTierKeys(tierKeys) {
   return [...(tierKeys || [])].map(Number).filter(k => Number.isFinite(k) && k > 0);
@@ -503,8 +503,8 @@ export function renderPeopleFilter(counts) {
 // ── Objectives filter dropdown (TPT9661) ──
 // A checkbox dropdown of the project's parent tasks, a sibling of the People and Status filters:
 // ticking objectives narrows the board to their subtasks in every sprint (see rootBoardTasks()
-// above). Each row is a label with the checkbox, the objective's title and the number of its
-// tasks that pass every OTHER filter (objectiveFilterOptions(), board-count-domain.js), plus an
+// above). Each row is a label with the checkbox, the objective's task key and title, and the number
+// of its tasks that pass every OTHER filter (objectiveFilterOptions(), board-count-domain.js), plus an
 // (i) button BESIDE the label — outside it, so pressing (i) opens that task's edit modal
 // (template.html wires it to openBoardTaskEditModal()) and never ticks the row.
 // Rows are flat markup with --depth set, so a nested objective is indented under its parent.
@@ -519,10 +519,20 @@ const OBJECTIVE_INFO_ICON_SVG = '<svg class="objective-filter-info-icon" aria-hi
   + '<circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/>'
   + '<line x1="12" y1="8" x2="12.01" y2="8"/></svg>';
 
-// The dropdown's rows over `tasks` — the board's full-window rows (state.objectiveRows, set by
-// template.html, else the rows the board holds): every objective with at least one task that
-// passes the OTHER filters in the active tab's domain, in any sprint, plus the ticked ones.
-export function computeObjectiveOptions(tasks = state.objectiveRows || state._lastVisibleTasks) {
+// The rows the dropdown lists from (TPT9699): the board's rows run through the hook template.html
+// installs as state.objectiveRowsFor — the full-window snapshot plus whatever the board holds that it
+// lacks, objectiveListRows() — or the board's own rows while no hook is set. Resolved at every use
+// and never kept: a task created, re-parented or deleted since the last render is in the very next
+// options this computes, with no copy left behind to go stale.
+function objectiveListSource() {
+  const rows = state._lastVisibleTasks;
+  return typeof state.objectiveRowsFor === 'function' ? state.objectiveRowsFor(rows) : rows;
+}
+
+// The dropdown's rows over `tasks` — the board's full-window rows (objectiveListSource()): every
+// objective with at least one task that passes the OTHER filters in the active tab's domain, in
+// any sprint, plus the ticked ones.
+export function computeObjectiveOptions(tasks = objectiveListSource()) {
   const rows = Array.isArray(tasks) ? tasks : [];
   const inTab = new Set(tasksForActiveTab(rows, { tab: state.activeTab, sprintsEnabled: getSprintsEnabled() }).map(t => t.dbId));
   return objectiveFilterOptions(rows, {
@@ -544,7 +554,11 @@ function objectiveRowHtml(o) {
   return `<div class="objective-filter-option" style="--depth:${Number(o.depth) || 0}">`
     + `<label class="objective-filter-pick" title="${escapeAttr(`${o.taskKey} · ${o.title}`)}">`
       + `<input type="checkbox" data-objective="${o.dbId}"${state.objectiveFilter.has(o.dbId) ? ' checked' : ''}>`
-      + `<span class="objective-filter-title">${escapeAttr(o.title)}</span>`
+      // The spaces between the three texts are not drawn (the label is a flex row, which drops
+      // whitespace-only runs) but make the row's text, and so the checkbox's accessible name, read
+      // "TPT9698 Title (3)" rather than a run-together "TPT9698Title(3)".
+      + `<span class="objective-filter-key">${escapeAttr(o.taskKey)}</span> `
+      + `<span class="objective-filter-title">${escapeAttr(o.title)}</span> `
       + `<span class="objective-filter-count">(${o.count})</span>`
     + '</label>'
     + `<button type="button" class="objective-filter-info" data-objective-info="${escapeAttr(o.taskKey)}" title="${info}" aria-label="${info}">${OBJECTIVE_INFO_ICON_SVG}</button>`
@@ -570,8 +584,8 @@ export function renderObjectiveFilter(options = []) {
 }
 
 // Brings a rendered .objective-filter-wrap in line with the current filters, with no rebuild of the
-// bar: the trigger's label and active state, the (counts, checked) of each row, and — only when the
-// set of rows changed, as when the full-window rows arrive — the list itself, keeping a focused
+// bar: the trigger's label and active state, the (title, counts, checked) of each row, and — only when
+// the set of rows changed, as when the full-window rows arrive — the list itself, keeping a focused
 // checkbox focused. Used by refreshFilterBarChrome() and by template.html once the dropdown's full
 // rows have loaded.
 export function patchObjectiveFilter(wrap, options = computeObjectiveOptions()) {
@@ -601,6 +615,13 @@ export function patchObjectiveFilter(wrap, options = computeObjectiveOptions()) 
     if (cb.checked !== checked) cb.checked = checked;
     const countEl = cb.closest('.objective-filter-option')?.querySelector('.objective-filter-count');
     if (countEl) countEl.textContent = `(${o.count})`;
+    // A rename shows in its row without a rebuild; the key never changes for a row.
+    const pick = cb.closest('.objective-filter-pick');
+    const titleEl = pick?.querySelector('.objective-filter-title');
+    if (titleEl && titleEl.textContent !== o.title) {
+      titleEl.textContent = o.title;
+      pick.setAttribute('title', `${o.taskKey} · ${o.title}`);
+    }
   });
 }
 

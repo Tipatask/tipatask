@@ -56,11 +56,13 @@ try {
       let _objectiveFilterPanelOpen = false, _objectiveFilterPanelCleanup = null;
       // The Objectives dropdown's rows loader and the board's task opener belong to template.html's
       // outer scope; the test stands in for both. pending: what ensureObjectiveRows() answers (null =
-      // the rows are already whole); rowsFor: the rows the dropdown lists from once they are loaded;
-      // opened: every (i) press, as the task key and the control the modal was opened from.
-      const harness = { pending: null, rowsFor: rows => rows, opened: [], loads: 0 };
+      // nothing to load); snapshot: the full-window rows the board task cache holds (null = none
+      // cached yet), which template.html's _objectiveRowsFor() lists with the board's rows it lacks —
+      // objectiveListRows(), the real rule — and installs as state.objectiveRowsFor; opened: every
+      // (i) press, as the task key and the control the modal was opened from.
+      const harness = { pending: null, snapshot: null, opened: [], loads: 0 };
       const ensureObjectiveRows = () => { harness.loads++; return harness.pending; };
-      const _objectiveRowsFor = rows => harness.rowsFor(rows);
+      state.objectiveRowsFor = rows => (harness.snapshot ? board.objectiveListRows(harness.snapshot, rows) : rows);
       const openBoardTaskEditModal = (key, trigger) => { harness.opened.push({ key, trigger }); };
       export { harness };
       export function bindFilters(app, tasks, loadAndRender) { ${template.slice(from, to)} }
@@ -234,7 +236,7 @@ try {
   // sprint — here a sprint 3 and a sprint 7 task of Alpha, one sprint 9 task of Beta.
   state.statusFilter = new Set(); state.activeTagFilters.clear(); state.searchQuery = '';
   state.extraStepsLoaded = 0; state.allStepsLoaded = false; state.objectiveFilter = new Set();
-  state.objectiveRows = null;
+  harness.snapshot = null;
   // A row with subtasks is an objective (is_objective), the kind of task the board never draws.
   const row = (id, dbId, parentDbId, priority, status, title, hasChildren = false) => ({
     id, dbId, parentDbId, hasChildren, isObjective: hasChildren, priority, status, title, category: 'CODING', description: '', tags: [],
@@ -249,7 +251,6 @@ try {
   ];
   prepare = () => {
     state._lastVisibleTasks = tasks;
-    state.objectiveRows = harness.rowsFor(tasks);
     const rows = board.rootBoardTasks(tasks);
     keys = [...new Set(rows.map(t => t.priority))].sort((a, b) => a - b);
     state.tierKeys = keys;
@@ -281,14 +282,23 @@ try {
   assert.equal(harness.loads, 1, 'opening asks for the full-window rows once');
   const listed = () => [...app.querySelectorAll('.objective-filter-option')].map(el => ({
     id: el.querySelector('input').dataset.objective,
+    key: el.querySelector('.objective-filter-key').textContent,
     title: el.querySelector('.objective-filter-title').textContent,
     count: el.querySelector('.objective-filter-count').textContent,
     checked: el.querySelector('input').checked,
   }));
+  const rowTexts = () => [...app.querySelectorAll('.objective-filter-pick')].map(el => el.textContent);
   assert.deepEqual(listed(), [
-    { id: '102', title: 'Beta objective', count: '(1)', checked: false },
-    { id: '101', title: 'Alpha objective', count: '(2)', checked: false },
+    { id: '102', key: 'OBJ2', title: 'Beta objective', count: '(1)', checked: false },
+    { id: '101', key: 'OBJ1', title: 'Alpha objective', count: '(2)', checked: false },
   ]);
+  // (TPT9699) Each row names its objective's task key before the title, so two objectives with the
+  // same title can be told apart: "OBJ2 Beta objective (1)", in that order, as one readable text.
+  assert.deepEqual(rowTexts(), ['OBJ2 Beta objective (1)', 'OBJ1 Alpha objective (2)']);
+  for (const pick of app.querySelectorAll('.objective-filter-pick')) {
+    assert.deepEqual([...pick.children].map(el => el.className),
+      ['', 'objective-filter-key', 'objective-filter-title', 'objective-filter-count']);
+  }
   assert.equal(app.querySelector('.objective-filter-empty').hidden, true);
 
   // (i) opens that objective's task and ticks nothing.
@@ -428,11 +438,62 @@ try {
   assert.equal(harness.loads, 1);
   assert.equal(app.querySelector('.objective-filter-loading').hidden, false);
   assert.deepEqual(listed().map(o => o.id), ['102', '101']);
-  harness.rowsFor = () => fullRows;
+  harness.snapshot = fullRows;
   release(); await tick();
   assert.equal(app.querySelector('.objective-filter-loading').hidden, true);
   assert.deepEqual(listed().map(o => o.id), ['109', '102', '101']);
-  harness.pending = null; harness.rowsFor = rows => rows;
+  assert.deepEqual(listed().map(o => o.key), ['OBJ9', 'OBJ2', 'OBJ1']);
+  harness.pending = null;
+
+  // (TPT9699) A parent batch that arrives after the full-window rows were cached. Those rows are a
+  // picture of the opening above; an objective saved with its subtasks later reaches the rows the
+  // board holds and not the picture (a structural event reloads the windowed board only). The dropdown
+  // must list it at once, with the picks kept and the panel open, and take the reloaded rows when
+  // they land — which also bring an objective the board never fetched at all.
+  await tickObjective(101, true);
+  assert.equal(panel().hidden, false);
+  assert.deepEqual(listed().map(o => `${o.id}:${o.checked}`), ['109:false', '102:false', '101:true']);
+  const batch = [
+    row('OBJ10', 110, null, 11, 'pending', 'Fresh objective', true),
+    row('OBJ10-A', 1101, 110, 11, 'pending', 'Fresh one'),
+    row('OBJ10-B', 1102, 110, 11, 'pending', 'Fresh two'),
+    row('OBJ10-C', 1103, 110, 12, 'pending', 'Fresh three'),
+  ];
+  tasks = [...tasks, ...batch];
+  harness.loads = 0;
+  harness.pending = new Promise(resolve => { release = resolve; });
+  await render();
+  assert.equal(panel().hidden, false, 'the open dropdown stays open through the re-render');
+  assert.equal(harness.loads, 1, 'the re-opened panel asks for the stale rows again');
+  assert.deepEqual(listed(), [
+    { id: '110', key: 'OBJ10', title: 'Fresh objective', count: '(3)', checked: false },
+    { id: '109', key: 'OBJ9', title: 'Archive objective', count: '(1)', checked: false },
+    { id: '102', key: 'OBJ2', title: 'Beta objective', count: '(1)', checked: false },
+    { id: '101', key: 'OBJ1', title: 'Alpha objective', count: '(2)', checked: true },
+  ], 'the new parent is listed before the reload lands, the pick kept');
+  assert.equal(rowTexts()[0], 'OBJ10 Fresh objective (3)');
+  assert.equal(app.querySelector('.objective-filter-label').textContent, 'Alpha objective');
+  assert.deepEqual(cards(), ['OBJ1-A', 'OBJ1-B'], 'the picked objective still narrows the board');
+  // The reload lands: an objective created elsewhere, in a sprint the windowed board never fetched.
+  const elsewhere = [
+    row('OBJ12', 1200, null, 1, 'pending', 'Elsewhere objective', true),
+    row('OBJ12-A', 1201, 1200, 1, 'pending', 'Elsewhere one'),
+  ];
+  harness.snapshot = [...fullRows, ...batch, ...elsewhere];
+  release(); await tick();
+  harness.pending = null;
+  assert.equal(panel().hidden, false);
+  assert.equal(app.querySelector('.objective-filter-loading').hidden, true);
+  assert.deepEqual(listed().map(o => `${o.key}:${o.checked}`), ['OBJ12:false', 'OBJ10:false', 'OBJ9:false', 'OBJ2:false', 'OBJ1:true']);
+  // With nothing cached (the window is whole, or the load has not landed) the list is simply the
+  // board's own rows, the new parent among them.
+  harness.snapshot = null;
+  await render();
+  assert.deepEqual(listed().map(o => o.key), ['OBJ10', 'OBJ2', 'OBJ1']);
+  assert.equal(listed().at(-1).checked, true);
+  state.objectiveFilter = new Set();
+  tasks = tasks.filter(t => !batch.includes(t));
+  await render();
 
   // A project of many sprints: the picked objective shows every one of its sprints, with no page cap.
   state.objectiveFilter = new Set();

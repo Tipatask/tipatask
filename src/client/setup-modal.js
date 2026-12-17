@@ -6,7 +6,7 @@
 // footer buttons, same Device name step, same t('wizard.*')-keyed device copy.
 // (TPT9169) Import mode (openImport()) builds a NEW project from a Project ▸ Export archive:
 // project name, folder and agents, then main's project:import-from-wizard does the rest.
-import { renderAgentSelect, piCredentialsMissing, normalizePiModels, computePiSaveRows, loadAgents } from './agent-select.js';
+import { renderAgentSelect, piRowsIssue, normalizePiModels, computePiSaveRows, loadAgents } from './agent-select.js';
 import { recheckAgents, notifyServerAgentsSaved } from './agent-recheck.js';
 import { identityMarkup, policyMarkup, renderSetupProfile } from './project-profile.js';
 import { headerHtml, fitHeaderPath, escapeHtml as _esc } from './setup-modal-header.js';
@@ -55,13 +55,21 @@ export function nextStep(mode, from, { skipProject = false } = {}) {
 // here to keep this module's public surface (and its tests) unchanged.
 export { computePiSaveRows };
 
-// Pure — the re-auth savedConfig shape. PI_MODELS is omitted (never written empty) when
-// there are no complete rows; the legacy flat PI_MODEL/OPENROUTER_API_KEY are deleted ONLY
-// when a fresh non-empty array replaces them — reauthSave is a full-file replace via
-// writeProjectConfig, so this is the one place a pre-C1121 project's flat pair actually
-// gets cleaned off disk (C1122). An empty agent pick (unreachable past the Agent step's Next gate)
-// carries the existing TASK_AGENT/AVAILABLE_AGENTS forward and never invents one (TPT678).
+// Pure — the config patch Confirm submits: the Electron re-auth save, and every browser-mode
+// save (where baseCfg is {} outside re-auth). The server merges it into config.json
+// (mergeRendererProjectConfig), so a key left out keeps its value on disk.
+// PI_MODELS is submitted only when there is something to change:
+//   - rows from the picker replace the saved ones (and retire the legacy flat
+//     PI_MODEL/OPENROUTER_API_KEY pair, C1122). A saved row without a key on this machine is among
+//     them, marked apiKeyAction 'missing', so the server keeps it (computePiSaveRows());
+//   - a relink to another project submits the rows, or an explicit [] that clears the previous
+//     project's models;
+//   - otherwise it is omitted. baseCfg's own rows are never sent back: one without a key on
+//     this machine carries apiKeyAction 'clear', which the server rejects, losing the sign-in.
+// An empty agent pick (unreachable past the Agent step's Next gate) carries the existing
+// TASK_AGENT/AVAILABLE_AGENTS forward and never invents one (TPT678).
 export function buildReauthConfig({ baseCfg, apiBaseUrl, scopedToken, selectedProject, taskAgent, availableAgents, piSaveRows }) {
+  const relinked = !!baseCfg.API_PROJECT_ID && String(baseCfg.API_PROJECT_ID) !== String(selectedProject.id);
   const savedConfig = {
     ...baseCfg,
     projectName: selectedProject.name || baseCfg.projectName,
@@ -71,9 +79,13 @@ export function buildReauthConfig({ baseCfg, apiBaseUrl, scopedToken, selectedPr
     API_PROJECT_ID: String(selectedProject.id),
     TASK_AGENT: taskAgent || baseCfg.TASK_AGENT,
     AVAILABLE_AGENTS: availableAgents.length ? availableAgents.join(',') : baseCfg.AVAILABLE_AGENTS,
-    ...(piSaveRows.length ? { PI_MODELS: piSaveRows } : {}),
   };
-  if (piSaveRows.length) { delete savedConfig.PI_MODEL; delete savedConfig.OPENROUTER_API_KEY; }
+  delete savedConfig.PI_MODELS;
+  if (piSaveRows.length || relinked) {
+    savedConfig.PI_MODELS = piSaveRows;
+    delete savedConfig.PI_MODEL;
+    delete savedConfig.OPENROUTER_API_KEY;
+  }
   return savedConfig;
 }
 
@@ -826,12 +838,20 @@ function _renderAgent(body, footer) {
   // Same contract as project-creation-wizard.js _renderStep4() (TPT174): Next stays enabled and
   // validates on click; the message answers that blocked click and any edit clears it. Every agent
   // unchecked leaves no Default — Confirm must never save an agent the user didn't pick.
+  const block = (text) => {
+    msgEl.textContent = text;
+    msgEl.scrollIntoView?.({ block: 'nearest' }); // a long model list puts it below the fold
+  };
   nextBtn.addEventListener('click', () => {
-    if (!_taskAgent) { msgEl.textContent = t('wizard.selectDefaultAgent'); return; }
-    if (piCredentialsMissing({ availableAgents: _availableAgents, piModels: _piModels })) {
-      msgEl.textContent = t('agentSelect.fixOtherModelRows');
-      return;
-    }
+    if (!_taskAgent) { block(t('wizard.selectDefaultAgent')); return; }
+    // Signing in again must not wait for a model this machine has no key for: re-auth lets such
+    // a saved row through and Confirm keeps it as it is. Not with Other Model as the default,
+    // which would leave the project with a default agent that may be unable to run.
+    const piIssue = piRowsIssue(
+      { availableAgents: _availableAgents, piModels: _piModels },
+      { keepKeyless: _mode === 'reauth' && _taskAgent !== 'pi' },
+    );
+    if (piIssue) { block(piIssue); return; }
     _goto('confirm');
   });
 
@@ -941,15 +961,8 @@ function _renderConfirm(body, footer) {
     msg.className = 'setup-modal-msg setup-modal-msg--muted';
     try {
       const baseCfg = isReauth && _existingConfig ? { ..._existingConfig } : {};
-      if (baseCfg.API_PROJECT_ID && String(baseCfg.API_PROJECT_ID) !== String(_selectedProject.id)) {
-        // The config writer merges a renderer patch. An explicit empty array clears
-        // the previous binding's stored models and legacy key on a relink.
-        baseCfg.PI_MODELS = [];
-        delete baseCfg.PI_MODEL;
-        delete baseCfg.OPENROUTER_API_KEY;
-      }
       let savedConfig;
-      const piSaveRows = piEnabled ? computePiSaveRows(_piModels) : [];
+      const piSaveRows = piEnabled ? computePiSaveRows(_piModels, { keepKeyless: isReauth }) : [];
 
       if (window.electronAPI?.setupExchangeProjectToken) {
         // Electron mode
@@ -989,21 +1002,10 @@ function _renderConfirm(body, footer) {
         }
       } else {
         // Browser mode: _userToken is already the project-scoped token from popup step
-        savedConfig = {
-          ...baseCfg,
-          projectName: _selectedProject.name || baseCfg.projectName,
-          TASK_BACKEND: 'api',
-          API_BASE_URL: _apiBaseUrl,
-          API_TOKEN: _userToken,
-          API_PROJECT_ID: String(_selectedProject.id),
-          TASK_AGENT: _taskAgent,
-          AVAILABLE_AGENTS: _availableAgents.join(','),
-          // C1122 — PI_MODELS array. This route is a {...existing, ...parsed} merge
-          // (ws-handlers.js POST /api/project-config), so a stale flat PI_MODEL/
-          // OPENROUTER_API_KEY on disk can survive here — harmless, every reader prefers
-          // PI_MODELS. Omit (never write an empty array) when there's nothing to save.
-          ...(piSaveRows.length ? { PI_MODELS: piSaveRows } : {}),
-        };
+        savedConfig = buildReauthConfig({
+          baseCfg, apiBaseUrl: _apiBaseUrl, scopedToken: _userToken, selectedProject: _selectedProject,
+          taskAgent: _taskAgent, availableAgents: _availableAgents, piSaveRows,
+        });
         const saveRes = await fetch('/api/project-config', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

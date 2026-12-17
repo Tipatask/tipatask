@@ -32,7 +32,7 @@ import {
   dialogSubmission, localAnswer, dialogWidgetHtml, toolChipHtml,
   userMessageHtml, stripPendingImageRefs, messageCopyText,
   replyBlocks, replyHasNotes, withBreak,
-  dialogState, lastTurnMessage, isDialogAnswerTurn, answeredDialog,
+  dialogState, lastTurnMessage, isDialogAnswerTurn, isObjectiveCheckTurn, answeredDialog,
   resumedIndicator, providerName, historyQuery, historyRowHtml, historyFocusIndex,
   TASK_CHAT_MODEL_STORAGE_KEY, readCloseChoice, writeCloseChoice, closeDialogHtml,
 } from './task-chat-model.js';
@@ -2085,11 +2085,13 @@ function turnStillRunning(text) {
   pushNotice(text, { error: true });
 }
 
-// The server removed the turn: discard its partial reply and return its submission.
+// The server removed the turn: discard its partial reply and return its submission. An
+// objective check's turn (`objectiveCheck` on its reply) had no submission of the user's.
 function restoreDroppedTurn() {
   pendingAnswer = null;
   const partial = streamingMessage();
   if (partial) removeMessage(partial);
+  if (partial && partial.objectiveCheck) return;
   const last = lastTurnMessage(messages);
   if (last && last.role === 'user') {
     removeMessage(last);
@@ -2107,7 +2109,7 @@ const TURN_FRAMES = new Set([
   WS_RECV_TYPES.DATA, 'objective-progress', 'objective-thinking', 'objective-retry',
   WS_RECV_TYPES.OBJECTIVE_RESULT, WS_RECV_TYPES.CHAT_READY, WS_RECV_TYPES.EXIT,
   WS_RECV_TYPES.TASK_CHAT_DIALOG, WS_RECV_TYPES.TASK_CHAT_TOOL, WS_RECV_TYPES.TASK_CHAT_TASK,
-  WS_RECV_TYPES.TASK_CHAT_SEGMENT,
+  WS_RECV_TYPES.TASK_CHAT_OBJECTIVE_CHECK, WS_RECV_TYPES.TASK_CHAT_SEGMENT,
 ]);
 
 function handleFrame(msg) {
@@ -2122,11 +2124,15 @@ function handleFrame(msg) {
       resetEffort = msg.objectiveEffort ?? null;
       // History without even the generated seed is a session that cannot continue.
       if (!msg.running && !(Array.isArray(msg.messages) && msg.messages.length)) wantFresh = true;
+      const checking = msg.running && Array.isArray(msg.messages) && isObjectiveCheckTurn(msg.messages[msg.messages.length - 1]);
       messages = visibleHistory(msg.messages);
       if (msg.title) applyProjectChatTitle(msg.title);
-      if (msg.running) messages.push({ role: 'assistant', content: '', streaming: true, dialogs: [], tools: [], taskEvents: [], breaks: [] });
+      if (msg.running) {
+        messages.push({ role: 'assistant', content: '', streaming: true, dialogs: [], tools: [], taskEvents: [], breaks: [], ...(checking ? { objectiveCheck: true } : {}) });
+      }
       renderTranscript();
       setRunning(msg.running);
+      if (checking) setStatus(t('taskChat.status.objectiveCheck'));
       break;
     }
 
@@ -2216,6 +2222,17 @@ function handleFrame(msg) {
     case WS_RECV_TYPES.GENERATION_ABORTED: {
       restoreDroppedTurn();
       setRunning(false);
+      break;
+    }
+
+    // The server checks the tasks this chat created and asks the agent, in a turn of its own with
+    // no user message, to put related ones under an objective: its reply streams like any other.
+    case WS_RECV_TYPES.TASK_CHAT_OBJECTIVE_CHECK: {
+      finishStreaming();
+      const m = ensureStreaming();
+      m.objectiveCheck = true;
+      setRunning(true);
+      setStatus(t('taskChat.status.objectiveCheck'));
       break;
     }
 

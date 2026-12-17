@@ -623,7 +623,7 @@ const {
   computeStatusCounts, statusFilterActive,
   computeAssigneeCounts, assigneeFilterActive,
   renderFilterBar, computeObjectiveOptions, patchObjectiveFilter, objectiveFilterActive, rootBoardTasks,
-  taskHasNullSprint, tasksForActiveTab, taskHiddenByGrouping, tasksVisibleUnderGrouping, renderBacklogHintHtml,
+  taskHasNullSprint, tasksForActiveTab, taskHiddenByGrouping, tasksVisibleUnderGrouping, objectiveListRows, renderBacklogHintHtml,
   applySearchFilter, clearSearchQuery, showConfirmModal, showDeleteConfirmModal, showSplitModal, showReiterateModal,
   spawnSplitObjectiveTab,
   showActionConfirm, forgetLocalSession, syncActiveSessionsNav,
@@ -937,8 +937,8 @@ function setLeftNavCollapsed(collapsed) {
   taskBoard.toggleSidebar(collapsed);
 }
 
-// (TPT9435) The Create item's icon, in every state: its activity marks are drawn around it and on
-// its corner.
+// (TPT9435) The Create item's icon, in every state: its activity marks are drawn around it and
+// over it ((TPT9700) the ready tick is centred on it, and the + is dimmed beneath).
 const PLUS_NAV_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>';
 // (TPT9390) On the Create item: it opens a menu to the right.
 const CHEVRON_NAV_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 6 15 12 9 18"/></svg>';
@@ -1213,9 +1213,9 @@ function syncLeftNavPanel(isTasksSection, isNewSection, isStreaming, isReady) {
   newBtn?.classList.toggle('active', isNewSection);
   // (TPT9435) One activity mark on the Create item at a time, and its + icon never changes: the
   // spinner arc (`loading`) while any objective turn streams, modal open or closed; the tick
-  // (`ready`; (TPT9667) the green check of session-tick.js on the icon's corner, in the markup
-  // above and shown by styles.css) only once no turn streams and proposals wait unseen with the
-  // Create modal closed.
+  // (`ready`; (TPT9667) the green check of session-tick.js, in the markup above and shown by
+  // styles.css; (TPT9700) centred over the + icon, which styles.css dims while it shows) only
+  // once no turn streams and proposals wait unseen with the Create modal closed.
   // A running turn therefore clears the tick, and styles.css never paints it on a `loading` or
   // `running` item either. (TPT9389) Create is a modal, so a turn can run — and finish — with it
   // closed: `running` then keeps the label at full text strength, and the accessible name names
@@ -1405,16 +1405,23 @@ function _boardTaskCacheContext() {
   };
 }
 
-// ── Objectives filter source (TPT9661) ──
+// ── Objectives filter source (TPT9661, TPT9699) ──
 // The dropdown offers every objective with a matching task in ANY sprint, but the board's own fetch
 // stops at the sprint window's floor (C1259) until a search or a ticked objective asks for the
 // whole project. While the window is partial, opening the dropdown loads the full-window snapshot
 // ONCE into the board task cache, under the very key a ticked objective's render then asks for —
 // so ticking one is a cache hit rather than a second fetch, and the rows keep receiving the cache's
-// in-place patches, soft invalidation and background refresh like any other board. The dropdown
-// lists from that entry; with none (the window is already whole, or the load has not landed or
-// failed) it lists from the rows the board holds, and the next opening tries the load again.
-let _objectiveLoad = null; // { key, promise } — the one full-window load in flight
+// in-place patches, soft invalidation and background refresh like any other board.
+//
+// That snapshot is a picture of the project at its load, and a soft invalidation
+// (staleBoardTaskCache(): a task was created, the board reloaded) keeps it. So the list is never
+// read from the snapshot alone: _objectiveRowsFor() adds the rows the board holds that the snapshot
+// lacks, which is how an objective saved with its subtasks is listed the moment the board shows it,
+// and ensureObjectiveRows() loads a snapshot that was marked stale again when the dropdown opens
+// (or re-opens after a render), so deletions and changes made elsewhere arrive too. With no
+// snapshot (the window is already whole, or the load has not landed or failed) the list is the rows
+// the board holds, and the next opening tries the load again.
+let _objectiveLoad = null; // { key, generation, promise } — the one full-window load in flight
 
 // The fetch context whose snapshot the dropdown needs, or null when the board already holds every
 // sprint (or is a subtask drill-down, which has no Objectives filter).
@@ -1424,25 +1431,37 @@ function _objectiveFullContext() {
   return { ...context, fullWindow: true };
 }
 
-// The rows the dropdown lists from for the board in view.
-function _objectiveRowsFor(visibleTasks) {
+// The cached full-window snapshot for the board in view — fresh or stale — or null.
+function _objectiveFullEntry() {
   const full = _objectiveFullContext();
-  const entry = full ? _boardTaskCache.get(_boardTaskFilterHash(full)) : null;
-  return entry ? entry.tasks.filter(t => !t.isReservation) : visibleTasks;
+  return full ? _boardTaskCache.get(_boardTaskFilterHash(full)) || null : null;
 }
 
-// Starts (or joins) the load when one is needed: null when there is nothing to load, else a promise
-// that settles once the snapshot is cached (or the load failed — it rejects, and is forgotten).
+// The rows the dropdown lists from for the board in view: the snapshot plus the board's rows it
+// lacks (objectiveListRows()). task-board.js calls this through state.objectiveRowsFor at every
+// use, so it reads the cache as it is now and no copy of the rows can go stale.
+function _objectiveRowsFor(visibleTasks) {
+  const entry = _objectiveFullEntry();
+  return entry ? objectiveListRows(entry.tasks, visibleTasks) : visibleTasks;
+}
+state.objectiveRowsFor = _objectiveRowsFor;
+
+// Starts (or joins) the load when one is needed: null when there is nothing to load or the cached
+// snapshot is current, else a promise that settles once the snapshot is cached (or the load failed
+// — it rejects, and is forgotten). A snapshot an event marked stale (storedAt 0) is loaded again;
+// until it lands the list shows it as it is, with the board's newer rows added.
 function ensureObjectiveRows() {
   const full = _objectiveFullContext();
   if (!full) return null;
   const key = _boardTaskFilterHash(full);
-  if (_boardTaskCache.has(key)) return null;
-  if (_objectiveLoad && _objectiveLoad.key === key) return _objectiveLoad.promise;
+  const entry = _boardTaskCache.get(key);
+  if (entry && entry.storedAt !== 0) return null;
   // A cache invalidation while loading (a task changed, Reload) bumps the generation, and
-  // _rememberBoardSnapshot() then drops the stale snapshot instead of caching it.
+  // _rememberBoardSnapshot() then drops the stale snapshot instead of caching it — so a load that
+  // began before the latest one is not joined: it would leave the cache as it is.
   const generation = _boardTaskCacheGeneration;
-  const load = { key, promise: null };
+  if (_objectiveLoad && _objectiveLoad.key === key && _objectiveLoad.generation === generation) return _objectiveLoad.promise;
+  const load = { key, generation, promise: null };
   load.promise = fetchBoardSnapshot(full).then(snapshot => { _rememberBoardSnapshot(key, snapshot, full, generation); });
   _objectiveLoad = load;
   const forget = () => { if (_objectiveLoad === load) _objectiveLoad = null; };
@@ -1561,7 +1580,6 @@ function invalidateBoardTaskCache() {
   _boardTaskRefreshes.clear();
   // (TPT9661) The Objectives dropdown lists from a cached snapshot (see _objectiveRowsFor()).
   _objectiveLoad = null;
-  state.objectiveRows = null;
 }
 
 function clearBoardTaskCache() {
@@ -2812,9 +2830,6 @@ async function _loadAndRenderImpl(options = {}, renderGeneration = _loadAndRende
   // or go stale against a narrowed array. refreshFilterBarChrome() re-derives its own
   // root rows from this same unfiltered list.
   state._lastVisibleTasks = visibleTasks;
-  // (TPT9661) The rows the Objectives dropdown lists from: every sprint's, once loaded (see
-  // ensureObjectiveRows()), else the rows just fetched.
-  state.objectiveRows = _objectiveRowsFor(visibleTasks);
   // (C1462) Must run before the innerHTML write below — the desktop/mobile nav tab markup
   // renders declaratively from state.objectiveTabs, so it needs to be current first.
   syncObjectiveTabsState();
@@ -3458,15 +3473,15 @@ async function _loadAndRenderImpl(options = {}, renderGeneration = _loadAndRende
       if (_objectiveFilterPanelCleanup) { _objectiveFilterPanelCleanup(); _objectiveFilterPanelCleanup = null; }
     };
     // While the board holds only the sprint window, the list needs every sprint's rows: load them
-    // (once) and repaint the list, with a "loading" line meanwhile. A failed load leaves the rows
-    // the board holds, and the next opening tries again.
+    // (once; again when an event marked the loaded rows stale) and repaint the list, with a
+    // "loading" line meanwhile. A failed load leaves the rows the board holds, and the next opening
+    // tries again.
     const loadObjectiveRows = () => {
       const pending = ensureObjectiveRows();
       if (!pending) return;
       const loading = objectiveFilterPanel.querySelector('.objective-filter-loading');
       if (loading) loading.hidden = false;
       pending.then(() => {
-        state.objectiveRows = _objectiveRowsFor(state._lastVisibleTasks);
         if (objectiveFilterWrap.isConnected) patchObjectiveFilter(objectiveFilterWrap);
       }).catch(() => {}).finally(() => { if (loading) loading.hidden = true; });
     };
@@ -3497,6 +3512,10 @@ async function _loadAndRenderImpl(options = {}, renderGeneration = _loadAndRende
         document.removeEventListener('click', onDocClick);
         document.removeEventListener('keydown', onKeydown);
       };
+      // The rows are read from the cache as it is now (state.objectiveRowsFor), so one that an event
+      // changed since the last render — a task re-parented, renamed or deleted — shows on opening,
+      // before the load below brings in what only the server knows. A no-op when nothing changed.
+      patchObjectiveFilter(objectiveFilterWrap);
       loadObjectiveRows();
     };
 

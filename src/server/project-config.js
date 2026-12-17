@@ -447,6 +447,9 @@ function readPiEntries(cfg) {
   }));
 }
 
+// Stands in for a missing key while sanitizePiModels() checks the rest of the row.
+const NO_KEY = '\u0000';
+
 // Renderer settings never receive stored credentials. A row's credentialRef is a
 // non-secret identity within the requesting project's own config, used only by writes.
 // (TPT9585) The rows Settings edits: readPiEntries() rows plus each row config.json holds without
@@ -457,7 +460,6 @@ function _settingsPiRows(cfg) {
   const rows = Array.isArray(cfg?.PI_MODELS) ? cfg.PI_MODELS : [];
   if (!rows.length) return [];
   const stored = _storedKeys(cfg);
-  const NO_KEY = '\u0000'; // stands in for the missing key while sanitizePiModels() checks the row
   const filled = rows.map((row) => {
     const src = typeof row === 'string' ? { model: row } : row;
     if (!_isRowObject(src)) return row;
@@ -517,14 +519,18 @@ function resolvePiModelWrites(existing, rows) {
     if (action === 'replace') {
       apiKey = String(row.apiKey || '').trim();
       if (!apiKey || isMaskedCredential(apiKey)) throw new Error('Replacement API key is required');
-    } else if (action === 'preserve') {
+    } else if (action === 'preserve' || action === 'missing') {
+      // 'missing': a saved row with no key on this machine, sent back by re-authentication. It stays
+      // in config.json without one; a key saved since the window read the row is kept.
       const ref = row?.credentialRef;
       const match = stored.find((item) => item.model === ref?.model
         && (item.provider || PI_DEFAULT_PROVIDER) === ref?.provider);
-      if (!match || !match.hasApiKey) throw new Error('Saved API key is unavailable for this project');
+      if (!match || (!match.hasApiKey && action === 'preserve')) throw new Error('Saved API key is unavailable for this project');
       const raw = readPiEntries(existing).find((item) => item.model === ref.model
         && (item.provider || PI_DEFAULT_PROVIDER) === ref.provider);
-      apiKey = raw?.apiKey || (existing.PI_MODEL === ref.model ? readLegacyPiKey(existing) : '');
+      apiKey = match.hasApiKey
+        ? raw?.apiKey || (existing.PI_MODEL === ref.model ? readLegacyPiKey(existing) : '')
+        : NO_KEY;
       if ((row.provider || PI_DEFAULT_PROVIDER) !== ref.provider) {
         throw new Error('Changing provider requires a replacement API key');
       }
@@ -535,7 +541,12 @@ function resolvePiModelWrites(existing, rows) {
   });
   const sanitized = sanitizePiModels(resolved);
   if (sanitized.length !== resolved.length) throw new Error('Incomplete or duplicate Pi model row');
-  return sanitized;
+  // Written without the apiKey property, which leaves the key store alone (an empty one deletes).
+  return sanitized.map((row) => {
+    if (row.apiKey !== NO_KEY) return row;
+    const { apiKey, ...keyless } = row;
+    return keyless;
+  });
 }
 
 function mergeRendererProjectConfig(existing, patch = {}, { allowApiToken = false } = {}) {

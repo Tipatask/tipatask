@@ -227,6 +227,28 @@ test('badges: an image model\'s purpose badge is neutral (--purpose), a no-tools
   });
 });
 
+test('badges: a row without its API key says so, next to an image model\'s purpose badge, until it gets one', async () => {
+  const keyless = { model: 'openrouter/moonshotai/kimi-k3', hasApiKey: false, apiKeyAction: 'clear',
+    credentialRef: { model: 'openrouter/moonshotai/kimi-k3', provider: 'openrouter' } };
+  const texts = (el) => [...el.querySelectorAll('.setup-modal-agent-badges > .setup-modal-agent-badge')].map((b) => b.textContent);
+  await withPicker({ value: { ...VALUE, piModels: [GLM, { ...IMAGE, apiKey: '' }, keyless] } }, async ({ $, window, change }) => {
+    assert.deepEqual(texts(card($, 'pi', 0)), []);
+    assert.deepEqual(texts(card($, 'pi', 1)), [LOCALES.en['agentSelect.purposeImage'], 'API key missing']);
+    assert.deepEqual(texts(card($, 'pi', 2)), ['API key missing']);
+    assert.equal(card($, 'pi', 2).querySelector('.setup-modal-agent-badge').title, LOCALES.en['agentSelect.keyMissingHint']);
+    change(card($, 'pi', 2).querySelector('.sma-cb'), { checked: false });
+    assert.ok(card($, 'pi', 2).classList.contains('is-off'));
+    assert.deepEqual(texts(card($, 'pi', 2)), ['API key missing'], 'a switched-off row still shows it');
+
+    card($, 'pi', 2).querySelector('.sma-pi-edit').click();
+    const key = $('.sma-pi-key');
+    key.value = 'sk-or-new';
+    key.dispatchEvent(new window.Event('input', { bubbles: true }));
+    $('.sma-pi-form-save').click();
+    assert.deepEqual(texts(card($, 'pi', 2)), [], 'the key was added');
+  });
+});
+
 test('all unavailable: the same header row (hint | Re-Check), one `<name> · <status>` row per agent, install commands as code', async () => {
   const agents = [
     { id: 'claude', label: 'Claude Code', available: false, reason: 'claude not found' },
@@ -267,11 +289,14 @@ test('styles: five shared columns, each card a subgrid; cells pinned to their co
   for (const [selector, column] of [
     ['.setup-modal-agent-card > .sma-cb', '1'],
     ['.setup-modal-agent-ident', '2'],
-    ['.setup-modal-agent-card > .setup-modal-agent-badge', '3'],
+    ['.setup-modal-agent-card > .setup-modal-agent-badges', '3'],
     ['.setup-modal-agent-actions', '4'],
     ['.setup-modal-agent-card > .setup-modal-agent-default-wrap', '5'],
     ['.setup-modal-agent-card > .setup-modal-agent-detail', '2 / -1'],
   ]) assert.match(block(selector), new RegExp(`grid-column:\\s*${column.replace('/', '\\/')};`), selector);
+  // Two badges never widen the shared column, and in a narrow window they go under the name.
+  assert.match(block('.setup-modal-agent-card > .setup-modal-agent-badges'), /flex-direction:\s*column;/);
+  assert.match(CSS, /@media \(max-width: 700px\) \{\s*\.setup-modal-agent-card > \.setup-modal-agent-badges \{\s*grid-column: 2 \/ -1;\s*grid-row: 2;/);
 });
 
 test('styles: off and unavailable cards keep their text at full strength — no whole-card opacity or dead pointer', () => {

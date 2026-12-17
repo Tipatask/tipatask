@@ -19,9 +19,11 @@ import { Window } from 'happy-dom';
 // tick once proposals wait unseen, never both — is covered the same ways: template.html's
 // syncLeftNavPanel() run from source over the real item markup, then source scans and palette
 // arithmetic for what styles.css paints. (TPT9667) The tick is the shape of a ready session's
-// tick on its row and its tab header (session-tick.js, an SVG on the icon's corner), not a dot,
-// and the burger menu's Create row has the same two marks in place of the ⟳ and ✓ text glyphs
-// (template.html's mobileCreateItemHtml(), run from source too).
+// tick on its row and its tab header (session-tick.js, an SVG), not a dot, and the burger menu's
+// Create row has the same two marks in place of the ⟳ and ✓ text glyphs (template.html's
+// mobileCreateItemHtml(), run from source too). (TPT9700) On the left menu's item the tick is
+// centred over the + icon, layered above it, while the + is dimmed: styles.css's geometry and
+// dimming are source scans, and the palette arithmetic covers the dimmed + as well.
 // (TPT9600) The session rows under New Objective — one per objective session that is not saved
 // yet — are covered on the same four layers: the rows themselves in happy-dom (what each shows,
 // the keys, a pick, a row that goes), template.html's getObjectiveSessions() and a row's pick
@@ -1812,6 +1814,11 @@ test('the Create item shows one mark at a time: the arc while a turn runs, the t
   assert.equal(tick.firstElementChild.outerHTML, reference.firstElementChild.outerHTML, 'the shared tick, not a copy of it');
   assert.equal(tick.querySelector('svg.session-tick polyline') !== null, true);
   assert.equal(tick.querySelector('circle, ellipse, rect, path') === null, true, 'no circle or disc under it');
+  // (TPT9700) `.left-nav-icon > svg`, which styles.css dims behind the tick, reaches the + alone: the
+  // tick's own svg sits inside its span, one level deeper, so the dimming never touches the tick
+  const direct = [...icon().children].filter(el => el.tagName.toLowerCase() === 'svg');
+  assert.equal(direct.length === 1 && direct[0] === plus, true, 'the + is the one svg directly in the icon box');
+  assert.equal(tick.parentElement === icon() && tick.firstElementChild.parentElement === tick, true, 'the tick\'s svg is in its span, the span in the icon box');
   // every combination the page passes, and the one it cannot (a turn running with proposals unseen)
   for (const modalOpen of [false, true]) {
     for (const streaming of [false, true]) {
@@ -1866,6 +1873,47 @@ test('a turn that starts takes the tick away; the tick comes back only once the 
   assert.equal(seen(), 'tick');
 });
 
+// (TPT9700) The box an absolutely positioned badge takes inside a `size`px icon box, read from its
+// declarations: its offset from each edge of the icon box (`inset` in its one to four value forms,
+// or `top` / `right` / `bottom` / `left`) and no width or height of its own — the badge is the icon
+// box grown by its offsets. Returns the offsets, the box's size and its centre in the icon box's
+// coordinates, so a corner placement and a centred one tell apart by arithmetic.
+function badgeBox(declarations, size) {
+  const px = (value) => {
+    const m = /^(-?\d+(?:\.\d+)?)(?:px)?$/.exec(value.trim());
+    assert.ok(m, `expected a px length, got "${value.trim()}"`);
+    return Number(m[1]);
+  };
+  const edge = {};
+  for (const [, prop, value] of declarations.matchAll(/(?:^|[\s;])(inset|top|right|bottom|left|width|height)\s*:\s*([^;]+);/g)) {
+    assert.equal(prop === 'width' || prop === 'height', false, `the badge takes its size from its offsets, not from a ${prop}`);
+    if (prop !== 'inset') { edge[prop] = px(value); continue; }
+    const v = value.trim().split(/\s+/).map(px);
+    const [top, right = top, bottom = top, left = right] = v.length === 2 ? [v[0], v[1], v[0], v[1]] : v;
+    Object.assign(edge, { top, right, bottom, left });
+  }
+  for (const side of ['top', 'right', 'bottom', 'left']) assert.equal(typeof edge[side], 'number', `the badge is offset from the ${side} edge`);
+  return {
+    ...edge,
+    width: size - edge.left - edge.right,
+    height: size - edge.top - edge.bottom,
+    cx: (edge.left + size - edge.right) / 2,
+    cy: (edge.top + size - edge.bottom) / 2,
+  };
+}
+
+// The `@media … { … }` block that opens at `text[from]`, braces balanced.
+function mediaBlock(text, prelude, from = 0) {
+  const start = text.indexOf(prelude, from);
+  assert.ok(start >= 0, `${prelude} not found`);
+  let depth = 0;
+  for (let i = text.indexOf('{', start); i < text.length; i++) {
+    if (text[i] === '{') depth++;
+    else if (text[i] === '}' && --depth === 0) return text.slice(start, i + 1);
+  }
+  throw new Error(`${prelude} is not closed`);
+}
+
 test('template.html and styles.css: the running marks and the tick are never set, or painted, together', () => {
   const nav = extractFunctionBody(templateSrc, 'syncLeftNavPanel');
   // the item's three mark classes are each written once, from conditions that exclude each other
@@ -1893,25 +1941,57 @@ test('template.html and styles.css: the running marks and the tick are never set
     .flatMap(m => m[1].split(',').map(s => s.trim()))
     .filter(s => s.includes('.left-nav-btn--primary'));
   const tick = '.left-nav-btn--primary.ready:not(.loading):not(.running) .left-nav-ready-tick';
+  // (TPT9700) the + under the tick is dimmed behind the tick's own gate: the same selector, one level down
+  const dimmed = tick.replace('.left-nav-ready-tick', '.left-nav-icon > svg');
   const arc = '.left-nav-btn--primary.loading .left-nav-icon::after';
   const painted = selectors.filter(s => /\.left-nav-icon(?:::before|::after)?$/.test(s) || /\.(?:ready|running)\b/.test(s));
-  assert.deepEqual([...new Set(painted)].sort(), [arc, '.left-nav-btn--primary.running', tick].sort(),
-    'the arc, the running label and the tick are the only marks on the Create item: no dot is left on ::before');
+  assert.deepEqual([...new Set(painted)].sort(), [arc, '.left-nav-btn--primary.running', tick, dimmed].sort(),
+    'the arc, the running label, the tick and the + it dims are the only marks on the Create item: no dot is left on ::before');
   assert.match(rule(arc), /border-top-color: var\(--c-primary-border\);/);
   // the tick: hidden by default, shown only by the one selector above, in the session tick's colour
   assert.match(rule('.left-nav-ready-tick'), /display: none;/, 'hidden unless the item is ready');
   const shown = rule(tick);
   assert.match(shown, /display: block;/);
   assert.match(shown, /color: var\(--c-success\);/);
-  assert.match(shown, /position: absolute;\s*top: -3px;\s*right: -3\.5px;\s*width: 12px;\s*height: 12px;/, 'on the icon\'s corner, out of the + arms\' way');
   assert.match(shown, /animation: left-nav-ready-in 0\.2s ease-out;/);
   assert.equal(/background|box-shadow|border/.test(shown), false, 'a tick, not a disc and a ring');
+  // (TPT9700) centred on the + icon's own box and layered above the +, not parked on a corner of it:
+  // the badge is the 20px icon box grown by the same offset on every side, so both centres are one point
+  const iconBox = rule('.left-nav-icon');
+  assert.match(iconBox, /width: 20px;\s*height: 20px;\s*position: relative;/, 'the 20px box both marks are drawn on');
+  assert.match(shown, /position: absolute;/);
+  const badge = badgeBox(shown, 20);
+  assert.deepEqual([badge.cx, badge.cy], [10, 10], 'the tick\'s centre is the + icon\'s centre');
+  assert.equal(badge.top === badge.right && badge.right === badge.bottom && badge.bottom === badge.left, true, 'the same offset on every side');
+  assert.equal(badge.width >= 20, true, `at least as big as the + icon's box, to read as the main mark: ${badge.width}px`);
+  assert.equal(badge.width <= badgeBox(rule(arc), 20).width, true, `no wider than the spinner arc it takes over from, so clear of the label and the rail's edge: ${badge.width}px`);
+  assert.match(shown, /z-index: 1;/, 'above the + (which sets no z-index), whatever the markup order');
+  assert.equal(/(?:^|[\s;])(?:transform|translate|margin)\s*:/.test(shown), false, 'centred by its box: no offset arithmetic, and `transform` belongs to the pop-in\'s scale');
+  // one placement for every state of the menu: the expanded menu, the collapsed rail and a narrow window share it
+  const placed = [...rules.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .filter(([, selector, body]) => selector.includes('.left-nav-ready-tick') && /(?:^|[\s;])(?:inset|top|right|bottom|left)\s*:/.test(body))
+    .map(([, selector]) => selector.trim());
+  assert.deepEqual(placed, [tick], 'the tick is placed by one rule, with no per-state override');
   assert.match(rule('.left-nav-ready-tick .session-tick'), /width: 100%;\s*height: 100%;/, 'sized by the badge: `.left-nav-icon svg` would make it the icon\'s 20px');
   assert.match(rule('.left-nav-icon'), /position: relative;/, 'both marks are drawn on the icon\'s own box');
+  // (TPT9700) the + beneath is grayed out a little, only while the tick shows: opacity, never hidden,
+  // set in one place behind the tick's own gate, so an idle, running or open item keeps it at full strength
+  const dim = Number(/opacity: ([\d.]+);/.exec(rule(dimmed))?.[1]);
+  assert.equal(dim >= 0.5 && dim < 1, true, `grayed out a little, not hidden: opacity ${dim}`);
+  const dimming = [...rules.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .filter(([, selector, body]) => selector.includes('.left-nav-icon > svg') && /(?:^|[\s;])opacity\s*:/.test(body))
+    .map(([, selector]) => selector.trim());
+  assert.deepEqual(dimming, [dimmed], 'the + is dimmed in one rule, and only behind the tick\'s gate');
+  assert.match(rules, /\.left-nav-btn--primary \.left-nav-icon > svg \{ transition: opacity 0\.2s ease-out; \}/, 'the + eases with the tick\'s pop-in');
   assert.match(rules, /@keyframes left-nav-ready-in \{\s*from \{ opacity: 0; transform: scale\(0\.4\); \}\s*\}/);
-  assert.match(rules, /@media \(prefers-reduced-motion: reduce\) \{\s*\.left-nav-btn--primary\.loading \.left-nav-icon::after \{ animation-duration: 2\.4s; \}\s*\.left-nav-btn--primary\.ready:not\(\.loading\):not\(\.running\) \.left-nav-ready-tick \{ animation: none; \}/);
+  assert.match(rules, /@media \(prefers-reduced-motion: reduce\) \{\s*\.left-nav-btn--primary\.loading \.left-nav-icon::after \{ animation-duration: 2\.4s; \}\s*\.left-nav-btn--primary\.ready:not\(\.loading\):not\(\.running\) \.left-nav-ready-tick \{ animation: none; \}\s*\.left-nav-btn--primary \.left-nav-icon > svg \{ transition: none; \}\s*\}/);
   // forced colours: the tick keeps a colour of its own, and the arc stays an arc
   assert.match(rules, /@media \(forced-colors: active\) \{\s*\.left-nav-btn--primary\.loading \.left-nav-icon::after \{\s*forced-color-adjust: none;\s*border-color: transparent;\s*border-top-color: Highlight;\s*\}\s*\.left-nav-btn--primary\.ready:not\(\.loading\):not\(\.running\) \.left-nav-ready-tick \{\s*forced-color-adjust: none;\s*color: Highlight;/);
+  // …and they leave the dimmed + alone: opacity is not a forced colour
+  const forced = [...rules.matchAll(/@media \(forced-colors: active\) \{/g)]
+    .map(m => mediaBlock(rules, m[0], m.index)).filter(media => media.includes('.left-nav-ready-tick'));
+  assert.equal(forced.length, 1, 'one forced-colours block carries the Create item\'s marks');
+  assert.equal(forced[0].includes('.left-nav-icon > svg'), false, 'forced colours leave the + as dimmed as it is');
   const block = css.slice(css.indexOf('/* (TPT9435) The Create item shows one activity mark'), css.indexOf('.left-nav-chevron {'));
   assert.ok(block.length > 0);
   assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(block.replace(/\/\*[\s\S]*?\*\//g, '')), false, 'no hard-coded hex colours');
@@ -2689,6 +2769,35 @@ test('the Create item\'s arc and tick clear 3:1 on every ground they sit on, in 
   // the colours the arithmetic is done for: the tick is --c-success on the card or the hover tint
   assert.match(rule('.left-nav-btn--primary.ready:not(.loading):not(.running) .left-nav-ready-tick'), /color: var\(--c-success\);/);
   assert.match(block(':root'), /--left-nav-btn-state-bg: var\(--c-primary-light\);/);
+});
+
+// (TPT9700) The + a ready tick sits over is grayed out, not taken away: it stays readable behind the
+// green mark. At the opacity styles.css gives it, the + — --c-text-muted at rest, --c-text hovered —
+// blended toward the ground it sits on keeps at least 2:1 against the card and the hover tint, in
+// every palette. (Not 3:1, as the tick and the arc must: the + names no state — the label and the
+// item's accessible name do — and at full strength it is only 3.6:1 to 5.4:1 in the palettes.)
+test('the Create item\'s dimmed + stays visible behind the tick: at least 2:1 on the card and the hover tint, in every palette', () => {
+  const dim = Number(/opacity: ([\d.]+);/.exec(rule('.left-nav-btn--primary.ready:not(.loading):not(.running) .left-nav-icon > svg'))?.[1]);
+  assert.equal(dim > 0 && dim < 1, true, `the + is dimmed: opacity ${dim}`);
+  // the colours the arithmetic is done for: the + is the item's text colour, muted at rest and full on hover or focus
+  assert.match(rule('.left-nav-btn'), /color: var\(--c-text-muted\);/);
+  assert.match(/\.left-nav-btn:hover,\s*\.left-nav-btn:focus \{([^}]*)\}/.exec(css)?.[1] ?? '', /color: var\(--c-text\);/);
+  assert.match(block(':root'), /--left-nav-btn-state-bg: var\(--c-primary-light\);/);
+  const { palettes } = paletteSet();
+  let checked = 0;
+  for (const { id, values } of palettes) {
+    const card = rgb(values['--c-bg-card']);
+    const grounds = { card, 'hover tint': over(values['--c-primary-light'], card) };
+    const pluses = { 'at rest (--c-text-muted)': rgb(values['--c-text-muted']), 'hovered (--c-text)': rgb(values['--c-text']) };
+    for (const [ground, bg] of Object.entries(grounds)) {
+      for (const [state, ink] of Object.entries(pluses)) {
+        const ratio = contrast(mix(ink, bg, dim * 100), bg);
+        assert.ok(ratio >= 2, `${id}: the dimmed + ${state} on ${ground} is ${ratio.toFixed(2)}:1; expected at least 2:1`);
+        checked++;
+      }
+    }
+  }
+  assert.equal(checked, palettes.length * 4, 'every palette, ground and state was checked');
 });
 
 // (TPT9667) The burger menu's marks are graphics too: the spinner arc (--c-primary-border) and the

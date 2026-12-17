@@ -1339,17 +1339,25 @@ function boardCardsById(root) {
   return byId;
 }
 
+// The same cards by lowercased task key, for the lookups that match keys case-insensitively as the
+// saved chain keys do; two ids differing only in case share one entry, the first in document order.
+function boardCardsByKey(root) {
+  const byKey = new Map();
+  for (const [id, card] of boardCardsById(root)) {
+    const key = id.toLowerCase();
+    if (!byKey.has(key)) byKey.set(key, card);
+  }
+  return byKey;
+}
+
 // (TPT9660) The ids of every rendered card in `taskId`'s dependency chain, `taskId` included when
 // it has a card: the chain chain-colors.js saved (chainMembersOf(), which links cards through
 // tasks the board does not show) together with the links the rendered cards hold
 // (getFullDependencyChain(), for a chain not colored yet). Saved keys are lowercased, so cards
-// match case-insensitively; the ids returned are the cards' own data-id values.
+// match case-insensitively; the ids returned are the cards' own data-id values. The Highlight
+// actions ring this whole set; hover and the pinned click ring only directDependencyCardIds().
 export function chainCardIds(taskId, root = document.getElementById('app')) {
-  const cardsByKey = new Map();
-  for (const [id, card] of boardCardsById(root)) {
-    const key = id.toLowerCase();
-    if (!cardsByKey.has(key)) cardsByKey.set(key, card);
-  }
+  const cardsByKey = boardCardsByKey(root);
   const keys = new Set(chainMembersOf(taskId));
   keys.add(String(taskId).toLowerCase());
   for (const id of getFullDependencyChain(taskId)) keys.add(String(id).toLowerCase());
@@ -1357,6 +1365,38 @@ export function chainCardIds(taskId, root = document.getElementById('app')) {
   for (const key of keys) {
     const card = cardsByKey.get(key);
     if (card) ids.add(card.dataset.id);
+  }
+  return ids;
+}
+
+// (TPT9694) The dependency keys a rendered card stores in data-deps, lowercased as the saved chain
+// keys are. A value that is not a JSON array of keys (a damaged attribute) holds none.
+function cardDependencyKeys(card) {
+  let deps;
+  try { deps = JSON.parse(card.dataset.deps || '[]'); } catch { return []; }
+  return Array.isArray(deps) ? deps.map(dep => String(dep).toLowerCase()) : [];
+}
+
+// (TPT9694) The ids of the rendered cards one dependency step from `taskId`, `taskId`'s own card
+// included when it has one: the tasks it depends on (the keys in its data-deps) and the tasks that
+// depend on it (every card whose data-deps names it). One step each way, read from the cards alone:
+// a task that only shares a dependency with `taskId`, and a task linked to it through a task the
+// board does not show, are not reached — the chain colors and Highlight Related still see those
+// (chainCardIds()). Keys match case-insensitively; the ids returned are the cards' own data-id values.
+export function directDependencyCardIds(taskId, root = document.getElementById('app')) {
+  const cardsByKey = boardCardsByKey(root);
+  const taskKey = String(taskId).toLowerCase();
+  const ids = new Set();
+  const own = cardsByKey.get(taskKey);
+  if (own) {
+    ids.add(own.dataset.id);
+    for (const key of cardDependencyKeys(own)) {
+      const dependency = cardsByKey.get(key);
+      if (dependency) ids.add(dependency.dataset.id);
+    }
+  }
+  for (const card of cardsByKey.values()) {
+    if (cardDependencyKeys(card).includes(taskKey)) ids.add(card.dataset.id);
   }
   return ids;
 }
@@ -1380,15 +1420,16 @@ function ringCard(el, color, shadowValue) {
   el.style.setProperty('--chain-hl-color', color);
 }
 
-// (TPT9660) Hover and the pinned card click: rings every rendered card of the card's dependency
-// chain, upstream and downstream, in the chain's saved color. Returns the ids it ringed.
+// (TPT9694) Hover and the pinned card click: rings the card, the tasks it directly depends on and
+// the tasks that directly depend on it (directDependencyCardIds()), in the color of the card's own
+// chain (TPT9660). Returns the ids it ringed.
 export function highlightCardAndDeps(id) {
   const appEl = document.getElementById('app');
   const cardsById = boardCardsById(appEl);
   if (!cardsById.has(String(id))) return new Set();
   const color = chainRingColor(id);
   const shadowValue = ringShadow(color);
-  const ids = chainCardIds(id, appEl);
+  const ids = directDependencyCardIds(id, appEl);
   for (const ringId of ids) ringCard(cardsById.get(ringId), color, shadowValue);
   return ids;
 }
@@ -2830,7 +2871,7 @@ export function setupCardInteractions(appEl) {
           expandCard(card, 'pinned');
           const focusBtn = card.querySelector('.btn-focus-card');
           if (focusBtn) focusBtn.classList.add('active');
-          // (TPT9660) Opens the folded sprints holding any card of the chain.
+          // (TPT9694) Opens the folded sprints holding any ringed card.
           const cardsById = boardCardsById(appEl);
           for (const depId of ringedIds) {
             const depCard = depId === id ? null : cardsById.get(depId);

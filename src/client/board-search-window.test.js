@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import { computeTierWindow } from './sprint-tier-visibility.js';
+import { objectiveListRows } from './board-count-domain.js';
 
 const template = readFileSync(new URL('./template.html', import.meta.url), 'utf8');
 const boardSource = readFileSync(new URL('./task-board.js', import.meta.url), 'utf8');
@@ -79,19 +80,24 @@ function objectiveBoard(overrides = {}) {
   const state = {
     searchQuery: '', boardWindow: { floor: 365, has_older: true, extended: 0 },
     subtaskStack: [], sprintWindowExtend: 0, assigneeScope: 'me', allStepsLoaded: false,
-    objectiveFilter: new Set(), objectiveRows: null, sprints: [], tagDescriptions: new Map(),
+    objectiveFilter: new Set(), objectiveRowsFor: null, sprints: [], tagDescriptions: new Map(),
+    taskPermissionModeById: new Map(), taskCategoryById: new Map(), taskAssigneeById: new Map(),
     ...overrides,
   };
   const fetched = [];
-  const gate = { fail: false, release: null };
+  // release: hold ONE fetch until the test calls gate.release(); hold/held: hold every fetch and
+  // collect each resolver, so two loads can be in flight at once; tasks: the rows the next fetch
+  // answers (the project as the server has it at that moment).
+  const gate = { fail: false, release: null, hold: false, held: [], tasks: null };
   const sandbox = {
-    state, window: {}, BOARD_TASK_CACHE_LIMIT: 24,
+    state, window: {}, BOARD_TASK_CACHE_LIMIT: 24, objectiveListRows,
     fetchBoardSnapshot: async (context) => {
       fetched.push(JSON.parse(JSON.stringify(context)));
       if (gate.release) await new Promise(resolve => { gate.release = resolve; });
+      if (gate.hold) await new Promise(resolve => { gate.held.push(resolve); });
       if (gate.fail) throw new Error('offline');
       return {
-        tasks: [
+        tasks: gate.tasks || [
           { id: 'OBJ', dbId: 1, hasChildren: true, priority: 3, title: 'Objective' },
           { id: 'OLD', dbId: 2, parentDbId: 1, priority: 1, title: 'Old sprint task' },
           { id: 'PLACEHOLDER', dbId: 3, isReservation: true, priority: 3, title: 'New task' },
@@ -108,14 +114,21 @@ function objectiveBoard(overrides = {}) {
     section('function _boardSnapshotFingerprint(snapshot) {', '// Adopt the response'),
     section('function _applyBoardWindow(win, fullWindow = false)', '// Rebuild breadcrumbs'),
     section('function _rememberBoardSnapshot(', 'function clearBoardTaskCache()'),
+    section('function patchCachedBoardTasks(updates) {', 'function reconcileBoardTaskStatuses('),
     `globalThis.boardApi = {
       context: _boardTaskCacheContext, hash: _boardTaskFilterHash, apply: _applyBoardWindow,
       ensure: ensureObjectiveRows, rowsFor: _objectiveRowsFor, invalidate: invalidateBoardTaskCache,
+      stale: staleBoardTaskCache, patch: patchCachedBoardTasks,
       cached: () => [..._boardTaskCache.keys()],
+      entries: () => JSON.stringify([..._boardTaskCache.values()].map(e => ({ storedAt: e.storedAt, ids: e.tasks.map(t => t.id) }))),
     };`,
   ].join('\n'), sandbox);
   // Arrays built inside the vm carry its Array prototype; hand the test main-realm copies.
-  const api = { ...sandbox.boardApi, cached: () => Array.from(sandbox.boardApi.cached()) };
+  const api = {
+    ...sandbox.boardApi,
+    cached: () => Array.from(sandbox.boardApi.cached()),
+    entries: () => JSON.parse(sandbox.boardApi.entries()),
+  };
   return { state, api, fetched, gate };
 }
 
@@ -176,7 +189,8 @@ test('opening the dropdown loads the full-window snapshot once, under the key a 
   assert.deepEqual(api.cached(), [api.hash(api.context())]);
   state.objectiveFilter.clear();
   const rows = api.rowsFor(visible);
-  assert.deepEqual(Array.from(rows, t => t.id), ['OBJ', 'OLD'], 'the older sprint is listed; the reservation placeholder is not');
+  assert.deepEqual(Array.from(rows, t => t.id), ['OBJ', 'OLD', 'NEWER'],
+    'the older sprint is listed beside the board\'s own row the snapshot lacks; the reservation placeholder is not');
   assert.equal(api.ensure(), null, 'nothing more to load once cached');
   assert.equal(fetched.length, 1);
 });
@@ -212,11 +226,97 @@ test('a failed load is forgotten so the next opening retries, and an invalidatio
 
   api.invalidate();
   assert.deepEqual(api.cached(), []);
-  assert.equal(state.objectiveRows, null);
+  const board = [{ id: 'NEWER', dbId: 9, priority: 8, title: 'Newer task' }];
+  assert.equal(api.rowsFor(board), board, 'with nothing cached the dropdown lists the board rows');
+  assert.equal(typeof state.objectiveRowsFor, 'function', 'the hook task-board.js reads is installed');
   gate.release = true; // hold the next fetch until released below
   const pending = api.ensure();
   api.invalidate();
   gate.release();
   await pending;
   assert.deepEqual(api.cached(), [], 'a snapshot that began before the invalidation is dropped');
+});
+
+// ── (TPT9699) The dropdown's rows after the snapshot was cached ──
+// The snapshot is a picture of the project at its load. A task created later reaches the board's own
+// rows, and a soft invalidation (staleBoardTaskCache()) keeps the snapshot while marking it stale.
+const ids = rows => Array.from(rows, t => t.id);
+const parent = (id, dbId, priority) => ({ id, dbId, hasChildren: true, isObjective: true, priority, title: `Parent ${id}` });
+const child = (id, dbId, parentDbId, priority) => ({ id, dbId, parentDbId, priority, title: `Subtask ${id}` });
+
+test('a parent batch created after the snapshot was cached is listed at once, without waiting for a load', async () => {
+  const { api, fetched } = objectiveBoard();
+  await api.ensure();
+  api.stale(); // the batch's task:created event
+  // The board's forced reload fetched the batch: a parent and three subtasks the snapshot lacks.
+  const board = [
+    { id: 'NEWER', dbId: 9, priority: 8, title: 'Newer task' },
+    parent('NEW-OBJ', 20, 9), child('NEW-A', 21, 20, 9), child('NEW-B', 22, 20, 9), child('NEW-C', 23, 20, 10),
+  ];
+  assert.deepEqual(ids(api.rowsFor(board)), ['OBJ', 'OLD', 'NEWER', 'NEW-OBJ', 'NEW-A', 'NEW-B', 'NEW-C'],
+    'the snapshot first, then every board row it lacks; the reservation placeholder is never a row');
+  assert.equal(fetched.length, 1, 'listing the rows costs no fetch');
+});
+
+test('a snapshot an event marked stale is loaded again on the next opening, and a fresh one is not', async () => {
+  const { api, fetched, gate } = objectiveBoard();
+  await api.ensure();
+  assert.equal(api.ensure(), null, 'a fresh snapshot needs no load');
+  api.stale();
+  assert.deepEqual(api.entries().map(e => e.storedAt), [0], 'the stale snapshot stays cached, marked by storedAt 0');
+  // The server now holds an objective created elsewhere, in a sprint the windowed board never fetched.
+  gate.tasks = [
+    { id: 'OBJ', dbId: 1, hasChildren: true, priority: 3, title: 'Objective' },
+    { id: 'OLD', dbId: 2, parentDbId: 1, priority: 1, title: 'Old sprint task' },
+    parent('ELSEWHERE', 30, 1), child('ELSEWHERE-A', 31, 30, 1),
+  ];
+  const board = [{ id: 'NEWER', dbId: 9, priority: 8, title: 'Newer task' }];
+  assert.deepEqual(ids(api.rowsFor(board)), ['OBJ', 'OLD', 'NEWER'], 'until it lands the list is the stale snapshot and the board rows');
+  const reload = api.ensure();
+  assert.ok(reload, 'a stale snapshot is loaded again');
+  assert.equal(api.ensure(), reload, 'a second opening joins that load');
+  await reload;
+  assert.equal(fetched.length, 2);
+  assert.deepEqual(api.entries().map(e => e.storedAt !== 0), [true], 'the snapshot is current again, in the same cache slot');
+  assert.deepEqual(ids(api.rowsFor(board)), ['OBJ', 'OLD', 'ELSEWHERE', 'ELSEWHERE-A', 'NEWER']);
+  assert.equal(api.ensure(), null, 'nothing more to load');
+  assert.equal(fetched.length, 2);
+});
+
+test('an opening after an invalidation starts its own load: one that began before it would be dropped, not cached', async () => {
+  const { api, fetched, gate } = objectiveBoard();
+  gate.hold = true;
+  const doomed = api.ensure();
+  api.stale(); // a structural event while the first load is in flight
+  const current = api.ensure();
+  assert.notEqual(current, doomed, 'the load that began before the event is not joined');
+  assert.equal(fetched.length, 2);
+  const joined = api.ensure();
+  assert.equal(joined, current, 'a load that began after the event is');
+  gate.tasks = [{ id: 'ONLY-CURRENT', dbId: 7, priority: 1, title: 'Only the current load' }];
+  while (gate.held.length > 0) gate.held.shift()();
+  await Promise.all([doomed, current]);
+  assert.deepEqual(api.entries().map(e => e.ids), [['ONLY-CURRENT']], 'the cache holds the current load alone');
+  assert.deepEqual(api.entries().map(e => e.storedAt !== 0), [true]);
+});
+
+test('a task an event patched in the cached snapshot is listed as patched, with no render and no load', async () => {
+  const { api, fetched } = objectiveBoard();
+  await api.ensure();
+  // task:updated moved OLD under another parent and renamed it.
+  api.patch(new Map([['OLD', { id: 'OLD', parentDbId: 5, title: 'Renamed' }]]));
+  const old = Array.from(api.rowsFor([])).find(t => t.id === 'OLD');
+  assert.equal(old.parentDbId, 5);
+  assert.equal(old.title, 'Renamed');
+  assert.equal(api.ensure(), null, 'an in-place patch is authoritative: the snapshot is still current');
+  assert.equal(fetched.length, 1);
+});
+
+test('a row the snapshot and the board both hold is listed once, as the snapshot has it', async () => {
+  const { api } = objectiveBoard();
+  await api.ensure();
+  const board = [{ id: 'OLD', dbId: 2, parentDbId: 99, priority: 1, title: 'Board copy' }, { id: 'NEWER', dbId: 9, priority: 8, title: 'Newer task' }];
+  const rows = Array.from(api.rowsFor(board));
+  assert.deepEqual(ids(rows), ['OBJ', 'OLD', 'NEWER']);
+  assert.equal(rows.find(t => t.id === 'OLD').title, 'Old sprint task', 'events patch the snapshot\'s copy in place');
 });

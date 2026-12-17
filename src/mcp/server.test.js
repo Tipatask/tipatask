@@ -81,7 +81,9 @@ function zodForHarness() {
   return chain;
 }
 
-function createTaskHarness({ liveById = {}, created = { id: 'TPT9005' } } = {}) {
+const { resolveParentLink } = require('./parent-link');
+
+function createTaskHarness({ liveById = {}, created = { id: 'TPT9005' }, tasks = [] } = {}) {
   const start = source.indexOf('  // ── create_task ──');
   const end = source.indexOf('  // ── purge_stale_reservations ──', start);
   assert.ok(start >= 0 && end > start, 'create_task + reserve_task_keys registration block must exist');
@@ -105,7 +107,7 @@ function createTaskHarness({ liveById = {}, created = { id: 'TPT9005' } } = {}) 
     ensureKbSynced() {},
     ensureBackend: async () => {},
     backend,
-    taskCache: { getTasks: async () => [], invalidate() {} },
+    taskCache: { getTasks: async () => tasks, invalidate() {} },
     fetchStatusContext: async () => ({
       names: ['pending', 'in_progress', 'on_fire', 'completed', 'canceled'],
       roles: { start: 'pending', in_progress: 'in_progress' },
@@ -115,6 +117,7 @@ function createTaskHarness({ liveById = {}, created = { id: 'TPT9005' } } = {}) 
     applyDependencyFloor: ({ priority }) => ({ priority, bumped: false }),
     isValidTaskKey,
     isReservationPlaceholder,
+    resolveParentLink,
     z: zodForHarness(),
     process: { env: {}, stderr: { write() {} } },
     console: { error() {}, warn() {}, log() {} },
@@ -187,4 +190,108 @@ test('create_task refuses a reserved key whose placeholder is already finalized 
   const gone = await createTask({ ...CREATE_ARGS, task_key: 'TPT9101' });
   assert.equal(gone.isError, true, 'getTask returned null for the purged row');
   assert.equal(calls.create.length + calls.update.length, 0);
+});
+
+// ── parent_key / is_objective (create_task, update_task) ──
+// A family fixture: TPT1 > TPT2 > TPT3, TPT4 a reservation placeholder, TPT5 unrelated.
+const FAMILY = [
+  { id: 'TPT1', dbId: 1, parentDbId: null, isReservation: false },
+  { id: 'TPT2', dbId: 2, parentDbId: 1, isReservation: false },
+  { id: 'TPT3', dbId: 3, parentDbId: 2, isReservation: false },
+  { id: 'TPT4', dbId: 4, parentDbId: null, isReservation: true, title: 'New task', description: RESERVED_PLACEHOLDER_DESCRIPTION, status: 'pending' },
+  { id: 'TPT5', dbId: 5, parentDbId: null, isReservation: false },
+];
+const familyById = Object.fromEntries(FAMILY.map(t => [t.id, t]));
+
+function updateTaskHarness() {
+  const start = source.indexOf('  // ── update_task ──');
+  const end = source.indexOf('  // ── create_task ──', start);
+  assert.ok(start >= 0 && end > start, 'update_task registration block must exist');
+  const normalizeSrc = source.match(/function normalizeTaskKey\(raw\) \{[\s\S]*?\n\}\n/);
+  const tools = new Map();
+  const updates = [];
+  vm.runInNewContext(normalizeSrc[0] + source.slice(start, end), {
+    server: { tool: (name, _description, _schema, handler) => tools.set(name, handler) },
+    ensureKbSynced() {},
+    ensureBackend: async () => {},
+    backend: {
+      async getTask(id) { return familyById[id] ?? null; },
+      async updateTask(id, fields) { updates.push({ id, fields }); return { id, ...fields }; },
+    },
+    taskCache: { getTasks: async () => FAMILY, getTask: async (_b, id) => familyById[id] ?? null, invalidate() {} },
+    fetchStatusContext: async () => ({ names: ['pending'], roles: {}, active: new Set(['pending']) }),
+    shouldDefaultPriorityOnFinalize: () => false,
+    resolveCreatePriority: () => ({ priority: 1 }),
+    resolveDepAwareUpdate: () => ({ bumped: false }),
+    isReservationPlaceholder,
+    resolveParentLink,
+    z: zodForHarness(),
+    process: { env: {}, stderr: { write() {} } },
+    console: { error() {}, warn() {}, log() {} },
+    projectId: 2,
+    projectScopeNote: '',
+  });
+  return { updateTask: tools.get('update_task'), updates };
+}
+
+test('create_task and update_task declare parent_key and is_objective', () => {
+  for (const [from, to] of [['  // ── update_task ──', '  // ── create_task ──'], ['  // ── create_task ──', '  // ── reserve_task_keys ──']]) {
+    const block = source.slice(source.indexOf(from), source.indexOf(to));
+    assert.match(block, /\n\s+parent_key: z\.string\(\)/, from);
+    assert.match(block, /\n\s+is_objective: z\.boolean\(\)\.optional\(\)/, from);
+  }
+  assert.match(source.slice(source.indexOf('  // ── update_task ──')), /parent_key: z\.string\(\)\.nullable\(\)\.optional\(\)/);
+});
+
+test('create_task saves an objective and links a child to its parent key', async () => {
+  const { createTask, calls } = createTaskHarness({ liveById: familyById, tasks: FAMILY });
+  assert.equal((await createTask({ ...CREATE_ARGS, is_objective: true })).isError, undefined);
+  assert.equal(calls.create[0].isObjective, true);
+  assert.equal((await createTask({ ...CREATE_ARGS, parent_key: ' tpt2 ' })).isError, undefined);
+  assert.equal(calls.create[1].parentId, 'TPT2');
+  assert.equal('isObjective' in calls.create[1], false, 'an omitted is_objective is left to the API default');
+});
+
+test('create_task refuses missing, reservation and descendant parents before writing', async () => {
+  const { createTask, reserveKeys, calls } = createTaskHarness({ liveById: familyById, tasks: FAMILY });
+  for (const [parentKey, message] of [['TPT99', /existing task in this project/], ['TPT4', /reservation placeholder/]]) {
+    const reply = await createTask({ ...CREATE_ARGS, parent_key: parentKey });
+    assert.equal(reply.isError, true);
+    assert.match(reply.content[0].text, message);
+  }
+  await reserveKeys({ count: 1, category: 'CODING' }); // TPT9100
+  const self = await createTask({ ...CREATE_ARGS, task_key: 'TPT9100', parent_key: 'TPT9100' });
+  assert.match(self.content[0].text, /the task itself/);
+  assert.equal(calls.create.length + calls.update.length, 0);
+});
+
+test('update_task links, unlinks and sets is_objective through the backend fields', async () => {
+  const { updateTask, updates: written } = updateTaskHarness();
+  // The handler runs in a vm realm: compare its objects as plain data.
+  const updates = () => JSON.parse(JSON.stringify(written));
+  assert.equal((await updateTask({ task_key: 'TPT5', parent_key: 'tpt1' })).isError, undefined);
+  await updateTask({ task_key: 'TPT3', parent_key: null });
+  await updateTask({ task_key: 'TPT1', is_objective: true });
+  assert.deepEqual(updates(), [
+    { id: 'TPT5', fields: { parentId: 'TPT1' } },
+    { id: 'TPT3', fields: { parentId: null } },
+    { id: 'TPT1', fields: { isObjective: true } },
+  ]);
+});
+
+test('update_task refuses self, cyclic, reservation and missing parents before writing', async () => {
+  const { updateTask, updates } = updateTaskHarness();
+  const cases = [
+    ['TPT1', 'TPT1', /the task itself/],
+    ['TPT1', 'TPT3', /descendant of TPT1/],
+    ['TPT2', 'TPT3', /descendant of TPT2/],
+    ['TPT5', 'TPT4', /reservation placeholder/],
+    ['TPT5', 'TPT99', /existing task in this project/],
+  ];
+  for (const [taskKey, parentKey, message] of cases) {
+    const reply = await updateTask({ task_key: taskKey, parent_key: parentKey, title: 'Changed' });
+    assert.equal(reply.isError, true, `${taskKey} -> ${parentKey}`);
+    assert.match(reply.content[0].text, message);
+  }
+  assert.equal(updates.length, 0);
 });

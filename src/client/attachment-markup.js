@@ -39,7 +39,7 @@ export function fileRefFromHref(href) {
   if (/[?#]/.test(raw)) return null;
   let path;
   try { path = decodeURIComponent(raw); } catch { return null; }
-  if (!path.trim() || /^(?:\/|[a-z][a-z0-9+.-]*:)|[\x00-\x1f\x7f\\]/i.test(path) || path.endsWith('/')) return null;
+  if (!path.trim() || /^(?:\/|[a-z][a-z0-9+.-]*:)|[\x00-\x1f\x7f\\]/i.test(path)) return null;
   const parts = path.split('/');
   if (parts.includes('..')) return null;
   path = parts.filter(part => part && part !== '.').join('/');

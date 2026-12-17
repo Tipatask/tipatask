@@ -109,6 +109,47 @@ test('buildReauthConfig: never writes an empty PI_MODELS array and leaves an exi
   assert.equal(cfg.OPENROUTER_API_KEY, 'oldkey');
 });
 
+// The rows a window reads back (rendererPiModels()): one saved key, one row without a key here.
+const SAVED_PI_ROWS = [
+  { model: 'openrouter/a/one', hasApiKey: true, apiKeyAction: 'preserve', credentialRef: { model: 'openrouter/a/one', provider: 'openrouter' } },
+  { model: 'openrouter/moonshotai/kimi-k3', hasApiKey: false, apiKeyAction: 'clear', credentialRef: { model: 'openrouter/moonshotai/kimi-k3', provider: 'openrouter' } },
+];
+
+test('buildReauthConfig: the saved rows are not sent back when none are submitted for the same project', () => {
+  const baseCfg = { API_PROJECT_ID: '5', PI_MODELS: SAVED_PI_ROWS };
+  const cfg = buildReauthConfig({
+    baseCfg,
+    apiBaseUrl: 'https://web.tipatask.com',
+    scopedToken: 'tok',
+    selectedProject: { id: 5, name: 'Tipatask' }, // a number, as the API lists it
+    taskAgent: 'claude',
+    availableAgents: ['claude', 'codex'],
+    piSaveRows: [],
+  });
+  assert.ok(!('PI_MODELS' in cfg), 'omitted, so the server leaves the rows on disk alone');
+  assert.equal(cfg.API_TOKEN, 'tok');
+  assert.equal(cfg.AVAILABLE_AGENTS, 'claude,codex');
+  assert.equal(baseCfg.PI_MODELS, SAVED_PI_ROWS, 'the caller\'s config is not changed');
+});
+
+test('buildReauthConfig: a relink to another project submits an explicit empty PI_MODELS, or the picked rows', () => {
+  const relink = (piSaveRows) => buildReauthConfig({
+    baseCfg: { API_PROJECT_ID: '5', PI_MODELS: SAVED_PI_ROWS, PI_MODEL: 'old', OPENROUTER_API_KEY: 'oldkey' },
+    apiBaseUrl: 'https://web.tipatask.com',
+    scopedToken: 'tok',
+    selectedProject: { id: 6, name: 'Other' },
+    taskAgent: 'claude',
+    availableAgents: ['claude'],
+    piSaveRows,
+  });
+  const cleared = relink([]);
+  assert.deepEqual(cleared.PI_MODELS, [], 'the previous project\'s models are cleared');
+  assert.ok(!('PI_MODEL' in cleared) && !('OPENROUTER_API_KEY' in cleared));
+  assert.equal(cleared.API_PROJECT_ID, '6');
+  const rows = [{ model: 'openrouter/x', apiKey: 'sk-1' }];
+  assert.deepEqual(relink(rows).PI_MODELS, rows);
+});
+
 test('buildReauthConfig: falls back to baseCfg TASK_AGENT/AVAILABLE_AGENTS, never to an invented claude', () => {
   const cfg = buildReauthConfig({
     baseCfg: { TASK_AGENT: 'codex', AVAILABLE_AGENTS: 'codex' },

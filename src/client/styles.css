@@ -983,26 +983,27 @@
     color: var(--c-text);
   }
 
-  /* (TPT9667) Proposals waiting unseen with the Create modal closed: the ready tick on the icon's
-     top-right corner, the item's only mark in that state, popping in once when it appears. Shown
-     in the collapsed rail too, where the icon is all there is. It is the shape session-tick.js
-     draws for a ready session everywhere — a bold check, no circle, no disc, no ring — in
-     --c-success, the colour of that session's tick on its tab header and its flyout row, which
-     clears 3:1 on the card and the hover tint in every palette. It is 12px — its stroke 1.95px,
-     still bold — and sits in the corner the + leaves empty (the cross's arms run along the icon's
-     middle lines): its ink keeps 2px from both arms and reaches 2.5px past the icon's right edge,
-     into the collapsed rail's margin and short of the label in the expanded menu, which starts
-     6.4px from the icon.
+  /* (TPT9667, TPT9700) Proposals waiting unseen with the Create modal closed: the ready tick
+     layered over the + icon, centred on it — the item's only mark in that state, popping in once
+     when it appears. Shown in the collapsed rail too, where the icon is all there is. It is the
+     shape session-tick.js draws for a ready session everywhere — a bold check, no circle, no
+     disc, no ring — in --c-success, the colour of that session's tick on its tab header and its
+     flyout row, which clears 3:1 on the card and the hover tint in every palette.
+     `inset: -1px` makes the span a 22px box with the same 1px past every edge of the icon's 20px
+     box, so the two centres are one point in the expanded menu and the collapsed rail alike (no
+     top/left/transform arithmetic, which the pop-in's scale would replace); the check is drawn
+     about the middle of its own grid, so its ink is centred there too. `z-index: 1` keeps it above
+     the + whatever the markup order. At that size it is the main mark: its ink, 18px wide and 15px
+     tall, outgrows the +'s 13px square yet stays inside the icon's own 20px box, so it reaches
+     neither the label nor the rail's edge. The + beneath is dimmed by the rule after this one.
      Its svg is sized by this rule, not by .session-tick: `.left-nav-icon svg` above would make
      it the icon's own 20px. */
   .left-nav-ready-tick { display: none; }
   .left-nav-btn--primary.ready:not(.loading):not(.running) .left-nav-ready-tick {
     display: block;
     position: absolute;
-    top: -3px;
-    right: -3.5px;
-    width: 12px;
-    height: 12px;
+    inset: -1px;
+    z-index: 1;
     color: var(--c-success);
     animation: left-nav-ready-in 0.2s ease-out;
     pointer-events: none;
@@ -1011,9 +1012,19 @@
   @keyframes left-nav-ready-in {
     from { opacity: 0; transform: scale(0.4); }
   }
+  /* (TPT9700) The + under a ready tick is grayed out a little, so the green mark leads and the +
+     stays readable behind it. Only while the tick shows — the tick's own selector, so an idle,
+     running (`.loading`, `.running`) or open (`.active`) Create item keeps the + at full strength.
+     The dimming is opacity, not a colour: it blends the + toward whatever ground it sits on, so it
+     works in every palette and in light and dark alike, and forced colours leave it alone. At 0.6
+     the + stays at least 2:1 on the card and the hover tint in every palette. It eases with the
+     tick's pop-in, and is instant under reduced motion. */
+  .left-nav-btn--primary .left-nav-icon > svg { transition: opacity 0.2s ease-out; }
+  .left-nav-btn--primary.ready:not(.loading):not(.running) .left-nav-icon > svg { opacity: 0.6; }
   @media (prefers-reduced-motion: reduce) {
     .left-nav-btn--primary.loading .left-nav-icon::after { animation-duration: 2.4s; }
     .left-nav-btn--primary.ready:not(.loading):not(.running) .left-nav-ready-tick { animation: none; }
+    .left-nav-btn--primary .left-nav-icon > svg { transition: none; }
   }
   /* Forced colours repaint the tick's stroke in the text colour, which is the + icon's own, so
      the tick keeps a colour of its own; they also paint the arc's transparent sides, which would
@@ -2813,6 +2824,18 @@
     accent-color: var(--c-primary);
     flex-shrink: 0;
   }
+  /* (TPT9699) The objective's task key ahead of its title — "TPT9698 Title (3)" — so two objectives of
+     one title can be told apart. It keeps its own width and never gives way to the title's ellipsis;
+     it is muted like the count, and inherits the row's text colour while the row is lit (a muted
+     colour on the lit background is not guaranteed to read). */
+  .objective-filter-key {
+    flex-shrink: 0;
+    color: var(--c-text-muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .objective-filter-option:hover .objective-filter-key,
+  .objective-filter-option:has(:focus-visible) .objective-filter-key { color: inherit; }
   .objective-filter-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .objective-filter-count {
     flex-shrink: 0;
@@ -12507,6 +12530,36 @@
     overflow-wrap: anywhere;
   }
 
+  .file-preview-directory {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .file-preview-directory button {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    width: 100%;
+    padding: 0.45rem 0.6rem;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--c-text);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+  .file-preview-directory svg {
+    width: 1rem;
+    height: 1rem;
+    flex: none;
+    color: var(--c-code-comment);
+  }
+  .file-preview-directory [data-kind="directory"] svg { color: var(--c-primary-text); }
+  .file-preview-directory bdi { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .file-preview-directory button:is(:hover, :focus-visible) { background: var(--c-bg-sub-nav); }
+  .file-preview-directory button:focus-visible { outline: 2px solid var(--c-primary-border); outline-offset: -2px; }
+
   .file-preview-source {
     display: flex;
     gap: 1em;
@@ -18385,11 +18438,25 @@ body.task-chat-open #settings-modal {
   gap: 0.45rem;
   min-width: 0;
 }
-.setup-modal-agent-card > .setup-modal-agent-badge {
+.setup-modal-agent-card > .setup-modal-agent-badges {
   grid-column: 3;
   grid-row: 1;
   justify-self: start;
+  /* Stacked: the column is shared, so two badges side by side would shorten every model name. */
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.2rem;
   margin-left: 0.6rem;
+}
+/* No room beside the name in a narrow window: the badges go under it. */
+@media (max-width: 700px) {
+  .setup-modal-agent-card > .setup-modal-agent-badges {
+    grid-column: 2 / -1;
+    grid-row: 2;
+    flex-flow: row wrap;
+    margin-left: 0;
+  }
 }
 .setup-modal-agent-actions {
   grid-column: 4;
@@ -18657,9 +18724,10 @@ input.sma-cb:disabled { opacity: 0.4; cursor: default; }
   font-size: 0.78rem;
   color: var(--c-text-secondary);
 }
-/* "No tools" on a custom Pi row declared `tools: false`, in the badge column before its ✎/×. Its
-   tooltip says task runs and task/project chats need a tool-capable model, while objective planning
-   still works. An image model's purpose badge (`--purpose`) is neutral: it is no warning. */
+/* Warning badges in the badge column before a Pi row's ✎/×, each with a tooltip: "No tools" on a
+   custom row declared `tools: false` (task runs and task/project chats need a tool-capable model,
+   objective planning still works) and "API key missing" on a row this computer has no key for. An
+   image model's purpose badge (`--purpose`) is neutral: it is no warning. */
 .setup-modal-agent-badge {
   display: inline-flex;
   align-items: center;

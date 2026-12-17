@@ -153,10 +153,11 @@ function piToolsSection(projectChat = false) {
     `- Tasks, comments and tags: the \`${PI_TASK_API_TOOL}\` tool. It takes \`method\`, a project-relative \`path\` and, for POST/PATCH, a JSON \`body\`. There is no shell and no curl; this tool is the only way to reach the API. Recipe:`,
     '  - read a task: GET /tasks/<KEY> — its comments: GET /tasks/<KEY>/comments',
     '  - list tasks: GET /tasks?status=<status>&fields=summary&limit=20',
-    '  - update a task: PATCH /tasks/<KEY> with any of {"title","description","status","priority","tags","assignee","due_date","dependencies","parent_id","story_points"}',
+    '  - update a task: PATCH /tasks/<KEY> with any of {"title","description","status","priority","tags","assignee","due_date","dependencies","parent_id","is_objective","story_points"}',
     projectChat
       ? '  - create a task: POST /tasks with {"title","description","category":"CODING","priority":<chosen sprint or backlog>,"tags":[...]}'
       : '  - create a task: POST /tasks with {"title","description","category":"CODING","priority":<same as this task unless told otherwise>,"tags":[...]}',
+    '    "category":"HUMAN" for a step only a person can do. Add "is_objective":true to create an objective, or "parent_id":<the objective\'s numeric id> to create a task under one. parent_id is a number — the `id` of the objective\'s POST /tasks or GET /tasks/<KEY> response — never a task key.',
     '  - comment on a task: POST /tasks/<KEY>/comments with {"content":"...","type":"comment"}',
     '  - delete a task: DELETE /tasks/<KEY>',
     '  - tag table: GET /tags — register tags before using them: POST /tags with {"tags":[{"name":"...","description":"..."}]}',
@@ -183,6 +184,46 @@ function piBridgedToolsSection(projectChat = false) {
       : '  - `tipatask__create_task` inherits this task\'s sprint when you omit `priority`.',
     '- Tags: `tipatask__ensure_project_tag` (plain tags) and `tipatask__create_system_tag` (`tt-*` tags) — register a tag with a real description before putting it on a task.',
     'There is no shell, no curl and no REST tool; if one of these tools is missing, its MCP server could not be reached — say so once.',
+  ].join('\n');
+}
+
+// How each tool vocabulary makes an objective and puts a task under it — a new one (`child`) or
+// one that exists (`link`): the MCP tools (Claude, Codex), the same tools under the Pi bridge's
+// `tipatask__` names, or Pi's REST recipe, which takes the parent's numeric row id instead of its
+// key. ws-handlers.js requestObjectiveGrouping() names the same calls in its hidden turn.
+function objectiveCalls(provider, piMcpBridge) {
+  if (provider === 'pi' && !piMcpBridge) {
+    return {
+      create: 'POST /tasks with "is_objective":true',
+      child: 'POST /tasks with "parent_id" set to the objective\'s numeric id',
+      link: 'PATCH /tasks/<the task\'s KEY> with {"parent_id":<the objective\'s numeric id>}',
+      convert: 'PATCH /tasks/<this task\'s KEY> with {"is_objective":true}',
+    };
+  }
+  const prefix = provider === 'pi' ? 'tipatask__' : '';
+  return {
+    create: `\`${prefix}create_task\` with \`is_objective: true\``,
+    child: `\`${prefix}create_task\` with \`parent_key\` set to the objective's key`,
+    link: `\`${prefix}update_task\` with \`parent_key\` set to the objective's key`,
+    convert: `\`${prefix}update_task\` with \`is_objective: true\``,
+  };
+}
+
+// Two or more related new tasks go under one objective, as an objective-chat save groups more
+// than one new task under a parent (tt-task-subtasks § Auto-created objective parent): the board's
+// Objectives filter finds a family of tasks only through its parent. A task chat reuses this task
+// when it is an objective, or the objective it belongs to (`parentKey` / `parentDbId` in the seed's
+// task JSON); a split makes this task the objective, as the Task App's own split save does.
+function relatedTasksSection({ provider, piMcpBridge = false, projectChat = false }) {
+  const calls = objectiveCalls(provider, piMcpBridge);
+  return [
+    'Related tasks share one objective:',
+    '- Two or more new tasks that belong together — parts of one goal, steps that build on each other, or the parts of a split — all go under one objective, HUMAN tasks included. The objective is their parent task; the board\'s Objectives filter finds them through it.',
+    projectChat
+      ? '- Reuse an objective that already holds this work instead of making another: one the user names, or an existing objective whose goal the new tasks continue.'
+      : `- Reuse an objective that already holds this work instead of making another: one the user names; this task when it is an objective (\`isObjective\` in its JSON — key \`id\`, numeric id \`dbId\`); or the objective this task belongs to (key \`parentKey\`, numeric id \`parentDbId\`) when the new tasks continue its goal. When the user asks to split this task, it becomes the objective of its parts: mark it with ${calls.convert}, then create the parts under it.`,
+    `- Otherwise create the objective first: ${calls.create}, a title naming the shared goal, a one-paragraph description of it, category CODING, no dependencies and the priority of its tasks (the latest sprint when they differ). Then create each task under it: ${calls.child}. A task that already exists goes under it with ${calls.link}.`,
+    '- Never create an objective for a single task or for tasks unrelated to each other, and never leave related new tasks without one unless the user says so. In your reply, name the objective\'s key along with its tasks.',
   ].join('\n');
 }
 
@@ -221,6 +262,8 @@ function buildTaskChatSystemPrompt({ provider, task, project, langDirective, piM
       ? (piMcpBridge ? piBridgedToolsSection(projectChat) : piToolsSection(projectChat))
       : mcpToolsSection(provider),
     '',
+    relatedTasksSection({ provider, piMcpBridge, projectChat }),
+    '',
     ASK_USER_CONTRACT,
     '',
     'When asking the user to look at a project file, use a Markdown link with its file name or path as the link text and its project-relative path as the destination. When you point at specific code or text in it, end the destination with #L<start>-L<end> covering exactly the lines you cite, which the file viewer highlights, for example [check.sql](reports/check.sql#L209-L214); for a single line use #L<line>, for example [check.sql](reports/check.sql#L209).',
@@ -254,4 +297,5 @@ module.exports = {
   buildProjectChatTitle,
   buildTaskChatSeed,
   buildTaskChatSystemPrompt,
+  objectiveCalls,
 };

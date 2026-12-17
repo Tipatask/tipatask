@@ -69,7 +69,7 @@ test('wizard-complete builds piModels through the shared computePiSaveRows helpe
 // first-paint chrome. That needs three things to hold together, none of which is observable
 // without a DOM, so they are pinned at source level (same approach as the test above):
 //   1. the message node ships EMPTY;
-//   2. Next is NOT re-derived from piCredentialsMissing() — disabling it under the exact condition
+//   2. Next is NOT re-derived from the rows' check (piRowsIssue()) — disabling it under the exact condition
 //      the message explains made the message unreachable (a dead button with no reason);
 //   3. the click handler still does the validating + writing, and onChange clears the message.
 test('Agent step shows the credential hint only after a blocked Next click', () => {
@@ -84,13 +84,13 @@ test('Agent step shows the credential hint only after a blocked Next click', () 
 
   // 2. Next is never disabled by the credential check — only the initial "still loading" markup
   //    and the post-load `= false` may touch it.
-  assert.doesNotMatch(step4, /nextBtn\.disabled\s*=[^;]*piCredentialsMissing/);
+  assert.doesNotMatch(step4, /nextBtn\.disabled\s*=[^;]*(?:piCredentialsMissing|piRowsIssue|piIssue)/);
   assert.match(step4, /nextBtn\.disabled = false;/);
 
   // 3. The message is written inside the Next click handler (after the credentials check)…
   const click = step4.slice(step4.indexOf("nextBtn.addEventListener('click'"));
-  assert.match(click, /piCredentialsMissing\(\{ availableAgents: _availableAgents, piModels: _piModels \}\)/);
-  assert.match(click, /msgEl\.textContent = t\('agentSelect\.fixOtherModelRows'\)/);
+  assert.match(click, /piIssue = piRowsIssue\(\{ availableAgents: _availableAgents, piModels: _piModels \}\)/);
+  assert.match(click, /msgEl\.textContent = piIssue/);
   assert.match(click, /msgEl\.textContent = t\('wizard\.selectDefaultAgent'\)/);
   // …and nowhere before it: the only pre-click writes to the message node are the clearing ones.
   const beforeClick = step4.slice(0, step4.indexOf("nextBtn.addEventListener('click'"));

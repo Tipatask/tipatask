@@ -2021,6 +2021,8 @@ async function finalizeCloseTurn(session, code, taskId, resultPath) {
       }
     }
   }
+  // Last: the objective check (ws-handlers.js requestObjectiveGrouping()) may start a follow-up turn.
+  taskChatWidgets.taskChatTurnEnded(session);
 }
 
 const APPLIED_IMPROVEMENTS_HEADING = '## Applied Improvements\n';

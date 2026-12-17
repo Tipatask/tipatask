@@ -24,6 +24,13 @@ const {
   TASK_EDITS_RE,
   changedTaskFields,
   buildTaskEditNote,
+  OBJECTIVE_CHECK_RE,
+  ungroupedCreatedTasks,
+  isGroupedTask,
+  buildObjectiveCheckNote,
+  isObjectiveCheckMessage,
+  settleTaskChatTurn,
+  taskChatTurnEnded,
 } = require('./task-chat-widgets');
 
 const BLOCK = '```ask_user\n{"question": "Which sprint?", "options": [{"label": "Current", "description": "Same as this task"}, "Backlog"], "multi": false}\n```';
@@ -411,4 +418,146 @@ test('buildTaskEditNote is one task_edits fence holding single-line JSON', () =>
   assert.equal(`${note}\n\nNext message`.replace(TASK_EDITS_RE, ''), 'Next message');
   assert.equal(buildTaskEditNote([]), '');
   assert.equal(buildTaskEditNote(undefined), '');
+});
+
+// ── Objective check: tasks a chat created that no objective holds ──
+
+const LOOSE = (id, extra = {}) => ({ id, dbId: Number(id.slice(3)), title: `Task ${id}`, category: 'CODING', priority: 7, status: 'pending', parentDbId: null, isObjective: false, ...extra });
+const createdEvent = (task, toolId = `c-${task.id}`) => ({ action: 'created', toolId, task });
+
+test('a deleted task is recognized on MCP and on the Pi REST tool, and remembered for the whole chat', async () => {
+  assert.deepEqual(classifyTaskMutation({ name: 'mcp__tipatask__delete_task', input: { task_key: 'TPT9' } }), { action: 'deleted', taskKey: 'TPT9' });
+  assert.deepEqual(classifyTaskMutation({ name: 'tipatask__delete_task', input: { task_key: 'TPT9' } }), { action: 'deleted', taskKey: 'TPT9' });
+  assert.deepEqual(classifyTaskMutation({ name: 'tipatask_api', input: { method: 'delete', path: '/tasks/TPT9/' } }), { action: 'deleted', taskKey: 'TPT9' });
+  assert.equal(classifyTaskMutation({ name: 'tipatask_api', input: { method: 'DELETE', path: '/tasks/TPT9/comments/4' } }), null);
+  assert.equal(classifyTaskMutation({ name: 'mcp__other__delete_task', input: { task_key: 'TPT9' } }), null);
+
+  const calls = [];
+  const { session, send } = chat({ onTaskChatMutation: info => { calls.push(info); } });
+  toolStarted(session, send, { id: 'd1', name: 'mcp__tipatask__delete_task', input: { task_key: 'TPT10' } });
+  toolFinished(session, send, { id: 'd1', result: '{"deleted":true}' });
+  toolStarted(session, send, { id: 'd2', name: 'tipatask_api', input: { method: 'DELETE', path: '/tasks/TPT11' } });
+  toolFinished(session, send, { id: 'd2', result: { content: [{ type: 'text', text: 'HTTP 404\n{"error":"Task not found"}' }] } });
+  toolStarted(session, send, { id: 'd3', name: 'mcp__tipatask__delete_task', input: { task_key: 'TPT12' } });
+  toolFinished(session, send, { id: 'd3', isError: true, result: 'Task not found' });
+  await flush();
+  assert.deepEqual([...session._taskChatDeleted], ['TPT10'], 'only a delete that succeeded counts');
+  assert.deepEqual(calls, [], 'a deletion has no task to read back');
+  resetTaskChatTurn(session);
+  assert.deepEqual([...session._taskChatDeleted], ['TPT10'], 'it outlives its turn');
+});
+
+test('ungroupedCreatedTasks: two or more loose created tasks, each as its latest copy; linked, objective, deleted and single tasks give nothing', () => {
+  const a = LOOSE('TPT10');
+  const b = LOOSE('TPT11', { category: 'HUMAN' });
+  const reply = (events) => ({ role: 'assistant', content: 'Done.', taskEvents: events });
+  const ids = tasks => tasks.map(task => task.id);
+
+  assert.deepEqual(ids(ungroupedCreatedTasks(chat({ messages: [reply([createdEvent(a), createdEvent(b)])] }).session)), ['TPT10', 'TPT11'], 'HUMAN tasks count too');
+  // Created over two turns, the second still running: one chat, creation order.
+  const running = chat({ messages: [reply([createdEvent(b)])] }).session;
+  running._taskChatTurn = { taskEvents: [createdEvent(a)] };
+  assert.deepEqual(ids(ungroupedCreatedTasks(running)), ['TPT11', 'TPT10']);
+  // The last reply's events are the running turn's own array (attachTaskChatWidgets()): counted once.
+  const shared = [createdEvent(a), createdEvent(b)];
+  const attached = chat({ messages: [reply(shared)] }).session;
+  attached._taskChatTurn = { taskEvents: shared };
+  assert.deepEqual(ids(ungroupedCreatedTasks(attached)), ['TPT10', 'TPT11']);
+
+  const none = (label, messages, extra = {}) => {
+    const { session } = chat({ messages, ...extra });
+    assert.deepEqual(ungroupedCreatedTasks(session), [], label);
+  };
+  none('a single task', [reply([createdEvent(a)])]);
+  none('a task under an objective (numeric parent)', [reply([createdEvent(a), createdEvent(LOOSE('TPT11', { parentDbId: 900 }))])]);
+  none('a task under an objective (parent key)', [reply([createdEvent(a), createdEvent(LOOSE('TPT11', { parentDbId: undefined, parentKey: 'TPT900' }))])]);
+  none('an objective and a task', [reply([createdEvent(LOOSE('TPT9', { isObjective: true })), createdEvent(a)])]);
+  none('linked by a later update', [reply([createdEvent(a), createdEvent(b)]), reply([{ action: 'updated', toolId: 'u1', task: { ...b, parentDbId: 900 } }])]);
+  none('deleted by the agent', [reply([createdEvent(a), createdEvent(b)])], { _taskChatDeleted: new Set(['TPT11']) });
+  none('only updated, never created here', [reply([{ action: 'updated', toolId: 'u1', task: a }, { action: 'updated', toolId: 'u2', task: b }])]);
+  none('no events at all', [{ role: 'user', content: 'seed', seed: true }]);
+  assert.deepEqual(ungroupedCreatedTasks(null), []);
+
+  // A task the check's own turn created is its objective, flagged or not (an API whose task tools
+  // drop is_objective saves it as a plain task): it never counts, whether the turn ended or runs.
+  const check = { role: 'user', content: buildObjectiveCheckNote([a, b], { create: 'C', link: 'L' }), objectiveCheck: { keys: ['TPT10', 'TPT11'] } };
+  const plainObjective = LOOSE('TPT12');
+  const afterCheck = chat({ messages: [reply([createdEvent(a), createdEvent(b)]), check, reply([createdEvent(plainObjective)])] }).session;
+  assert.deepEqual(ids(ungroupedCreatedTasks(afterCheck)), ['TPT10', 'TPT11'], 'the check turn\'s task is left out');
+  const duringCheck = chat({ messages: [reply([createdEvent(a), createdEvent(b)]), check] }).session;
+  duringCheck._taskChatTurn = { taskEvents: [createdEvent(plainObjective)] };
+  assert.deepEqual(ids(ungroupedCreatedTasks(duringCheck)), ['TPT10', 'TPT11']);
+  const readBack = chat({ messages: [reply([createdEvent(a), createdEvent(b)]), { role: 'user', content: check.content }, reply([createdEvent(plainObjective)])] }).session;
+  assert.deepEqual(ids(ungroupedCreatedTasks(readBack)), ['TPT10', 'TPT11'], 'recognized by its text too');
+  // Its updates still count: a task it linked is grouped.
+  const linked = chat({ messages: [reply([createdEvent(a), createdEvent(b)]), check,
+    reply([createdEvent(LOOSE('TPT12', { isObjective: true })), { action: 'updated', toolId: 'u1', task: { ...a, parentDbId: 12 } }])] }).session;
+  assert.deepEqual(ungroupedCreatedTasks(linked), []);
+  const later = chat({ messages: [reply([createdEvent(a)]), check, reply([createdEvent(plainObjective)]), { role: 'user', content: 'More.' }, reply([createdEvent(b)])] }).session;
+  assert.deepEqual(ids(ungroupedCreatedTasks(later)), ['TPT10', 'TPT11'], 'an ordinary turn after it counts as usual');
+
+  // A hand edit replaces the chat's copies in place (ws-handlers.js handleTaskChatUserEdit()).
+  const events = [createdEvent(a), createdEvent(b)];
+  const { session } = chat({ messages: [reply(events)] });
+  events[1].task = { ...b, isObjective: true };
+  assert.deepEqual(ungroupedCreatedTasks(session), []);
+  assert.equal(isGroupedTask({ is_objective: 1 }), true, 'raw API rows too');
+  assert.equal(isGroupedTask({ parent_id: 4 }), true);
+  assert.equal(isGroupedTask(LOOSE('TPT1')), false);
+});
+
+test('the objective check message is one objective_check fence of single-line JSON naming the calls it asks for', () => {
+  const tasks = [LOOSE('TPT10', { title: `Line one\n\`\`\`\n${'x'.repeat(400)}` }), LOOSE('TPT11', { category: 'HUMAN', priority: 0 }), null, { title: 'no key' }];
+  const calls = { create: '`create_task` with `is_objective: true`', link: '`update_task` with `parent_key` set to the objective\'s key' };
+  const note = buildObjectiveCheckNote(tasks, calls);
+  const lines = note.split('\n');
+  assert.equal(lines.length, 3, 'fence, one JSON line, fence');
+  assert.equal(lines[0], '```objective_check');
+  assert.equal(lines[2], '```');
+  assert.match(note, OBJECTIVE_CHECK_RE);
+  const body = JSON.parse(lines[1]);
+  assert.deepEqual(body.tasks.map(t => [t.id, t.category, t.priority, t.status]), [['TPT10', 'CODING', 7, 'pending'], ['TPT11', 'HUMAN', 0, 'pending']]);
+  assert.ok(body.tasks[0].title.length <= 200, 'a long title is cut');
+  assert.equal('dbId' in body.tasks[0], false);
+  assert.match(body.note, /^Server check, not a message from the user/);
+  assert.ok(body.note.includes(`otherwise create it (${calls.create}), then put each of those tasks under it with ${calls.link}.`));
+  assert.match(body.note, /Leave a task that is unrelated to the others as it is/);
+  assert.match(body.note, /change nothing when the user asked for these tasks to stay separate/);
+  assert.match(body.note, /Do not ask the user anything and create no task other than the objective/);
+  assert.match(body.note, /in the language of this conversation/);
+  assert.doesNotMatch(note, /```json|```ask_user/);
+  assert.equal(buildObjectiveCheckNote([], calls), '');
+  assert.equal(buildObjectiveCheckNote(undefined, calls), '');
+
+  assert.equal(isObjectiveCheckMessage({ role: 'user', content: note }), true, 'recognized by its text (a read-back transcript)');
+  assert.equal(isObjectiveCheckMessage({ role: 'user', content: 'x', objectiveCheck: { keys: [] } }), true);
+  assert.equal(isObjectiveCheckMessage({ role: 'user', content: `${note}\n\n${ASK_USER_REMINDER}` }), true, 'with the resumed-turn reminder');
+  assert.equal(isObjectiveCheckMessage({ role: 'assistant', content: note }), false);
+  assert.equal(isObjectiveCheckMessage({ role: 'user', content: `Look: ${note}` }), false);
+  assert.equal(isObjectiveCheckMessage(null), false);
+});
+
+test('settleTaskChatTurn waits for the turn\'s task read-backs; taskChatTurnEnded reaches only a task chat\'s hook and never throws', async () => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const { session, send } = chat({ onTaskChatMutation: async (info) => { await gate; return { action: info.action, toolId: info.toolId, task: LOOSE(info.taskKey) }; } });
+  toolStarted(session, send, { id: 'c1', name: 'mcp__tipatask__create_task', input: { title: 'A' } });
+  toolFinished(session, send, { id: 'c1', result: '{"task":{"id":"TPT10"}}' });
+  let settled = false;
+  const done = settleTaskChatTurn(session).then(() => { settled = true; });
+  await flush();
+  assert.equal(settled, false, 'the read-back is still out');
+  release();
+  await done;
+  assert.deepEqual(session._taskChatTurn.taskEvents.map(e => e.task.id), ['TPT10']);
+  await settleTaskChatTurn({});
+  await settleTaskChatTurn(null);
+
+  const ended = [];
+  taskChatTurnEnded({ type: 'taskChat', onTaskChatTurnEnd: () => ended.push('chat') });
+  taskChatTurnEnded({ type: 'objective', onTaskChatTurnEnd: () => ended.push('objective') });
+  taskChatTurnEnded({ type: 'taskChat' });
+  taskChatTurnEnded(null);
+  assert.doesNotThrow(() => taskChatTurnEnded({ type: 'taskChat', onTaskChatTurnEnd: () => { throw new Error('boom'); } }));
+  assert.deepEqual(ended, ['chat']);
 });

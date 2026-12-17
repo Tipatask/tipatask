@@ -13,6 +13,13 @@ const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
 
+// The open-existing handler writes both the account and project key stores.
+process.env.TIPATASK_USER_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'tt-open-existing-'));
+test.after(() => fs.rmSync(process.env.TIPATASK_USER_DATA, { recursive: true, force: true }));
+const { normalizeBaseUrl } = require('./account-store');
+const projectConfig = require('./project-config');
+const { keyStorePath } = require('./project-key-store');
+
 const {
   FIRST_OPEN_PROMPT_KEY,
   FIRST_OPEN_PROMPT_CHANNEL,
@@ -231,24 +238,15 @@ test('project:create-from-wizard writes no marker for an existing API project', 
   assert.equal(metaWrites[0][1].apiProjectId, 12);
 });
 
-test('linking another project clears the previous binding’s choices and leaves the first-open marker unset', async (t) => {
-  const dir = tempProject(t); // a folder with no project.json yet: the handler writes a fresh one
-  const metaWrites = [];
-  let config;
+async function openExisting(dir, { metaWrites = [], ...overrides } = {}) {
   const handler = loadHandler('project:open-existing', {
     modules: {
       ...apiStubs(),
       'node:os': os,
-      './src/server/project-config': {
-        readProjectConfig: () => ({ API_PROJECT_ID: '27', PI_MODEL: 'old-model', OPENROUTER_API_KEY: 'old-key',
-          LAST_AGENT: 'pi', KB_MODE: 'compose', PI_MODELS: [{ model: 'old-model', apiKey: 'old-key' }] }),
-        writeProjectConfig: (_, saved) => { config = saved; },
-        sanitizePiModels: () => [],
-        readPiEntries: cfg => cfg.PI_MODELS || [],
-      },
+      './src/server/project-config': projectConfig,
       './src/server/project-seeder': { ...require('./project-seeder'), copyTemplates: () => {} },
     },
-    globals: { ...fileStubs, path, fs, writeProjectMeta: (root, meta) => metaWrites.push([root, meta]) },
+    globals: { ...fileStubs, path, fs, normalizeBaseUrl, writeProjectMeta: (root, meta) => metaWrites.push([root, meta]) },
   });
   const res = await handler({ sender: { id: 1 } }, {
     projectPath: dir,
@@ -260,8 +258,20 @@ test('linking another project clears the previous binding’s choices and leaves
     availableAgents: ['claude'],
     piModels: [],
     adopt: false,
+    ...overrides,
   });
   assert.equal(res.ok, true, res.error);
+  return projectConfig.readProjectConfig(dir);
+}
+
+test('linking another project clears the previous binding’s choices and leaves the first-open marker unset', async (t) => {
+  const dir = tempProject(t); // a folder with no project.json yet: the handler writes a fresh one
+  const metaWrites = [];
+  projectConfig.writeProjectConfig(dir, {
+    API_PROJECT_ID: '27', PI_MODEL: 'old-model', OPENROUTER_API_KEY: 'old-key',
+    LAST_AGENT: 'pi', KB_MODE: 'compose', PI_MODELS: [{ model: 'old-model', apiKey: 'old-key' }],
+  });
+  const config = await openExisting(dir, { metaWrites });
   assert.equal(metaWrites.length, 1, 'project.json was written');
   assert.equal(Object.hasOwn(metaWrites[0][1], 'firstOpenPrompt'), false);
   assert.equal(hasFirstOpenPrompt(dir), false);
@@ -269,4 +279,40 @@ test('linking another project clears the previous binding’s choices and leaves
   for (const key of ['LAST_AGENT', 'KB_MODE', 'PI_MODEL', 'PI_MODELS', 'OPENROUTER_API_KEY']) {
     assert.equal(Object.hasOwn(config, key), false, key);
   }
+});
+
+test('open-existing with Other Model off preserves keyed and keyless Pi rows and the local key store', async (t) => {
+  const dir = tempProject(t);
+  const rows = [{ model: 'shared/first' }, { model: 'shared/second' }];
+  projectConfig.writeProjectConfig(dir, {
+    API_PROJECT_ID: '12', API_BASE_URL: 'https://api.example.test/',
+    PI_MODELS: [rows[0], { ...rows[1], apiKey: 'local-key' }],
+  });
+  const before = fs.readFileSync(keyStorePath());
+  const config = await openExisting(dir);
+  assert.deepEqual(config.PI_MODELS, rows);
+  assert.deepEqual(fs.readFileSync(keyStorePath()), before);
+  assert.deepEqual(projectConfig.readPiEntries(config), [{ ...rows[1], apiKey: 'local-key' }]);
+});
+
+test('open-existing on another server drops saved Pi rows even when the project id matches', async (t) => {
+  const dir = tempProject(t);
+  projectConfig.writeProjectConfig(dir, {
+    API_PROJECT_ID: '12', API_BASE_URL: 'https://other.example.test',
+    PI_MODELS: [{ model: 'other/model', apiKey: 'other-key' }],
+  });
+  const config = await openExisting(dir);
+  assert.equal(Object.hasOwn(config, 'PI_MODELS'), false);
+});
+
+test('open-existing replaces saved Pi rows when the wizard submits models', async (t) => {
+  const dir = tempProject(t);
+  projectConfig.writeProjectConfig(dir, {
+    API_PROJECT_ID: '12', API_BASE_URL: 'https://api.example.test',
+    PI_MODELS: [{ model: 'previous/model' }],
+  });
+  const piModels = [{ model: 'new/model', apiKey: 'new-key' }];
+  const config = await openExisting(dir, { piModels });
+  assert.deepEqual(config.PI_MODELS, [{ model: 'new/model' }]);
+  assert.deepEqual(projectConfig.readPiEntries(config), piModels);
 });

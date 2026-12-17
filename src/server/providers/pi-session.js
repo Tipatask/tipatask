@@ -354,6 +354,8 @@ function finalizePiTurn(session, taskId, code, emit, stats) {
   throttle.recordSuccess(taskId);
   session.proc = null;
   session._resultFinalized = false; // reset for next turn
+  // Last: the objective check (ws-handlers.js requestObjectiveGrouping()) may start a follow-up turn.
+  taskChatWidgets.taskChatTurnEnded(session);
 }
 
 // ── spawnPiTurn ───────────────────────────────────────────────────────────────

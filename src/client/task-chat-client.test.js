@@ -57,6 +57,23 @@ test('task-chat.js: the three widget renderers exist and every widget frame repa
   assert.match(taskChat, /WS_RECV_TYPES\.TASK_CHAT_SEGMENT,\n\]\);/, 'a segment frame is a turn frame');
 });
 
+test('task-chat.js: the objective check\'s frame opens a running turn with its own status line, in every locale', () => {
+  assert.equal(WS_RECV_TYPES.TASK_CHAT_OBJECTIVE_CHECK, 'task-chat-objective-check');
+  assert.ok(wsHandlers.includes("type: 'task-chat-objective-check'"), 'ws-handlers.js sends it');
+  const start = taskChat.indexOf('case WS_RECV_TYPES.TASK_CHAT_OBJECTIVE_CHECK: {');
+  assert.notEqual(start, -1, 'task-chat.js handles it');
+  const body = taskChat.slice(start, taskChat.indexOf('\n    case ', start + 1));
+  assert.match(body, /finishStreaming\(\);\s*const m = ensureStreaming\(\);\s*m\.objectiveCheck = true;\s*setRunning\(true\);\s*setStatus\(t\('taskChat\.status\.objectiveCheck'\)\);/);
+  assert.match(taskChat, /WS_RECV_TYPES\.TASK_CHAT_OBJECTIVE_CHECK, WS_RECV_TYPES\.TASK_CHAT_SEGMENT,\n\]\);/, 'a turn frame');
+  // A reattach during the check shows the same line; Stop leaves no typed message to restore.
+  assert.match(taskChat, /isObjectiveCheckTurn\(msg\.messages\[msg\.messages\.length - 1\]\)/);
+  assert.match(taskChat, /if \(partial && partial\.objectiveCheck\) return;/);
+  for (const locale of ['en', 'uk', 'zh', 'es']) {
+    const text = LOCALES[locale]['taskChat.status.objectiveCheck'];
+    assert.ok(typeof text === 'string' && text.trim() && text.endsWith('…'), `${locale} has the status line`);
+  }
+});
+
 test('task-chat.js: a dialog answer goes out as task-chat-answer with the model selection and its effort', () => {
   assert.match(taskChat, /wsSend\(ws, WS_SEND_TYPES\.TASK_CHAT_ANSWER, \{ \.\.\.submission, model: selection \|\| undefined, effort: sentEffort\(\) \}\)/);
   assert.equal(taskChat.split('WS_SEND_TYPES.TASK_CHAT_ANSWER').length - 1, 1, 'sent from one place');

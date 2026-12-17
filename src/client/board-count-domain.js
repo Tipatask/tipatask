@@ -120,6 +120,22 @@ export function resolveObjectiveFilter(tasks, selected) {
   return { ids, scope };
 }
 
+// The rows the Objectives dropdown lists from while the board's own fetch is windowed (TPT9699).
+//   fullRows  — the full-window snapshot loaded when the dropdown was opened: every sprint's rows,
+//     as of that load, patched in place by every task event since.
+//   boardRows — the rows the board in view holds: the sprint window, as of its last fetch.
+// A task created after the snapshot was loaded — an objective saved with its subtasks — is in the
+// board's rows and not in the snapshot, so the list is the snapshot plus every board row it lacks. A
+// row both hold keeps the snapshot's copy: events patch it in place, and the next loading of a
+// snapshot that an event marked stale replaces every copy at once. Reservation placeholders ("New
+// task", C1017) are never rows. Returns a new array; neither input is changed.
+export function objectiveListRows(fullRows, boardRows) {
+  const full = (Array.isArray(fullRows) ? fullRows : []).filter(t => t && !t.isReservation);
+  const known = new Set(full.map(t => t.id));
+  const added = (Array.isArray(boardRows) ? boardRows : []).filter(t => t && !t.isReservation && !known.has(t.id));
+  return added.length > 0 ? [...full, ...added] : full;
+}
+
 // The Objectives dropdown's rows, from the board's full-window rows.
 //   opts.matches(task) — whether a leaf task passes every OTHER filter (status, people, tags,
 //     search, the active tab's sprint domain); omitted = every task does.

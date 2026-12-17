@@ -389,3 +389,119 @@ test('(TPT9383) pi: a streamed note, a tool call and the answer are two text seg
   await settle();
   assertTwoSegments(frames, session.messages.at(-1), { toolId: 'call_1' });
 });
+
+// ── Objective check: every provider reports a turn that ends with its reply ──
+// session.onTaskChatTurnEnd (ws-handlers.js requestObjectiveGrouping()) runs once per such turn,
+// after its chat-ready; a microtask later the turn no longer holds the chat, so a follow-up turn
+// may start. A failed turn never reports.
+
+function turnEndProbe(frames, getSession) {
+  const ends = [];
+  const hook = () => {
+    const end = { chatReady: frames.filter(f => f.type === 'chat-ready').length };
+    ends.push(end);
+    Promise.resolve().then(() => {
+      const session = getSession();
+      end.proc = session.proc || null;
+      end.spawning = !!session._spawning;
+      end.last = session.messages.at(-1).role;
+    });
+  };
+  return { ends, hook };
+}
+
+test('claude: a reply ends the turn once — early finalize included — and a failed turn reports nothing', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const config = { ...require('./config'), SIMPLE_MODE: true, OBJECTIVE_TIMING_ENABLED: false,
+    OBJECTIVE_PREWARM_ENABLED: false, OBJECTIVE_HEARTBEAT_ENABLED: false, OBJECTIVE_EARLY_FINALIZE: true };
+  const throttle = loadInVm('objective-throttle.js', { './config': config });
+  const claude = loadInVm('claude-session.js', {
+    './config': config, './objective-throttle': throttle,
+    './static-context': { getStaticBundleStats: () => ({ chars: 0, sha: '' }) },
+    './spawn-utils': { augmentPathEnv: () => ({}), projectEnvExtras: () => ({}), cliSpawnSpec: require('./spawn-utils').cliSpawnSpec },
+    './task-agent/attachments': { localizeAttachments: async ({ prompt }) => ({ prompt }) },
+    'node:fs/promises': { unlink: async () => {}, writeFile: async () => {} },
+    'node:child_process': { spawn() { return fakeProc(93000); } },
+  });
+  const frames = [];
+  let session;
+  const probe = turnEndProbe(frames, () => session);
+  // _profileTrail: the result event records the turn's prompt size there (session-state.js has it).
+  ({ session } = chatSession(frames, { onTaskChatTurnEnd: probe.hook, _profileTrail: [] }));
+  claude.spawnObjectiveTurn(session, 'taskChat:TPT1');
+  const proc = session.proc;
+  const out = event => proc.stdout.emit('data', line(event));
+  out({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Created TPT10 and TPT11.' } } });
+  out({ type: 'result', subtype: 'success', result: 'Created TPT10 and TPT11.' });
+  await settle();
+  assert.deepEqual(probe.ends, [{ chatReady: 1, proc: null, spawning: false, last: 'assistant' }],
+    'the early-finalized process is released right after the hook: a microtask later the chat is free');
+  proc.emit('close', 0); // the early-finalized process exits late
+  await settle();
+  assert.equal(probe.ends.length, 1, 'its late close reports no second end');
+
+  session.messages.push({ role: 'user', content: 'Again.', timestamp: 1 });
+  claude.spawnObjectiveTurn(session, 'taskChat:TPT1');
+  session.proc.stdout.emit('data', line({ type: 'result', subtype: 'error_during_execution', is_error: true, result: 'boom' }));
+  await settle();
+  assert.equal(frames.filter(f => f.type === 'objective-error').length, 1);
+  assert.equal(probe.ends.length, 1, 'a failed turn reports nothing');
+});
+
+test('codex: a reply ends the turn once, after chat-ready and with the turn released; a failed turn reports nothing', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const { codex, spawned, frames, session } = codexTurn();
+  const probe = turnEndProbe(frames, () => session);
+  session.onTaskChatTurnEnd = probe.hook;
+  codex.spawnCodexTurn(session, 'taskChat:TPT1');
+  await settle();
+  spawned[0].stdout.emit('data', line({ type: 'item.completed', item: { id: 'item_1', type: 'agent_message', text: 'Created TPT10 and TPT11.' } }));
+  spawned[0].emit('close', 0);
+  await settle();
+  assert.deepEqual(probe.ends, [{ chatReady: 1, proc: null, spawning: false, last: 'assistant' }]);
+
+  session.messages.push({ role: 'user', content: 'Again.', timestamp: 1 });
+  codex.spawnCodexTurn(session, 'taskChat:TPT1');
+  await settle();
+  const failed = spawned.at(-1);
+  failed.killed = true;
+  failed.stdout.emit('data', line({ type: 'turn.failed', error: { message: 'Network unavailable' } }));
+  failed.emit('close', 1);
+  await settle();
+  assert.equal(frames.filter(f => f.type === 'objective-error').length, 1);
+  assert.equal(probe.ends.length, 1, 'a failed turn reports nothing');
+});
+
+test('pi: a reply ends the turn once, after chat-ready and with the turn released; a failed turn reports nothing', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  t.after(() => t.mock.timers.reset());
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'task-chat-turn-end-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(dir, '.tipatask'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '.tipatask', 'config.json'), JSON.stringify({ PI_MODELS: [{ model: 'openrouter/x/y', apiKey: 'sk-or-test' }] }), 'utf8');
+  const { spawnPiTurn } = require('./providers/pi-session');
+  const frames = [];
+  let session;
+  const probe = turnEndProbe(frames, () => session);
+  ({ session } = chatSession([], { providerType: 'pi', projectPath: dir, selectedModel: 'openrouter/x/y', piSessionId: null,
+    ws: { OPEN: 1, readyState: 1, send() {} }, onTaskChatTurnEnd: probe.hook }));
+  const proc = fakeProc(0);
+  proc.killed = true;
+  spawnPiTurn(session, 'taskChat:TPT1', frame => frames.push(frame), { spawn: () => proc });
+  proc.stdout.emit('data', line({ type: 'session', version: 3, id: 'uuid-3' }));
+  proc.stdout.emit('data', line({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'Created TPT10 and TPT11.' } }));
+  proc.stdout.emit('data', line({ type: 'agent_end', messages: [{ role: 'assistant', stopReason: 'stop' }] }));
+  proc.emit('close', 0);
+  await settle();
+  assert.deepEqual(probe.ends, [{ chatReady: 1, proc: null, spawning: false, last: 'assistant' }]);
+
+  session.messages.push({ role: 'user', content: 'Again.', timestamp: 1 });
+  const failed = fakeProc(0);
+  failed.killed = true;
+  spawnPiTurn(session, 'taskChat:TPT1', frame => frames.push(frame), { spawn: () => failed });
+  failed.stdout.emit('data', line({ type: 'error', message: 'Network unavailable' }));
+  failed.emit('close', 1);
+  await settle();
+  assert.equal(frames.filter(f => f.type === 'objective-error').length, 1);
+  assert.equal(probe.ends.length, 1, 'a failed turn reports nothing');
+});

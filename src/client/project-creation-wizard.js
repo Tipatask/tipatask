@@ -10,7 +10,7 @@
 // Escape does nothing, the header has no ×, and the only way out (step 1 Cancel) calls
 // onCancel, which index.js routes back to Get Started — never to the empty board. The backdrop
 // never dismisses the wizard in either mode.
-import { renderAgentSelect, loadAgents, piCredentialsMissing, computePiSaveRows, getAgentDisplayLabel } from './agent-select.js';
+import { renderAgentSelect, loadAgents, piRowsIssue, computePiSaveRows, getAgentDisplayLabel } from './agent-select.js';
 import { recheckAgents } from './agent-recheck.js';
 import { identityMarkup, policyMarkup, renderSetupProfile } from './project-profile.js';
 import { openProjectPolicyModal, policySummary } from './project-policy-modal.js';
@@ -667,10 +667,8 @@ function _renderStep4(body, footer) {
   // unreachable and left a dead button with no reason.
   nextBtn.addEventListener('click', () => {
     if (!_taskAgent) { msgEl.textContent = t('wizard.selectDefaultAgent'); return; }
-    if (piCredentialsMissing({ availableAgents: _availableAgents, piModels: _piModels })) {
-      msgEl.textContent = t('agentSelect.fixOtherModelRows');
-      return;
-    }
+    const piIssue = piRowsIssue({ availableAgents: _availableAgents, piModels: _piModels });
+    if (piIssue) { msgEl.textContent = piIssue; return; }
     _move(1);
   });
 

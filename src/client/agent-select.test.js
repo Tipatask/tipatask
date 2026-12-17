@@ -5,7 +5,7 @@ import fs from 'node:fs';
 // No top-level DOM access in agent-select.js (same pattern as utils.js/dep-graph.js) —
 // safe to unit test the pure helpers under node --test without a browser environment.
 const {
-  PI_MAX_MODELS, PI_DEFAULT_PROVIDER, normalizePiProvider, normalizePiModels, computePiSaveRows, piCredentialsMissing,
+  PI_MAX_MODELS, PI_DEFAULT_PROVIDER, normalizePiProvider, normalizePiModels, computePiSaveRows, piCredentialsMissing, piRowsIssue,
   setPiProviders, resetPiProviders, getPiProviders, piProvidersLoaded, ensurePiProviders, piProviderMeta, normalizePiBaseUrl,
   fetchPiModels, filterPiModelSuggestions, piCatalogDisplayId,
   getAgentDisplayLabel, loadAgents, FALLBACK_AGENTS,
@@ -755,4 +755,61 @@ test('the detail labels exist in both locales', async () => {
     for (const k of ['detailLauncher', 'detailProbe']) assert.notEqual(tt(`agentSelect.${k}`), `agentSelect.${k}`, `${locale} is missing agentSelect.${k}`);
   }
   setLocale('en');
+});
+
+// ── A saved row without its API key on this machine ──────────────────────────
+
+// The rows a window reads back (rendererPiModels()): a saved key, and two rows with none here.
+const SAVED = (model, provider, hasApiKey) => ({
+  model, ...(provider === 'openrouter' ? {} : { provider }),
+  hasApiKey, apiKeyAction: hasApiKey ? 'preserve' : 'clear', credentialRef: { model, provider },
+});
+const KEYED = SAVED('openrouter/a/one', 'openrouter', true);
+const KIMI_KEYLESS = SAVED('openrouter/moonshotai/kimi-k3', 'openrouter', false);
+const DEEPSEEK_KEYLESS = SAVED('deepseek-flash', 'deepseek', false);
+const enabledPi = (piModels) => ({ availableAgents: ['claude', 'pi'], piModels });
+
+test('buildAgentCardRows flags keyMissing on a row, on or off, whose provider needs a key it lacks', () => {
+  const pi = (rows) => _cards({ piModels: rows, enabledIds: ['claude', 'pi'] }).filter((c) => c.kind === 'pi-model').map((c) => c.keyMissing);
+  assert.deepEqual(pi([
+    { ...KEYED, enabled: true },
+    { ...KIMI_KEYLESS, enabled: true },
+    { ...DEEPSEEK_KEYLESS, enabled: false },
+    { model: 'typed', apiKey: 'sk-1', enabled: true },
+    { ...OLLAMA, enabled: true },
+  ]), [false, true, true, false, false]);
+  // Until the provider list arrives, a provider that may need no key is not accused of lacking one.
+  resetPiProviders();
+  try {
+    assert.deepEqual(pi([{ ...SAVED('gemini', 'google-vertex', false), enabled: true }, { ...KIMI_KEYLESS, enabled: true }]), [false, true]);
+  } finally { setPiProviders(REGISTRY); }
+});
+
+test('piRowsIssue names the models and what they lack', () => {
+  assert.equal(piRowsIssue(enabledPi([KEYED])), null);
+  assert.equal(piRowsIssue({ availableAgents: ['claude'], piModels: [KIMI_KEYLESS] }), null, 'Other Model is off');
+  assert.equal(piRowsIssue(enabledPi([])), t('agentSelect.addAtLeastOneModel'));
+  assert.equal(piRowsIssue(enabledPi([KEYED, KIMI_KEYLESS, DEEPSEEK_KEYLESS])),
+    'API key missing: OpenRouter · moonshotai/kimi-k3, DeepSeek · deepseek-flash. Edit the model to add its key, or switch it off.');
+  assert.equal(piRowsIssue(enabledPi([{ ...OLLAMA, baseUrl: '' }])), `Custom endpoint · llama3.1:8b: ${t('agentSelect.errBaseUrlRequired')}`);
+  assert.equal(piRowsIssue(enabledPi([KEYED, { model: 'a/one', apiKey: 'k' }])), `OpenRouter · a/one: ${t('agentSelect.duplicateModel')}`);
+});
+
+test('keepKeyless lets through, and saves as "missing", only a saved row that lacks nothing but its key', () => {
+  const keep = { keepKeyless: true };
+  const rows = [KEYED, KIMI_KEYLESS, DEEPSEEK_KEYLESS];
+  assert.equal(piRowsIssue(enabledPi(rows), keep), null);
+  const saved = computePiSaveRows(normalizePiModels({ piModels: rows }), keep);
+  assert.deepEqual(saved.map(({ model, apiKeyAction }) => [model, apiKeyAction]), [
+    ['openrouter/a/one', 'preserve'], ['openrouter/moonshotai/kimi-k3', 'missing'], ['deepseek-flash', 'missing'],
+  ]);
+  assert.deepEqual(computePiSaveRows(rows).map((r) => r.model), ['openrouter/a/one'], 'every other save still needs the key');
+
+  const typed = { model: 'typed/no-key', apiKey: '' };
+  const noFolder = { ...KIMI_KEYLESS, purpose: 'image', imageDefaults: { outputFolder: '../out' } };
+  for (const row of [typed, noFolder, { ...OLLAMA, baseUrl: '' }]) {
+    assert.notEqual(piRowsIssue(enabledPi([row]), keep), null, row.model);
+    assert.deepEqual(computePiSaveRows([row], keep), [], row.model);
+  }
+  assert.notEqual(piRowsIssue(enabledPi([KIMI_KEYLESS, KIMI_KEYLESS]), keep), null, 'a duplicate still blocks');
 });

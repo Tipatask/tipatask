@@ -123,6 +123,11 @@ export async function openFileViewer(viewer, ref) {
   tab.source = Boolean(tab.line);
   panel.replaceChildren(renderPreview({
     ...tab.preview, path: ref.title, line: tab.line, signal, onViewChange: view => showCitedLines(panel, view),
+    onOpenEntry(name) {
+      // A name from the checkout is literal, even when it contains #, % or ?.
+      const path = ref.path + '/' + name;
+      openFileViewer(viewer, { path, title: path });
+    },
   }));
   highlightFileLines(panel, tab.cited.line, tab.cited.endLine);
   scrollToFileLine(panel);

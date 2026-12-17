@@ -11,7 +11,7 @@ import { Window } from 'happy-dom';
 const m = await import('./task-chat-model.js');
 const { LOCALES } = await import('./i18n.js');
 // The server builds the `task_edits` block the window strips: test against the real builder.
-const { buildTaskEditNote, TASK_EDITS_RE } = createRequire(import.meta.url)('../server/task-chat-widgets.js');
+const { buildTaskEditNote, TASK_EDITS_RE, buildObjectiveCheckNote } = createRequire(import.meta.url)('../server/task-chat-widgets.js');
 
 const providers = [
   { id: 'claude', label: 'Claude', available: true, defaultModel: 'sonnet', models: [{ value: 'opus' }, { value: 'sonnet' }] },
@@ -483,6 +483,32 @@ test('every taskChat.* string the widget markup uses exists in both locales', ()
     assert.ok(key in LOCALES.en, `en has ${key}`);
     assert.ok(key in LOCALES.uk, `uk has ${key}`);
   }
+});
+
+test('visibleHistory: the objective check\'s hidden turn is left out, flagged or read back from a transcript', () => {
+  const note = buildObjectiveCheckNote([{ id: 'TPT10', title: 'A' }, { id: 'TPT11', title: 'B' }], { create: 'C', link: 'L' });
+  const flagged = { role: 'user', content: note, objectiveCheck: { keys: ['TPT10', 'TPT11'] } };
+  const readBack = { role: 'user', content: note };
+  assert.equal(m.isObjectiveCheckTurn(flagged), true);
+  assert.equal(m.isObjectiveCheckTurn(readBack), true, 'a resumed chat\'s read-back carries only the text');
+  assert.equal(m.isObjectiveCheckTurn({ role: 'assistant', content: note }), false);
+  assert.equal(m.isObjectiveCheckTurn({ role: 'user', content: 'Group them under one objective.' }), false);
+  assert.equal(m.isObjectiveCheckTurn(null), false);
+  const history = m.visibleHistory([
+    { role: 'user', content: 'seed', seed: true },
+    { role: 'assistant', content: 'Created TPT10 and TPT11.' },
+    flagged,
+    { role: 'assistant', content: 'Put both under TPT12.' },
+    readBack,
+    { role: 'assistant', content: 'They stay separate.' },
+    { role: 'user', content: 'Thanks.' },
+  ]);
+  assert.deepEqual(history.map(h => [h.role, h.content]), [
+    ['assistant', 'Created TPT10 and TPT11.'],
+    ['assistant', 'Put both under TPT12.'],
+    ['assistant', 'They stay separate.'],
+    ['user', 'Thanks.'],
+  ], 'the agent\'s reply to the check stays, as its own turn');
 });
 
 test('visibleHistory: hides the generated seed and carries the widget arrays', () => {

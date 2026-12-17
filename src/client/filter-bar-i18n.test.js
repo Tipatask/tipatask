@@ -68,7 +68,7 @@ function resetFilters() {
   Object.assign(mod.state, {
     activeTab: 'board', searchQuery: '', humanFilterActive: false, assigneeScope: 'me',
     statusFilter: new Set(), projectMembers: [], _lastVisibleTasks: [], subtaskStack: [],
-    objectiveFilter: new Set(), objectiveRows: null,
+    objectiveFilter: new Set(), objectiveRowsFor: null,
   });
   mod.state.activeTagFilters.clear();
   mod.state.assigneeFilter.clear();
@@ -427,6 +427,73 @@ test('an objective title is escaped in the row, its tooltip and the trigger', ()
   const pick = app.querySelector('input[data-objective="101"]').closest('label');
   assert.equal(pick.querySelector('.objective-filter-title').textContent, title);
   assert.equal(pick.getAttribute('title'), `OBJ1 · ${title}`);
+});
+
+test('each objective row names its task key before its title, escaped, in one readable text (TPT9699)', () => {
+  const rows = objectiveRows();
+  mod.state._lastVisibleTasks = rows;
+  renderBar(mod.board.computeObjectiveOptions(rows));
+  const picks = [...app.querySelectorAll('.objective-filter-pick')];
+  assert.deepEqual(picks.map(el => el.textContent), ['OBJ2 Beta objective (1)', 'OBJ1 Alpha "first" <b>objective</b> (2)']);
+  for (const pick of picks) {
+    assert.deepEqual([...pick.children].map(el => el.className),
+      ['', 'objective-filter-key', 'objective-filter-title', 'objective-filter-count']);
+  }
+  assert.deepEqual(picks.map(el => el.querySelector('.objective-filter-key').textContent), ['OBJ2', 'OBJ1']);
+  // The key is its own text, so a key with markup characters cannot open an element.
+  const hostile = [
+    { id: 'A<b>', dbId: 1, hasChildren: true, priority: 1, title: 'Hostile', status: 'pending', tags: [] },
+    { id: 'A-1', dbId: 2, parentDbId: 1, priority: 1, title: 'Leaf', status: 'pending', tags: [] },
+  ];
+  mod.state._lastVisibleTasks = hostile;
+  renderBar(mod.board.computeObjectiveOptions(hostile));
+  assert.equal(app.querySelector('.objective-filter-wrap b'), null);
+  assert.equal(app.querySelector('.objective-filter-key').textContent, 'A<b>');
+  // The trigger names a pick by its title alone.
+  mod.state.objectiveFilter.add(1);
+  renderBar(mod.board.computeObjectiveOptions(hostile));
+  assert.equal(app.querySelector('.objective-filter-label').textContent, 'Hostile');
+});
+
+test('the dropdown reads its rows through state.objectiveRowsFor at every use, so no copy of them can go stale (TPT9699)', () => {
+  const board = objectiveRows();
+  mod.state._lastVisibleTasks = board;
+  const keysNow = () => mod.board.computeObjectiveOptions().map(o => o.taskKey);
+  assert.deepEqual(keysNow(), ['OBJ2', 'OBJ1'], 'no hook: the rows the board holds');
+  // template.html's hook adds the rows of sprints the windowed board never fetched.
+  let elsewhere = [];
+  mod.state.objectiveRowsFor = rows => [...rows, ...elsewhere];
+  assert.deepEqual(keysNow(), ['OBJ2', 'OBJ1']);
+  elsewhere = [
+    { id: 'OLD', dbId: 150, hasChildren: true, priority: 1, title: 'Older objective', status: 'completed', category: 'CODING', tags: [] },
+    { id: 'OLD-A', dbId: 151, parentDbId: 150, priority: 1, title: 'Older task', status: 'completed', category: 'CODING', tags: [] },
+  ];
+  assert.deepEqual(keysNow(), ['OLD', 'OBJ2', 'OBJ1'], 'the very next call sees them: nothing was kept between calls');
+  renderBar(mod.board.computeObjectiveOptions());
+  assert.deepEqual([...app.querySelectorAll('input[data-objective]')].map(el => el.dataset.objective), ['150', '102', '101']);
+  // A change that lands between renders — here the rows leaving the hook's answer — reaches the next chrome refresh.
+  elsewhere = [];
+  mod.board.refreshFilterBarChrome(app);
+  assert.deepEqual([...app.querySelectorAll('input[data-objective]')].map(el => el.dataset.objective), ['102', '101']);
+});
+
+test('the chrome refresh shows a renamed objective in its row, on the same checkbox (TPT9699)', () => {
+  const rows = objectiveRows();
+  mod.state._lastVisibleTasks = rows;
+  mod.state.objectiveFilter.add(101);
+  renderBar(mod.board.computeObjectiveOptions(rows));
+  const box = () => app.querySelector('input[data-objective="101"]');
+  const before = box();
+  rows[0].title = 'Alpha, renamed <i>';
+  mod.board.refreshFilterBarChrome(app);
+  assert.equal(box(), before, 'the row was patched, not rebuilt');
+  const pick = box().closest('label');
+  assert.equal(pick.querySelector('.objective-filter-title').textContent, 'Alpha, renamed <i>');
+  assert.equal(pick.querySelector('.objective-filter-key').textContent, 'OBJ1');
+  assert.equal(pick.getAttribute('title'), 'OBJ1 · Alpha, renamed <i>');
+  assert.equal(pick.querySelector('i'), null, 'a title is text, never markup');
+  assert.equal(app.querySelector('.objective-filter-label').textContent, 'Alpha, renamed <i>', 'the trigger follows the rename too');
+  assert.equal(box().checked, true);
 });
 
 test('the (i) button is a sibling of the row label, so pressing it cannot tick the row', () => {

@@ -428,7 +428,7 @@ for (const hoverFirst of [false, true]) {
 
     card('A2').querySelector('.card-title').click();
     assert.equal(api.state.selectedCardId, 'A2');
-    // (TPT9660) Focus rings the whole chain, the downstream A1 included.
+    // (TPT9694) Focus rings the tasks that depend on the card directly too, the downstream A1 included.
     assert.deepEqual([...app.querySelectorAll('.chain-hl')].map(el => el.dataset.id), ['A1', 'A2']);
     assert.equal(document.documentElement.style.overflowY, '', 'a task with no predecessors also keeps scrolling');
     card('A3').querySelector('.card-title').click();

@@ -12,10 +12,10 @@ const { normalizeProposals, applyRehashIntent, spawnObjectiveTurn, killObjective
 const { spawnTurn, providerSessionId, clearProviderSessionId, applyModelSelection } = require('./providers/dispatch');
 const { listObjectiveProviders, listVisibleObjectiveProviders, clampSelectionToProviders, formatSelection, currentSelection, configForProject, getProviderSessionId, getProviderDefaultModel, PROVIDER_META } = require('./providers/registry');
 const { createSession, isAgentChatType, isAgentChatId, WEB_ORIGIN } = require('./session-state');
-const { TASK_CHAT, isTaskChatId, taskKeyFromChatId, isProjectChatId, projectIdFromChatId, buildProjectChatTitle, buildTaskChatSeed, buildTaskChatSystemPrompt } = require('./task-chat');
+const { TASK_CHAT, isTaskChatId, taskKeyFromChatId, isProjectChatId, projectIdFromChatId, buildProjectChatTitle, buildTaskChatSeed, buildTaskChatSystemPrompt, objectiveCalls } = require('./task-chat');
 const { resolvePiMcpBridge } = require('./providers/pi-task-tools');
 const { providerSupportsProfile } = require('./providers/tool-profiles');
-const { findOpenDialog, resolveDialogAnswer, replayTaskChatTurn, taskFrame, changedTaskFields, buildTaskEditNote, dropTaskChatUserTurn } = require('./task-chat-widgets');
+const { findOpenDialog, resolveDialogAnswer, replayTaskChatTurn, taskFrame, changedTaskFields, buildTaskEditNote, dropTaskChatUserTurn, ungroupedCreatedTasks, isGroupedTask, buildObjectiveCheckNote, isObjectiveCheckMessage, settleTaskChatTurn } = require('./task-chat-widgets');
 const { killProcessGroup, killWindowsChildTree, resolveAgentLimits } = require('./process-group');
 const { createSessionQueue } = require('./session-queue');
 const { emitTerminalState, emitPermissionModeState, permissionModeFrame, requestPermissionMode, handleTerminalInput, spawnTerminal, approvePlan, sanitizeReplayBuffer, replayLiveTerminal, buildTerminalExitFrame, injectPastedImage, forceResumeRepaint, requiresExplicitPlanReadyPattern, planReadyMinBufferLength, codexPlanReadyIsFresh, piPlanReadyIsFresh, killPausedTargets, resumeRunawaySession, pausedSummary, exitRunSnapshot, flagTaskLeftUncommitted, launchCowboyChain } = require('./terminal-session');
@@ -5838,6 +5838,87 @@ function takeTaskChatEdits(session) {
   return edits;
 }
 
+// ── Objective check ──
+// Two or more related tasks a chat creates go under one objective (task-chat.js
+// relatedTasksSection()), but a prompt rule can be missed. So after every turn that ends with a
+// reply (session.onTaskChatTurnEnd, task-chat-widgets.js taskChatTurnEnded()) the server checks
+// what the chat created: when two or more of its tasks stand on their own — no parent, not an
+// objective, not deleted (ungroupedCreatedTasks()) — one hidden follow-up turn asks the agent to
+// put the related ones under one objective and leave the unrelated ones alone. Its message
+// (buildObjectiveCheckNote(), `objectiveCheck: { keys }`) is never shown; the client gets a
+// `task-chat-objective-check` frame and the reply streams as an ordinary one.
+//
+// Asked once per set of keys: a set is asked about only while it holds a key no earlier check
+// named, and the reply to a check never starts another, so the check cannot loop. Never after
+// Stop, never while a dialog waits for the user's pick, a turn runs or no client is attached;
+// a message the user sends meanwhile wins — the check is dropped, not queued.
+
+// The chat may take the hidden turn now. `check` is this request's token: Stop and a user
+// message cancel it (cancelObjectiveCheck()), a newer request replaces it.
+function objectiveCheckMayRun(session, check, epoch) {
+  if (check.cancelled || session._objectiveCheck !== check) return false;
+  if (session._closed || session._aborted || (session._epoch || 0) !== epoch) return false;
+  if (session.proc || session._spawning || session._projectChatStarting) return false;
+  if (!session.backend || !chatContextIsCurrent(session)) return false;
+  if (!session.ws || session.ws.readyState !== session.ws.OPEN) return false;
+  const last = session.messages[session.messages.length - 1];
+  if (!last || last.role !== 'assistant') return false;
+  if (Array.isArray(last.dialogs) && last.dialogs.some(dialog => !dialog.answer)) return false;
+  return !isObjectiveCheckMessage(session.messages[session.messages.length - 2]);
+}
+
+function cancelObjectiveCheck(session) {
+  if (session._objectiveCheck) session._objectiveCheck.cancelled = true;
+  session._objectiveCheck = null;
+}
+
+// Runs from the provider's turn end; resolves true when it started the hidden turn. Never throws.
+async function requestObjectiveGrouping(session, taskId) {
+  try {
+    if (!session || session.type !== 'taskChat' || session._closed) return false;
+    const epoch = session._epoch || 0;
+    const check = { cancelled: false };
+    session._objectiveCheck = check;
+    // Look once the turn's task read-backs have landed — never in the same tick as the turn end:
+    // Claude's early finalize releases `proc` right after finalizeCloseTurn() returns.
+    await settleTaskChatTurn(session);
+    if (!objectiveCheckMayRun(session, check, epoch)) return false;
+    const asked = session._objectiveCheckedKeys instanceof Set ? session._objectiveCheckedKeys : new Set();
+    const isNewSet = tasks => tasks.length >= 2 && tasks.some(task => !asked.has(task.id));
+    const candidates = ungroupedCreatedTasks(session);
+    if (!isNewSet(candidates)) return false;
+    // Read each one back: a link, conversion or deletion made outside this chat (the board,
+    // another chat) settles it without a turn. A failed read asks nothing; a later turn checks again.
+    let fresh;
+    try {
+      fresh = await Promise.all(candidates.map(task => session.backend.getTask(task.id)));
+    } catch (err) {
+      console.warn(`[task-chat] Objective check skipped for ${taskId}: ${err.message}`);
+      return false;
+    }
+    if (!objectiveCheckMayRun(session, check, epoch)) return false;
+    const tasks = fresh.filter(task => task && typeof task.id === 'string' && !isGroupedTask(task));
+    if (!isNewSet(tasks)) return false;
+    ensureTaskChatSystemPrompt(session);
+    const provider = session.providerType || config.OBJECTIVE_PROVIDER;
+    const calls = objectiveCalls(provider, session._taskChatPromptProvider === `${provider}+mcp`);
+    const content = buildObjectiveCheckNote(tasks, calls);
+    if (!content) return false;
+    const keys = tasks.map(task => task.id);
+    for (const key of keys) asked.add(key);
+    session._objectiveCheckedKeys = asked;
+    session._objectiveCheck = null;
+    session.messages.push({ role: 'user', content, objectiveCheck: { keys }, timestamp: Date.now() });
+    console.log(`[task-chat] Objective check for ${taskId}: ${keys.join(', ')}`);
+    sendChatFrame(session, { type: 'task-chat-objective-check', taskKey: session.taskKey, keys });
+    spawnTurn(session, taskId);
+    return true;
+  } catch (err) {
+    console.warn(`[task-chat] Objective check failed for ${taskId}: ${err.message}`);
+    return false;
+  }
+}
+
 // C948: lifecycle callbacks shared by wireClient() and the pre-spawn wiring in
 // handleConnection() — wiring must exist before spawnTerminal() so an agent that
 // dies during boot still posts its resolution comment.
@@ -6390,6 +6471,7 @@ function wireClient(ws, session, taskId, sessionKey, sessions, backend) {
         session.backend = backend;
         session.onTaskChatMutation = info => handleTaskChatMutation(session, info);
         session.onNativeSession = () => { recordChatHistory(session); };
+        session.onTaskChatTurnEnd = () => { requestObjectiveGrouping(session, taskId); };
         session._taskChatProject = project;
         if (!providerSupportsProfile(session, session.providerType || config.OBJECTIVE_PROVIDER)) {
           session.providerType = 'claude';
@@ -6446,6 +6528,7 @@ function wireClient(ws, session, taskId, sessionKey, sessions, backend) {
         session.backend = backend;
         session.onTaskChatMutation = info => handleTaskChatMutation(session, info);
         session.onNativeSession = () => { recordChatHistory(session); };
+        session.onTaskChatTurnEnd = () => { requestObjectiveGrouping(session, taskId); };
         session._taskChatTask = { id: task.id || taskKey, title: task.title || '' };
         // A server-wide default the profile cannot run on (gemini) must not be advertised
         // back to the client as this chat's provider.
@@ -6494,6 +6577,8 @@ function wireClient(ws, session, taskId, sessionKey, sessions, backend) {
         _chatError('A turn is still in progress. Wait for chat-ready.', { reason: 'turn-in-progress', running: true });
         return true;
       };
+      // The user's message wins over an objective check still deciding whether to run.
+      cancelObjectiveCheck(session);
       if (_rejectBusyTurn()) return;
       // An answer to a dialog is a user turn like any other; what differs is where its text
       // comes from — the options picked, checked against the dialog the agent actually asked.
@@ -6749,6 +6834,8 @@ function wireClient(ws, session, taskId, sessionKey, sessions, backend) {
         finishFailedTaskChatTurn(session, session._codexTurn, () => {});
       }
       if (session.type === 'taskChat') {
+        // Stop also stops an objective check that has not started its turn yet.
+        cancelObjectiveCheck(session);
         // The stopped turn is over now, on every provider: the killed process sends nothing more,
         // so a message sent before it exits must not be refused as a turn still running.
         session.proc = null;
@@ -6904,6 +6991,7 @@ function wireClient(ws, session, taskId, sessionKey, sessions, backend) {
 module.exports = {
   handleAgentQuotaRequest,
   recordChatHistory, resumeChatFromHistory, // chat history (scripts/probe-chat-history.js drives them directly)
+  requestObjectiveGrouping, // the objective check after a task/project chat turn (task-chat-wiring.test.js)
   maybeRefirePlanReady,
   createHttpHandler,
   handleConnection,

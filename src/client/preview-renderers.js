@@ -305,6 +305,38 @@ function mediaPreview(preview, pdf) {
 registerPreviewRenderer('image', preview => mediaPreview(preview, false));
 registerPreviewRenderer('pdf', preview => mediaPreview(preview, true));
 
+const FOLDER_ICON = SVG_OPEN + '<path d="M1.5 4a1 1 0 0 1 1-1h4l1.7 2h5.3a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1Z"/></svg>';
+const FILE_ICON = SVG_OPEN + '<path d="M9 1.5H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-8Z M9 1.5v4h4"/></svg>';
+
+registerPreviewRenderer('directory', ({ entries, onOpenEntry }) => {
+  if (!Array.isArray(entries)) return message('unsupported');
+  if (!entries.length) return message('directory.empty');
+  const list = document.createElement('ul');
+  list.className = 'file-preview-directory';
+  const names = new Intl.Collator(getLocale(), { numeric: true });
+  const sorted = [...entries].sort((a, b) =>
+    Number(b.kind === 'directory') - Number(a.kind === 'directory') || names.compare(a.name, b.name));
+  for (const { name, kind } of sorted) {
+    const row = document.createElement('li');
+    const button = document.createElement('button');
+    button.type = 'button';
+    const folder = kind === 'directory';
+    button.dataset.kind = kind;
+    button.innerHTML = folder ? FOLDER_ICON : FILE_ICON;
+    const label = document.createElement('bdi');
+    label.textContent = name;
+    const type = document.createElement('span');
+    type.className = 'visually-hidden';
+    type.dataset.viewerMessage = folder ? 'taskChat.viewer.directory.folder' : 'taskChat.viewer.directory.file';
+    type.textContent = t(type.dataset.viewerMessage);
+    button.append(label, type);
+    button.addEventListener('click', () => onOpenEntry(name));
+    row.append(button);
+    list.append(row);
+  }
+  return list;
+});
+
 export function renderPreview(preview) {
   if (preview.message) return message(preview.message);
   const renderer = renderers.get(preview.kind);
@@ -313,6 +345,6 @@ export function renderPreview(preview) {
   // An HTML preview says it itself, under its switch.
   if (!preview.truncated || body.classList?.contains('file-preview-html')) return body;
   const wrapper = document.createElement('div');
-  wrapper.append(message('truncated'), body);
+  wrapper.append(message(preview.kind === 'directory' ? 'directory.truncated' : 'truncated'), body);
   return wrapper;
 }

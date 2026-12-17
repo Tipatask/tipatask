@@ -19,6 +19,7 @@ const { isPlaceholderDescription, placeholderError } = require('./tag-descriptio
 const { AuthCorruptedError } = require('../server/auth-guard');
 const { isValidTaskKey, maxNumbersByPrefix } = require('../server/task-key-format');
 const { buildArchitectureReply } = require('./arch-budget');
+const { resolveParentLink } = require('./parent-link');
 
 // Agents frequently pass keys with surrounding whitespace, brackets, quotes,
 // trailing punctuation, or lowercase prefixes (e.g. "c287", "[c287]", "c287.", "tpt214").
@@ -286,9 +287,11 @@ async function main() {
 
   server.tool(
     'update_task',
-    `Update a task. Use to change status, title, description, priority, tags, or dependencies. ${projectScopeNote}`,
+    `Update a task. Use to change status, title, description, priority, tags, dependencies, its parent (parent_key) or whether it is an objective (is_objective). ${projectScopeNote}`,
     {
       task_key: z.string().describe('Task key to update'),
+      parent_key: z.string().nullable().optional().describe("Link this task under a parent: an existing task key in this project, not a reservation placeholder, not this task or one of its descendants. null unlinks it. OMIT leaves it unchanged. Linking moves no status or sprint; create the objective in its children's latest sprint."),
+      is_objective: z.boolean().optional().describe('true makes this task an objective (the parent of related tasks, closed automatically once every child is closed); false makes it an ordinary task. OMIT leaves it unchanged.'),
       // C1184: per-project custom statuses — validated at call time against the
       // project's own registry (status-roles.js), not a fixed enum.
       status: z.string().optional().describe("New status — one of this project's configured status names. An invalid value returns an error listing the valid names; call get_task on any task or list_tasks to see real names in use."),
@@ -329,6 +332,28 @@ async function main() {
         update.dependencies = update.dependencies
           .map(d => normalizeTaskKey(d))
           .filter(d => d && d !== normalized);
+      }
+      // parent_key / is_objective → the backend's parentId / isObjective fields. The API's
+      // PATCH checks only that a parent_id is in this project, so the rest of the parent
+      // rule (no reservation, self or descendant) is checked here, before the write.
+      if (update.parent_key !== undefined) {
+        if (update.parent_key === null) {
+          update.parentId = null;
+        } else {
+          const link = await resolveParentLink({
+            parentKey: normalizeTaskKey(update.parent_key),
+            childKey: normalized,
+            getByKey: key => backend.getTask(key),
+            getById: async dbId => (await taskCache.getTasks(backend)).find(t => t.dbId === dbId) || null,
+          });
+          if (link.error) return { content: [{ type: 'text', text: link.error }], isError: true };
+          update.parentId = link.parent.id;
+        }
+        delete update.parent_key;
+      }
+      if (update.is_objective !== undefined) {
+        update.isObjective = update.is_objective;
+        delete update.is_objective;
       }
       // C1049: reserve_task_keys books placeholders at priority 0 (backlog) since the real
       // priority isn't known at reservation time. Finalizing one via update_task (title
@@ -432,12 +457,13 @@ async function main() {
 
   server.tool(
     'create_task',
-    `Create a new task. The task key is assigned by the API: OMIT task_key (preferred) and the response carries the allocated key. Pass task_key ONLY when this session obtained it from reserve_task_keys; any other key — including one computed from existing keys — is refused. ${projectScopeNote}`,
+    `Create a new task. The task key is assigned by the API: OMIT task_key (preferred) and the response carries the allocated key. Pass task_key ONLY when this session obtained it from reserve_task_keys; any other key — including one computed from existing keys — is refused. Creating two or more related tasks: first create their objective (is_objective: true), then create each task with parent_key set to the objective's key. ${projectScopeNote}`,
     {
       task_key: z.string().optional().describe('OMIT (preferred): the API allocates the next key in this project\'s sequence. Pass a key ONLY if this session got it from reserve_task_keys; any other key is refused.'),
       title: z.string().describe('Task title'),
       description: z.string().describe('Task description'),
-      parent_key: z.string().optional().describe('Existing parent task key in this project. Creates a linked subtask under that parent.'),
+      parent_key: z.string().optional().describe('Existing parent task key in this project (not a reservation placeholder). Creates a linked subtask under that parent; an objective parent then follows its open children into their latest sprint.'),
+      is_objective: z.boolean().optional().describe('true creates an objective: the parent of two or more related tasks. Create it first, then create each related task with parent_key set to its key. It closes itself once every child is closed. OMIT = an ordinary task.'),
       category: z.enum(['CODING', 'HUMAN']).default('CODING').describe('Category'),
       // C1184: no fixed default — resolved in the handler to this project's
       // is_workflow_start status name (legacy projects: 'pending').
@@ -579,13 +605,16 @@ async function main() {
         tags: args.tags,
       };
       if (args.parent_key !== undefined) {
-        const parentKey = normalizeTaskKey(args.parent_key);
-        const parent = parentKey && await backend.getTask(parentKey);
-        if (!parent || parent.id === normalizedTaskKey || isReservationPlaceholder(parent)) {
-          return { content: [{ type: 'text', text: 'parent_key must name an existing non-reservation parent in this project, different from the child.' }], isError: true };
-        }
-        fields.parentId = parentKey;
+        const link = await resolveParentLink({
+          parentKey: normalizeTaskKey(args.parent_key),
+          childKey: normalizedTaskKey,
+          getByKey: key => backend.getTask(key),
+          getById: async dbId => (await getAllTasks()).find(t => t.dbId === dbId) || null,
+        });
+        if (link.error) return { content: [{ type: 'text', text: link.error }], isError: true };
+        fields.parentId = link.parent.id;
       }
+      if (args.is_objective !== undefined) fields.isObjective = args.is_objective;
       let result;
       if (normalizedTaskKey) {
         // A reserved key: its placeholder row must still be the untouched reservation

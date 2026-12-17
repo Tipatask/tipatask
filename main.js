@@ -1377,22 +1377,19 @@ function registerIpcHandlers() {
       }
 
       // 5. Write .tipatask/config.json (full parity with wizard-created projects).
-      //    This handler rewrites the whole file, so an already-configured project's
-      //    PI_MODELS (set by a prior wizard/re-auth pass) must be carried forward when
-      //    Other Model is left unchecked this time — never blanked (C1101, extended to
-      //    the array in C1122). New non-empty rows from this payload win outright
-      //    (whole-array replace, not a per-row merge — the setup-modal payload always
-      //    carries every configured row, not just changed ones).
-      const { readProjectConfig, writeProjectConfig, sanitizePiModels, readPiEntries } = require('./src/server/project-config');
+      const { readProjectConfig, writeProjectConfig, sanitizePiModels } = require('./src/server/project-config');
       const { selectedPresetIds, copyTemplates, COMPOSE_PRESET } = require('./src/server/project-seeder');
       const savedCfg = readProjectConfig(projectPath) || {};
       const sameBinding = (!savedCfg.API_PROJECT_ID || String(savedCfg.API_PROJECT_ID) === String(apiProject.id))
         && (!savedCfg.API_BASE_URL || normalizeBaseUrl(savedCfg.API_BASE_URL) === normalizeBaseUrl(apiBaseUrl));
       const existingCfg = sameBinding ? savedCfg : {};
       const projectPresets = selectedPresetIds(apiProject.projectPresets);
+      // Submitted rows replace the array. With Other Model off, keep the raw rows:
+      // readPiEntries filters out models whose keys are missing on this machine.
+      const savedPiModels = Array.isArray(existingCfg.PI_MODELS) ? existingCfg.PI_MODELS : [];
       const piModels = Array.isArray(detailPiModels) && detailPiModels.length
         ? sanitizePiModels({ piModels: detailPiModels })
-        : readPiEntries(existingCfg);
+        : savedPiModels;
       // Legacy flat pair — pre-C1121 projects only carry-forward here; still-fresh legacy
       // values from this payload's TASK_AGENT/AVAILABLE_AGENTS flow have no flat piModel/
       // piApiKey source anymore (setup-modal.js is fully array-based as of C1122).

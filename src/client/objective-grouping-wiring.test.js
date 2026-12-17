@@ -36,7 +36,14 @@ function extractFunctionBody(source, name) {
 }
 
 test('no objective grouping setting is left: no Settings row, client state, prompt option or save-path gate', () => {
-  const RETIRED = /ObjectiveGrouping|objective-grouping|use_objective_grouping|useObjectiveGrouping|groupingEnabled/;
+  // (TPT9697) ws-handlers.js requestObjectiveGrouping() is the chats' server check that asks the
+  // agent to put loose new tasks under one objective, not the setting: only that name is let through.
+  const RETIRED = /(?<!request)ObjectiveGrouping|objective-grouping|use_objective_grouping|useObjectiveGrouping|groupingEnabled/;
+  for (const retired of ['getObjectiveGroupingEnabled', 'setObjectiveGroupingEnabled', 'resetObjectiveGroupingEnabled',
+    'writeProjectObjectiveGrouping', '_populateSettingsObjectiveGroupingRow', 'useObjectiveGrouping']) {
+    assert.match(retired, RETIRED, `the guard must still catch ${retired}()`);
+  }
+  assert.doesNotMatch('requestObjectiveGrouping', RETIRED);
   for (const file of [
     'task-board.js', 'template.html', 'group-label.js', 'i18n.js', 'chat-ui.js', 'chat-task-preview.js', 'utils.js',
     'objective-parent-task.js', 'project-policy-modal.js', 'project-profile.js', 'desktop-project-profile.js',

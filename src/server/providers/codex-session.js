@@ -387,6 +387,8 @@ function finalizeCodexTurn(session, taskId, code, emit, usage) {
   throttle.recordSuccess(taskId);
   session.proc = null;
   session._resultFinalized = false; // reset for next turn
+  // Last: the objective check (ws-handlers.js requestObjectiveGrouping()) may start a follow-up turn.
+  if (plainTurn) taskChatWidgets.taskChatTurnEnded(session);
 }
 
 // ── spawnCodexTurn ───────────────────────────────────────────────────────────

@@ -213,6 +213,73 @@ test('pi with the MCP bridge is told the bridged tool names instead of the REST 
     'the flag only changes Pi');
 });
 
+// (TPT9696) Each tool vocabulary's own calls for making an objective and a task under it.
+const OBJECTIVE_MODES = [
+  { provider: 'claude', piMcpBridge: false, create: '`create_task` with `is_objective: true`', child: '`create_task` with `parent_key` set to the objective\'s key', link: '`update_task` with `parent_key` set to the objective\'s key', convert: '`update_task` with `is_objective: true`' },
+  { provider: 'codex', piMcpBridge: false, create: '`create_task` with `is_objective: true`', child: '`create_task` with `parent_key` set to the objective\'s key', link: '`update_task` with `parent_key` set to the objective\'s key', convert: '`update_task` with `is_objective: true`' },
+  { provider: 'pi', piMcpBridge: true, create: '`tipatask__create_task` with `is_objective: true`', child: '`tipatask__create_task` with `parent_key` set to the objective\'s key', link: '`tipatask__update_task` with `parent_key` set to the objective\'s key', convert: '`tipatask__update_task` with `is_objective: true`' },
+  { provider: 'pi', piMcpBridge: false, create: 'POST /tasks with "is_objective":true', child: 'POST /tasks with "parent_id" set to the objective\'s numeric id', link: 'PATCH /tasks/<the task\'s KEY> with {"parent_id":<the objective\'s numeric id>}', convert: 'PATCH /tasks/<this task\'s KEY> with {"is_objective":true}' },
+];
+
+test('(TPT9696) task and project chats put two or more related new tasks under one objective, on every provider', () => {
+  for (const mode of OBJECTIVE_MODES) {
+    for (const projectChat of [false, true]) {
+      const label = `${mode.provider} bridge=${mode.piMcpBridge} project=${projectChat}`;
+      const prompt = buildTaskChatSystemPrompt({ provider: mode.provider, piMcpBridge: mode.piMcpBridge, ...(projectChat ? { project: { id: 2, name: 'P' } } : { task: TASK }) });
+      assert.match(prompt, /\nRelated tasks share one objective:\n/, label);
+      assert.match(prompt, /Two or more new tasks that belong together — parts of one goal, steps that build on each other, or the parts of a split — all go under one objective, HUMAN tasks included\./, label);
+      assert.match(prompt, /Reuse an objective that already holds this work instead of making another: one the user names/, label);
+      assert.ok(prompt.includes(`Otherwise create the objective first: ${mode.create}, a title naming the shared goal`), label);
+      assert.ok(prompt.includes(`Then create each task under it: ${mode.child}. A task that already exists goes under it with ${mode.link}.`), label);
+      assert.match(prompt, /category CODING, no dependencies and the priority of its tasks \(the latest sprint when they differ\)/, label);
+      assert.match(prompt, /Never create an objective for a single task or for tasks unrelated to each other, and never leave related new tasks without one unless the user says so/, label);
+      if (projectChat) {
+        // No task is selected: nothing of "this task" to reuse or split.
+        assert.doesNotMatch(prompt, /parentKey|this task when it is an objective|split this task/, label);
+      } else {
+        assert.ok(prompt.includes('this task when it is an objective (`isObjective` in its JSON — key `id`, numeric id `dbId`)'), label);
+        assert.ok(prompt.includes('the objective this task belongs to (key `parentKey`, numeric id `parentDbId`) when the new tasks continue its goal'), label);
+        assert.ok(prompt.includes(`When the user asks to split this task, it becomes the objective of its parts: mark it with ${mode.convert}, then create the parts under it.`), label);
+      }
+      // A vocabulary names only the calls it has: keys for MCP tools, numeric ids for REST.
+      if (mode.provider === 'pi' && !mode.piMcpBridge) assert.doesNotMatch(prompt, /parent_key|`create_task`|`update_task`/, label);
+      else assert.doesNotMatch(prompt, /"parent_id"|"is_objective"|POST \/tasks/, label);
+      assert.doesNotMatch(prompt, /READ-ONLY PLANNER|```json/, label);
+    }
+  }
+});
+
+test('objectiveCalls names each vocabulary\'s calls, the same ones the prompt and the objective check use', () => {
+  const { objectiveCalls } = require('./task-chat');
+  for (const mode of OBJECTIVE_MODES) {
+    const { provider, piMcpBridge, ...calls } = mode;
+    assert.deepEqual(objectiveCalls(provider, piMcpBridge), calls, `${provider} bridge=${piMcpBridge}`);
+  }
+  assert.deepEqual(objectiveCalls('codex', true), objectiveCalls('codex', false), 'the bridge flag only changes Pi');
+});
+
+test('(TPT9696) the Pi REST recipe makes an objective and links its tasks by numeric parent_id, and the tool passes those bodies on', () => {
+  const { resolveTipataskRequest } = require('./providers/pi-ext/tipatask-request.cjs');
+  for (const projectChat of [false, true]) {
+    const prompt = buildTaskChatSystemPrompt({ provider: 'pi', ...(projectChat ? { project: { id: 2, name: 'P' } } : { task: TASK }) });
+    assert.ok(prompt.includes('"category":"HUMAN" for a step only a person can do. Add "is_objective":true to create an objective, or "parent_id":<the objective\'s numeric id> to create a task under one.'));
+    assert.ok(prompt.includes('parent_id is a number — the `id` of the objective\'s POST /tasks or GET /tasks/<KEY> response — never a task key.'));
+    assert.match(prompt, /PATCH \/tasks\/<KEY> with any of \{[^}]*"parent_id","is_objective"[^}]*\}/);
+  }
+  // The request gate forwards what the recipe asks for unchanged: an objective, a HUMAN task under
+  // it, and a split that marks an existing task as an objective.
+  const env = { API_BASE_URL: 'https://api.example.test', API_PROJECT_ID: '2', API_TOKEN: 'secret-token' };
+  const objective = { title: 'Launch the venue', description: 'Shared goal.', category: 'CODING', priority: 12, is_objective: true };
+  const child = { title: 'Prepare the domain', description: 'Owner step.', category: 'HUMAN', priority: 12, parent_id: 40334 };
+  for (const [method, p, body] of [['POST', '/tasks', objective], ['POST', '/tasks', child], ['PATCH', '/tasks/TPT420', { is_objective: true }]]) {
+    const req = resolveTipataskRequest({ method, path: p, body }, env);
+    assert.equal(req.ok, true, `${method} ${p}`);
+    assert.deepEqual(JSON.parse(req.body), body);
+  }
+  // A body sent pre-serialized, as some models do, keeps parent_id a number.
+  assert.equal(JSON.parse(resolveTipataskRequest({ method: 'POST', path: '/tasks', body: JSON.stringify(child) }, env).body).parent_id, 40334);
+});
+
 test('a project language directive leads the prompt; none leaves it untouched', () => {
   const plain = buildTaskChatSystemPrompt({ provider: 'claude', task: TASK });
   assert.ok(plain.startsWith('TASK CHAT'));
