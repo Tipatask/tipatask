@@ -13,6 +13,7 @@ const { fetchTagDescriptions, buildTagDescriptionDirective } = require('../tag-d
 const { resolveModels, peekModelEntry } = require('./model-registry');
 const { projectHarness, taskHarness, presetDirective } = require('../project-seeder');
 const { winExecSpec } = require('../spawn-utils');
+const { EFFORT_LEVELS, cleanEffort } = require('../../agent-picks.mjs');
 
 function combineCommandOutput(stdout, stderr) {
   const out = stdout ? String(stdout) : '';
@@ -106,11 +107,6 @@ function commentLines(comments, types) {
 const PARENT_COMMENT_TYPES = new Set(['spec', 'comment']);
 // Pi-only truncation marker — see fitParentTaskBlock() below.
 const PARENT_BLOCK_TRUNCATION_MARKER = '\n\n… (parent context truncated)';
-
-// TPT286 — per-task reasoning effort levels. Mirror of the API's EFFORT_LEVELS
-// (api/src/lib/task-service.js, TPT284): ai/todo/server is a separate repo and cannot
-// require across the gitlink, so keep the two lists in sync by hand.
-const EFFORT_LEVELS = Object.freeze(['low', 'medium', 'high', 'max']);
 
 class BaseTaskAgent {
   buildPermissionPolicy(resolved) {
@@ -259,8 +255,7 @@ class BaseTaskAgent {
 
   // ── Per-task effort (TPT286) ──
   static taskEffort(task) {
-    const level = typeof task?.effort === 'string' ? task.effort.trim().toLowerCase() : '';
-    return EFFORT_LEVELS.includes(level) ? level : null;
+    return cleanEffort(task?.effort) ?? null;
   }
 
   // Task values use the API vocabulary; discovered defaults already use the CLI's.
@@ -617,14 +612,15 @@ class BaseTaskAgent {
     return `Parent objective execution: implement only this child, honoring this run\'s selected permissions. Guarded completion starts at most one next ready child inside the same parent, with this run\'s agent, model and permissions. Never start siblings yourself or change the parent\'s status. Failure, cancellation or refused completion stops the chain. Retry ${call} with this child\'s key once only if cowboyNext.reason is unavailable; report cowboyNext in the final reply.`;
   }
 
-  // Cowboy chain hand-off (ai/architecture/tt-task-agent.md § Cowboy Directive). Every ordinary
-  // task run gets it: scope, permission mode and successors may change after launch. Objective
+  // Cowboy chain hand-off (ai/architecture/tt-task-agent.md § Cowboy Directive). The session's
+  // cowboyChain flag reflects this task's own saved scope at spawn. Objective
   // chains have their own directives. Task App picks and starts the next tasks. The completion call
   // (complete_task / `tt complete`) asks for them itself and returns the answer as `cowboyNext`; the
   // agent calls start_next_tasks only to retry an `unavailable` answer, once. opts.nextCall is how this
   // agent reaches start_next_tasks (Pi passes its bridged tool or `tt next`). Compact wording is echoed
   // by Pi and must stay compact: no questions or status literals.
   buildCowboyDirective(opts = {}) {
+    if (opts.cowboyChain !== true || opts.permissionPolicy?.mode !== 'bypass') return '';
     if (opts.objectiveChain || (opts.parentPreparation ?? opts.task?.isObjective)) return '';
     const call = opts.nextCall || '`start_next_tasks(task_key)`';
     if (opts.compact) {

@@ -19,6 +19,7 @@ const config = require('./config');
 const { launchCowboyChain, cowboyRunTokens, withCowboyEnv, spawnTerminal, COWBOY_TOKEN_ENV, COWBOY_URL_ENV } = require('./terminal-session');
 const { createSession } = require('./session-state');
 const { getTaskAgent } = require('./task-agent');
+const { writeAgentPicks } = require('./agent-pick-store');
 
 const ROOT = '/projects/cowboy';
 const STATUSES = [
@@ -28,7 +29,7 @@ const STATUSES = [
   { name: 'canceled', is_workflow_canceled: true },
 ];
 // (TPT9194) What every pick of a Claude run on claude-opus-5-5 is saved with before it starts.
-const CLAUDE_PICK = { agentPermissionMode: 'bypass', cowboyMode: 'project', agentAssignee: 'claude', claudeModel: 'claude-opus-5-5' };
+const CLAUDE_PICK = { agentPermissionMode: 'bypass', agentAssignee: 'claude', claudeModel: 'claude-opus-5-5' };
 
 function row(id, fields = {}) {
   return { id, title: `Task ${id}`, description: `Do ${id}.`, status: 'pending', category: 'CODING', priority: 5, order: 0,
@@ -108,11 +109,11 @@ test('a finished cowboy run starts every qualifying dependent with its own agent
 
 // (TPT9194) The settings are saved before each start (never queued offline), so the start's fresh
 // read carries the bypass override a chain launch needs; the board hears of each saved pick.
-test('each pick is saved with the finished run\'s agent, model, Bypass and Cowboy-coding mode before it starts', async () => {
+test('each pick is saved with the finished run\'s agent, model and Bypass before it starts, keeping its own Cowboy mode', async () => {
   const tasks = [
     row('T1', { status: 'completed', agentPermissionMode: 'bypass' }),
-    row('T2', { dependencies: ['T1'], agentAssignee: null, claudeModel: null, codexModel: 'gpt-x', order: 1 }),
-    row('T3', { dependencies: ['T1'], agentAssignee: 'codex', agentPermissionMode: 'auto', cowboyMode: false, order: 2 }),
+    row('T2', { dependencies: ['T1'], agentAssignee: null, claudeModel: null, codexModel: 'gpt-x', cowboyMode: 'related', order: 1 }),
+    row('T3', { dependencies: ['T1'], agentAssignee: 'codex', agentPermissionMode: 'auto', cowboyMode: 'disabled', order: 2 }),
   ];
   const h = harness(tasks);
   assert.deepEqual(await h.run('T1'), { started: ['T2', 'T3'], reason: 'dependents', skipped: [] });
@@ -125,12 +126,51 @@ test('each pick is saved with the finished run\'s agent, model, Bypass and Cowbo
   // get_task on a pick after the chain step: the inherited fields; the other agents' models stay.
   const t2 = await h.backend.getTask('T2');
   assert.deepEqual([t2.agentAssignee, t2.claudeModel, t2.codexModel, t2.agentPermissionMode, t2.cowboyMode],
-    ['claude', 'claude-opus-5-5', 'gpt-x', 'bypass', 'project']);
+    ['claude', 'claude-opus-5-5', 'gpt-x', 'bypass', 'related']);
   const t3 = await h.backend.getTask('T3');
-  assert.deepEqual([t3.agentAssignee, t3.claudeModel, t3.agentPermissionMode, t3.cowboyMode], ['claude', 'claude-opus-5-5', 'bypass', 'project']);
-  assert.deepEqual(h.launches.map(l => [l.task.agentAssignee, l.task.agentPermissionMode]), [['claude', 'bypass'], ['claude', 'bypass']],
+  assert.deepEqual([t3.agentAssignee, t3.claudeModel, t3.agentPermissionMode, t3.cowboyMode], ['claude', 'claude-opus-5-5', 'bypass', 'disabled']);
+  assert.deepEqual(h.launches.map(l => [l.task.agentAssignee, l.task.agentPermissionMode, l.task.cowboyMode]),
+    [['claude', 'bypass', 'related'], ['claude', 'bypass', 'disabled']],
     'the launch carries the saved row');
   assert.deepEqual(h.taskUpdates, [{ id: 'T2', projectPath: ROOT }, { id: 'T3', projectPath: ROOT }]);
+});
+
+test('one online write per successor saves its own or remembered effort before launch', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tt-chain-effort-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const tasks = [
+    row('T1', { status: 'completed', effort: 'max' }),
+    row('T2', { dependencies: ['T1'], effort: null, agentAssignee: 'codex' }),
+    row('T3', { dependencies: ['T1'], effort: 'low' }),
+  ];
+  const h = harness(tasks, { root, runs: [cowboyRun('T1', { projectPath: root })] });
+  writeAgentPicks(root, { claude: { model: 'another', effort: 'high' }, codex: { effort: 'medium' } });
+  assert.deepEqual((await h.run('T1')).started, ['T2', 'T3']);
+  assert.deepEqual(h.backend.log.filter(e => e.update), [
+    { update: 'T2', fields: { ...CLAUDE_PICK, effort: 'high' }, opts: { queueOffline: false } },
+    { update: 'T3', fields: { ...CLAUDE_PICK, effort: 'low' }, opts: { queueOffline: false } },
+  ]);
+  assert.deepEqual(h.launches.map(l => l.task.effort), ['high', 'low']);
+  assert.equal((await h.backend.getTask('T2')).effort, 'high');
+  assert.equal((await h.backend.getTask('T3')).effort, 'low');
+});
+
+test('objective children resolve effort with the same rule and keep the parent run’s permission mode', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tt-objective-effort-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  writeAgentPicks(root, { codex: { effort: 'max' } });
+  for (const effort of [null, 'low']) {
+    const run = cowboyRun('T1', { projectPath: root, taskAgent: 'codex', taskAgentModel: 'chosen',
+      objectiveChain: { rootTaskId: 'T1' }, parentPreparation: true, permissionPolicy: { mode: 'auto' } });
+    const h = harness([
+      row('T1', { status: 'in_progress', dbId: 1, isObjective: true }),
+      row('T2', { parentDbId: 1, dbId: 2, effort }),
+    ], { root, runs: [run] });
+    assert.deepEqual((await h.run('T1')).started, ['T2']);
+    assert.deepEqual(h.backend.log[0].fields, { agentAssignee: 'codex', codexModel: 'chosen',
+      effort: effort ?? 'max', agentPermissionMode: 'auto', cowboyMode: 'disabled' });
+    assert.equal(h.launches[0].task.effort, effort ?? 'max');
+  }
 });
 
 test('each launch agent hands on its own model field; a run with no model hands on only its agent', async () => {
@@ -138,13 +178,13 @@ test('each launch agent hands on its own model field; a run with no model hands 
     const tasks = [row('T1', { status: 'completed', agentPermissionMode: 'bypass' }), row('T2', { dependencies: ['T1'], agentAssignee: 'claude' })];
     const h = harness(tasks, { runs: [cowboyRun('T1', { taskAgent: agent, taskAgentModel: model })] });
     assert.deepEqual((await h.run('T1')).started, ['T2'], agent);
-    assert.deepEqual(h.backend.log[0].fields, { agentPermissionMode: 'bypass', cowboyMode: 'project', agentAssignee: agent, [field]: model });
+    assert.deepEqual(h.backend.log[0].fields, { agentPermissionMode: 'bypass', agentAssignee: agent, [field]: model });
     assert.deepEqual([h.launches[0].agent, h.launches[0].model], [agent, model]);
   }
   const tasks = [row('T1', { status: 'completed', agentPermissionMode: 'bypass' }), row('T2', { dependencies: ['T1'], agentAssignee: 'claude', codexModel: 'own' })];
   const h = harness(tasks, { runs: [cowboyRun('T1', { taskAgent: 'codex', taskAgentModel: '' })] });
   await h.run('T1');
-  assert.deepEqual(h.backend.log[0].fields, { agentPermissionMode: 'bypass', cowboyMode: 'project', agentAssignee: 'codex' });
+  assert.deepEqual(h.backend.log[0].fields, { agentPermissionMode: 'bypass', agentAssignee: 'codex' });
   assert.deepEqual([h.launches[0].agent, h.launches[0].model, tasks[1].codexModel], ['codex', '', 'own']);
 });
 
@@ -154,16 +194,18 @@ test('a pick whose settings were not saved does not start and is reported as upd
     row('T2', { dependencies: ['T1'], order: 1 }),
     row('T3', { dependencies: ['T1'], order: 2 }),
     row('T4', { dependencies: ['T1'], order: 3 }),
+    row('T5', { dependencies: ['T1'], order: 4, effort: 'high' }),
   ];
   const h = harness(tasks);
   const save = h.backend.updateTask;
   h.backend.updateTask = async (id, fields, opts) => {
     if (id === 'T2') throw new Error('API down');
     if (id === 'T3') return { ...tasks[2], agentPermissionMode: null }; // the override did not stick
+    if (id === 'T5') return { ...tasks[4], agentPermissionMode: 'bypass', effort: null };
     return save(id, fields, opts);
   };
   assert.deepEqual(await h.run('T1'), { started: ['T4'], reason: 'dependents',
-    skipped: [{ key: 'T2', reason: 'update_failed' }, { key: 'T3', reason: 'update_failed' }] });
+    skipped: [{ key: 'T2', reason: 'update_failed' }, { key: 'T3', reason: 'update_failed' }, { key: 'T5', reason: 'update_failed' }] });
   assert.deepEqual(h.launches.map(l => l.task.id), ['T4']);
   assert.deepEqual(h.taskUpdates.map(u => u.id), ['T4']);
   // A deleted pick (the write answers null) and no pick saved at all: nothing started.
@@ -315,7 +357,7 @@ test('the PTY env carries the run\'s own token and route URL, and never an inher
 
 // The real spawnTerminal() up to pty.spawn, as vcs-spawn.test.js drives it: what makes a run a
 // cowboy run, and what reaches the agent's spec and env.
-test('spawnTerminal: bypass with the task flag or a chain launch makes a cowboy run; a chain launch outside bypass is refused', async t => {
+test('spawnTerminal: only the task’s saved scope enables Cowboy in Bypass, and all chained starts require Bypass', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tt-cowboy-spawn-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
@@ -374,8 +416,10 @@ test('spawnTerminal: bypass with the task flag or a chain launch makes a cowboy 
   assert.equal(new Set(envs.map(env => env[COWBOY_TOKEN_ENV])).size, envs.length, 'each run has its own token');
 
   const chained = await spawn(row('T3', { agentPermissionMode: 'bypass', cowboyMode: false }),
-    { cowboyChain: true, env: { [COWBOY_TOKEN_ENV]: 'chain-token' } });
-  assert.equal(chained.cowboyChain, true);
+    { cowboyChain: true, cowboyScope: 'project', env: { [COWBOY_TOKEN_ENV]: 'chain-token' } });
+  assert.equal(chained.cowboyScope, 'disabled', 'a launch option cannot override the saved task');
+  assert.equal(chained.cowboyChain, false);
+  assert.equal(specs.at(-1).cowboyChain, false);
   assert.equal(chained._cowboyToken, 'chain-token');
   assert.equal(envs.at(-1)[COWBOY_TOKEN_ENV], 'chain-token');
 
@@ -403,7 +447,7 @@ test('spawnTerminal: bypass with the task flag or a chain launch makes a cowboy 
   assert.equal(objectiveChild.cowboyChain, false);
 
   const spawned = envs.length;
-  await assert.rejects(spawn(row('T4', { agentPermissionMode: null }), { cowboyChain: true, env: { [COWBOY_TOKEN_ENV]: 'x' } }),
+  await assert.rejects(spawn(row('T4', { agentPermissionMode: null, cowboyMode: 'disabled' }), { cowboyChain: true, env: { [COWBOY_TOKEN_ENV]: 'x' } }),
     /Cowboy chain launches run only in Bypass mode/);
   assert.equal(envs.length, spawned, 'nothing was spawned');
 });
@@ -412,8 +456,8 @@ test('spawnTerminal: bypass with the task flag or a chain launch makes a cowboy 
 for (const scope of ['related', 'project']) test(`a ${scope} waterfall preserves origin through dependents before sprint fallback`, async () => {
   const tasks = [
     row('T1', { status: 'completed', agentPermissionMode: 'bypass', cowboyMode: scope, priority: 5 }),
-    row('T2', { dependencies: ['T1'], priority: 6 }),
-    row('T3', { dependencies: ['T2'], priority: 8 }),
+    row('T2', { dependencies: ['T1'], cowboyMode: scope, priority: 6 }),
+    row('T3', { dependencies: ['T2'], cowboyMode: scope, priority: 8 }),
     row('T4', { priority: 5, order: 1 }),
     row('T5', { priority: 7, category: 'HUMAN' }),
     row('T6', { priority: 9 }),
@@ -425,12 +469,12 @@ for (const scope of ['related', 'project']) test(`a ${scope} waterfall preserves
     assert.deepEqual(result.started, expected ? [expected] : []);
     if (!expected) return;
     const launch = h.launches.at(-1);
-    assert.equal(launch.cowboyScope, scope);
+    assert.equal(launch.task.cowboyMode, scope);
     assert.equal(launch.cowboyContext.originTaskId, 'T1');
     assert.equal(launch.cowboyContext.originSprint, 5);
     const next = tasks.find(t => t.id === expected);
     next.status = 'completed';
-    h.sessions.set(`${expected}\0${ROOT}`, cowboyRun(expected, { cowboyScope: launch.cowboyScope,
+    h.sessions.set(`${expected}\0${ROOT}`, cowboyRun(expected, { cowboyScope: launch.task.cowboyMode,
       cowboyContext: launch.cowboyContext, _cowboyToken: launch.env[COWBOY_TOKEN_ENV] }));
   };
   await step('T1', 'T2');
@@ -468,7 +512,7 @@ for (const source of ['task', 'project']) test(`enabling Whole Project and Bypas
   const context = { originTaskId: 'T1', originSprint: 7, sprint: 7, order: 12 };
   assert.deepEqual(run.cowboyContext, context);
   assert.deepEqual(h.launches[0].cowboyContext, context);
-  assert.equal(h.launches[0].cowboyScope, 'project');
+  assert.equal(h.launches[0].task.cowboyMode, 'project');
 });
 
 for (const scope of ['related', 'project']) test(`completion uses saved ${scope} scope instead of the launch scope`, async () => {
@@ -478,7 +522,7 @@ for (const scope of ['related', 'project']) test(`completion uses saved ${scope}
     { runs: [cowboyRun('T1', { cowboyScope: scope === 'related' ? 'project' : 'related', cowboyContext: context })] });
   assert.deepEqual(await h.run('T1'), { started: scope === 'project' ? ['T3'] : [], reason: scope === 'project' ? 'sprint' : 'none', skipped: [] });
   if (scope === 'project') {
-    assert.equal(h.launches[0].cowboyScope, 'project');
+    assert.equal(h.launches[0].task.cowboyMode, 'project');
     assert.deepEqual(h.launches[0].cowboyContext, { ...context, order: 11 });
   } else assert.equal(h.backend.log.length, 0);
 });

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import {
   AGENT_PICK_STORAGE_KEY, AGENT_PICK_AGENTS, AGENT_PICK_EFFORT_AGENTS, AGENT_PICK_MODEL_EFFORT_AGENTS,
   normalizeAgentPicks, recordAgentPick, agentPickOf, agentPickChecks,
-  agentPickStorageKey, lastAgentPick, rememberAgentPick, piStartEffort, taskStartPicks,
+  agentPickStorageKey, lastAgentPick, rememberAgentPick, reportAgentPicks, piStartEffort, taskStartPicks,
   OBJECTIVE_PRESET_STORAGE_KEY, readObjectivePreset, rememberObjectivePreset,
 } from './agent-pick-memory.js';
 import { BULK_MODEL_FIELDS, BULK_EFFORT_AGENTS } from './bulk-changes.js';
@@ -39,6 +39,40 @@ function fakeWindow(t, { search = '', storage = new Map(), failWrites = false, f
   });
   return { storage, state, setSearch: (next) => { globalThis.location.search = next; } };
 }
+
+test('the initial report and later picks reach the local listener in order and retain their project', async t => {
+  const { storage, setSearch } = fakeWindow(t, { search: '?projectPath=%2Fone' });
+  storage.set(agentPickStorageKey(), JSON.stringify({ claude: { model: 'opus', efforts: { opus: ' HIGH ' } } }));
+  globalThis.window = { electronAPI: {} };
+  t.after(() => { delete globalThis.window; });
+  const first = Promise.withResolvers();
+  const reports = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    reports.push([url, options.method, JSON.parse(options.body)]);
+    if (reports.length === 1) await first.promise;
+    return { ok: true };
+  });
+  const initial = reportAgentPicks();
+  rememberAgentPick('claude', { effort: 'low' });
+  rememberAgentPick('pi', { model: 'a', effort: 'max' });
+  rememberAgentPick('pi', { model: 'b' });
+  setSearch('?projectPath=%2Ftwo');
+  const switched = reportAgentPicks();
+  await Promise.resolve();
+  assert.equal(reports.length, 1, 'later writes wait for the initial report');
+  first.resolve();
+  await initial;
+  await switched;
+  const one = '/api/project/agent-picks?projectPath=%2Fone';
+  const claude = { model: 'opus', effort: 'low' };
+  assert.deepEqual(reports, [
+    [one, 'POST', { claude: { model: 'opus', effort: 'high' } }],
+    [one, 'POST', { claude }],
+    [one, 'POST', { claude, pi: { model: 'a', efforts: { a: 'max' } } }],
+    [one, 'POST', { claude, pi: { model: 'b', efforts: { a: 'max' } } }],
+    ['/api/project/agent-picks?projectPath=%2Ftwo', 'POST', {}],
+  ]);
+});
 
 test('the agents with models and with an effort setting are the bulk bar\'s', () => {
   assert.deepEqual([...AGENT_PICK_AGENTS], Object.keys(BULK_MODEL_FIELDS));

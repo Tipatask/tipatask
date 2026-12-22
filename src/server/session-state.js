@@ -80,9 +80,8 @@ function createSession(ws, pending, tabId, projectPath) {
     permissionMode: { requested: null, confirmed: null, pending: false, error: null },
     _permissionEpoch: 0, // Invalidates queued approval submissions across live switches.
     _permissionGate: null,
-    // (TPT9162) Cowboy chain run state, reset by every spawnTerminal(): a bypass run whose task has
-    // cowboyMode on or that launchCowboyChain() started; its per-run token (TIPATASK_COWBOY_TOKEN,
-    // never sent to a client); and the one chain decision it made ({ started, reason } once made).
+    // spawnTerminal() enables chaining only for Bypass runs with Cowboy mode saved on this task.
+    // Every run has a private token and can record one decision against the current settings.
     cowboyChain: false,
     objectiveChain: null,             // Parent-scoped sequential child execution
     parentPreparation: false,

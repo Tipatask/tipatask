@@ -1,6 +1,6 @@
 'use strict';
 
-// Cowboy chain hand-off: every ordinary task run reads the live completion outcome,
+// Cowboy chain hand-off: a Cowboy-enabled Bypass run reads the live completion outcome,
 // never starting tasks itself. Successful completion asks Task App for the decision, and
 // start_next_tasks (Claude/Codex), the bridged tool or `tt next` (Pi) is only the retry of an
 // `unavailable` answer. Modeled on follow-up-prompt.test.js — see ai/architecture/tt-task-agent.md
@@ -47,10 +47,11 @@ function kickoff(agent, t, extra = {}) {
 
 // ── BaseTaskAgent#buildCowboyDirective ──
 
-test('buildCowboyDirective: every ordinary task run gets live completion guidance', () => {
+test('buildCowboyDirective: only Cowboy-enabled Bypass runs get live completion guidance', () => {
   const agent = bareAgent();
   const bypass = policy(agent, 'bypass');
-  assert.ok(agent.buildCowboyDirective({ cowboyChain: true, permissionPolicy: bypass }).startsWith('Cowboy chain:'));
+  const enabled = { cowboyChain: true, permissionPolicy: bypass };
+  cowboyChain(agent.buildCowboyDirective(enabled));
   for (const opts of [
     {},
     { cowboyChain: true },
@@ -61,11 +62,11 @@ test('buildCowboyDirective: every ordinary task run gets live completion guidanc
     { cowboyChain: true, permissionPolicy: policy(agent, 'plan') },
     { cowboyChain: true, permissionPolicy: policy(agent, null) },
   ]) {
-    cowboyChain(agent.buildCowboyDirective(opts));
+    assert.equal(agent.buildCowboyDirective(opts), '');
   }
-  cowboyChain(agent.buildCowboyDirective());
+  assert.equal(agent.buildCowboyDirective(), '');
   for (const opts of [{ objectiveChain: { rootTaskId: 'P1' } }, { parentPreparation: true }, { task: { isObjective: true } }]) {
-    assert.equal(agent.buildCowboyDirective(opts), '', 'objective runs retain their separate chain guidance');
+    assert.equal(agent.buildCowboyDirective({ ...enabled, ...opts }), '', 'objective runs retain their separate chain guidance');
   }
 });
 
@@ -119,7 +120,7 @@ test('PiAgent#buildCowboyDirective: always compact; bridged tool with the MCP br
     cowboyChain(note);
     assert.doesNotMatch(note, /complete_task/);
   }
-  cowboyChain(pi.buildCowboyDirective({ ...opts, permissionPolicy: policy(pi, 'auto') }));
+  assert.equal(pi.buildCowboyDirective({ ...opts, permissionPolicy: policy(pi, 'auto') }), '');
 });
 
 test('buildCowboyDirective: no line can false-trigger line or tail attention detection', () => {
@@ -163,16 +164,17 @@ for (const Agent of AGENTS) {
     else assert.match(prompt, /tipatask-local tool `start_next_tasks\(task_key\)`/);
   });
 
-  test(`${id}: live completion guidance also reaches runs without Cowboy or Bypass at startup`, (t) => {
+  test(`${id}: ordinary kickoffs omit Cowboy instructions without both Cowboy and Bypass`, (t) => {
     const agent = new Agent();
     for (const extra of [
       { permissionPolicy: policy(agent, 'bypass') },
+      { permissionPolicy: policy(agent, 'bypass'), cowboyChain: false, task: { cowboyMode: 'disabled' }, piMcpBridge: true },
       { permissionPolicy: policy(agent, 'auto'), cowboyChain: true },
       { permissionPolicy: policy(agent, 'plan'), cowboyChain: true },
       { cowboyChain: true },
     ]) {
       const prompt = kickoff(agent, t, extra);
-      cowboyChain(prompt);
+      cowboyChain(prompt, false);
     }
   });
 
@@ -191,7 +193,7 @@ for (const Agent of AGENTS) {
   });
 }
 
-test('SIMPLE_MODE keeps the directive for enforced policies and Codex/Pi Plan', (t) => {
+test('SIMPLE_MODE keeps the directive only for Cowboy-enabled Bypass runs', (t) => {
   const config = require('../config');
   const previous = config.SIMPLE_MODE;
   config.SIMPLE_MODE = true;
@@ -200,7 +202,9 @@ test('SIMPLE_MODE keeps the directive for enforced policies and Codex/Pi Plan', 
     const agent = new Agent();
     // Claude's native Plan debug path returns the bare prompt before any shared directive.
     for (const mode of agent.id === 'claude' ? ['auto', 'bypass'] : ['plan', 'auto', 'bypass']) {
-      cowboyChain(kickoff(agent, t, { permissionPolicy: policy(agent, mode), cowboyChain: false }));
+      const permissionPolicy = policy(agent, mode);
+      cowboyChain(kickoff(agent, t, { permissionPolicy, cowboyChain: false }), false);
+      cowboyChain(kickoff(agent, t, { permissionPolicy, cowboyChain: true }), mode === 'bypass');
     }
   }
 });
@@ -240,6 +244,6 @@ test('Pi cowboy kickoff stays echo-safe and under the Pi prompt budget', (t) => 
     const growth = prompt.length - agent.buildPrompt('Do the thing.', opts).length;
     t.diagnostic(`Pi cowboy ${JSON.stringify(scenario)}: ${prompt.length} / 12000 (+${growth})`);
     assert.ok(prompt.length < 12000, `${JSON.stringify(scenario)} prompt grew to ${prompt.length} chars`);
-    assert.equal(growth, 0, 'the launch-time Cowboy flag does not change the guidance');
+    assert.equal(growth, agent.buildCowboyDirective({ ...opts, cowboyChain: true }).length + 1, 'only the directive and its newline are added');
   }
 });

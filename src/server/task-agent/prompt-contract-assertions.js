@@ -104,7 +104,11 @@ function followUps(text) {
   assert.match(text, /Skip trivia/, 'trivia is skipped');
 }
 
-function cowboyChain(text) {
+function cowboyChain(text, enabled = true) {
+  if (!enabled) {
+    assert.doesNotMatch(text, /Cowboy chain:|cowboyNext|start_next_tasks|tt next\b|successor tasks|start or work on the next tasks/);
+    return;
+  }
   once(text, /Cowboy chain:/, 'cowboy chain directive delivered exactly once');
   once(text, /Cowboy scope, permission mode and successor tasks can change/, 'scope, mode and successors may change');
   once(text, /[Dd]o not rely on the startup snapshot/, 'startup state is not authoritative');

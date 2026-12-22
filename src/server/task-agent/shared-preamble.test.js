@@ -51,8 +51,8 @@ test('buildSharedPreamble: absent optional data emits no empty directive', () =>
     assert.equal(p.tagDesc, '');
     assert.equal(p.kbDiscovery, '');
     assert.equal(p.ciTests, '');
-    assert.ok(p.cowboy.startsWith('Cowboy chain:'));
-    assert.deepEqual(p.directives, [p.processSafety, p.resourceLimits, p.kbHygiene, p.taskStatus, p.replyLanguage, p.followUps, p.cowboy]);
+    assert.equal(p.cowboy, '');
+    assert.deepEqual(p.directives, [p.processSafety, p.resourceLimits, p.kbHygiene, p.taskStatus, p.replyLanguage, p.followUps]);
     assert.ok(p.directives.every(d => typeof d === 'string' && d.trim().length > 0));
   }
 });
@@ -66,7 +66,7 @@ test('buildSharedPreamble: fixed order vcs -> tagDesc -> processSafety -> resour
   for (const agent of [bareAgent(), new ClaudeAgent(), new CodexAgent(), new PiAgent()]) {
     const p = agent.buildSharedPreamble(ALL_OPTS);
     assert.ok(p.vcs && p.tagDesc, 'both optional directives must render for this fixture');
-    assert.deepEqual(p.directives, [p.vcs, p.tagDesc, p.processSafety, p.resourceLimits, p.kbHygiene, p.taskStatus, p.replyLanguage, p.followUps, p.cowboy]);
+    assert.deepEqual(p.directives, [p.vcs, p.tagDesc, p.processSafety, p.resourceLimits, p.kbHygiene, p.taskStatus, p.replyLanguage, p.followUps]);
   }
 });
 
@@ -76,7 +76,7 @@ test('buildSharedPreamble: a compose-mode CODING task adds the kbDiscovery slot 
   for (const agent of [bareAgent(), new ClaudeAgent(), new CodexAgent(), new PiAgent()]) {
     const p = agent.buildSharedPreamble({ ...ALL_OPTS, ...compose });
     assert.ok(p.kbDiscovery.startsWith('KB discovery:'), agent.id);
-    assert.deepEqual(p.directives, [p.vcs, p.tagDesc, p.processSafety, p.resourceLimits, p.kbHygiene, p.kbDiscovery, p.taskStatus, p.replyLanguage, p.followUps, p.cowboy]);
+    assert.deepEqual(p.directives, [p.vcs, p.tagDesc, p.processSafety, p.resourceLimits, p.kbHygiene, p.kbDiscovery, p.taskStatus, p.replyLanguage, p.followUps]);
     const variant = agent.getPreamblePolicy().compact ? { compact: true } : {};
     assert.equal(p.kbDiscovery, agent.buildKbDiscoveryDirective({ ...ALL_OPTS, ...compose, ...variant }));
     // A vcsContext gives it the guarded-completion deadline, like kbHygiene and followUps.
@@ -97,11 +97,11 @@ test('buildSharedPreamble: a resolved CI test suite adds the ciTests slot after 
   for (const agent of [bareAgent(), new ClaudeAgent(), new CodexAgent(), new PiAgent()]) {
     const p = agent.buildSharedPreamble({ ...ALL_OPTS, ...suite });
     assert.ok(p.ciTests.startsWith('CI-compatible tests:'), agent.id);
-    assert.deepEqual(p.directives, [p.vcs, p.tagDesc, p.processSafety, p.resourceLimits, p.kbHygiene, p.ciTests, p.taskStatus, p.replyLanguage, p.followUps, p.cowboy]);
+    assert.deepEqual(p.directives, [p.vcs, p.tagDesc, p.processSafety, p.resourceLimits, p.kbHygiene, p.ciTests, p.taskStatus, p.replyLanguage, p.followUps]);
     const variant = agent.getPreamblePolicy().compact ? { compact: true } : {};
     assert.equal(p.ciTests, agent.buildCiTestDirective({ ...suite, ...variant }));
     const both = agent.buildSharedPreamble({ ...ALL_OPTS, ...compose, ...suite });
-    assert.deepEqual(both.directives, [both.vcs, both.tagDesc, both.processSafety, both.resourceLimits, both.kbHygiene, both.kbDiscovery, both.ciTests, both.taskStatus, both.replyLanguage, both.followUps, both.cowboy]);
+    assert.deepEqual(both.directives, [both.vcs, both.tagDesc, both.processSafety, both.resourceLimits, both.kbHygiene, both.kbDiscovery, both.ciTests, both.taskStatus, both.replyLanguage, both.followUps]);
     // Every other project: no slot, and the remaining directives are untouched.
     assert.equal(agent.buildSharedPreamble({ ...ALL_OPTS, ciTests: null }).ciTests, '');
     assert.deepEqual(agent.buildSharedPreamble({ ...ALL_OPTS, ciTests: null }).directives, agent.buildSharedPreamble(ALL_OPTS).directives);
@@ -117,9 +117,9 @@ test('buildSharedPreamble: a bypass cowboy run adds the cowboy slot last, after 
     // Pi gets compact wording whatever the caller passes; the others follow the policy's variant.
     const variant = agent.getPreamblePolicy().compact ? { compact: true } : {};
     assert.equal(p.cowboy, agent.buildCowboyDirective({ ...ALL_OPTS, permissionPolicy, cowboyChain: true, ...variant }));
-    assert.equal(agent.buildSharedPreamble({ ...ALL_OPTS, permissionPolicy }).cowboy, p.cowboy);
+    assert.equal(agent.buildSharedPreamble({ ...ALL_OPTS, permissionPolicy }).cowboy, '');
     const auto = agent.buildPermissionPolicy({ mode: 'auto', source: 'task' });
-    assert.equal(agent.buildSharedPreamble({ ...ALL_OPTS, permissionPolicy: auto, cowboyChain: true }).cowboy, p.cowboy);
+    assert.equal(agent.buildSharedPreamble({ ...ALL_OPTS, permissionPolicy: auto, cowboyChain: true }).cowboy, '');
   }
 });
 

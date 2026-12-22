@@ -238,24 +238,51 @@ test('a chained start sends the Start kickoff and asks for the inherited agent, 
 });
 
 // (TPT9194) What a pick inherits from the finished run, and the fields written to it before it starts.
-test('a pick inherits the finished run\'s agent and model, Bypass and Cowboy-coding mode', () => {
+test('a pick inherits the finished run\'s agent and model plus Bypass, leaving Cowboy mode untouched', () => {
   assert.deepEqual(chainInheritance({ taskAgent: 'claude', taskAgentModel: ' claude-opus-5-5 ' }), { agent: 'claude', model: 'claude-opus-5-5' });
   assert.deepEqual(chainInheritance({ taskAgent: 'codex', taskAgentModel: '' }), { agent: 'codex', model: '' });
   assert.deepEqual(chainInheritance({ taskAgent: 'gemini', taskAgentModel: 'gemini-x' }), { agent: null, model: '' });
   assert.deepEqual(chainInheritance(null), { agent: null, model: '' });
 
   assert.deepEqual(chainPickFields({ agent: 'claude', model: 'claude-opus-5-5' }),
-    { agentPermissionMode: 'bypass', cowboyMode: 'project', agentAssignee: 'claude', claudeModel: 'claude-opus-5-5' });
+    { agentPermissionMode: 'bypass', agentAssignee: 'claude', claudeModel: 'claude-opus-5-5' });
   assert.deepEqual(chainPickFields({ agent: 'codex', model: 'gpt-5.5-codex' }),
-    { agentPermissionMode: 'bypass', cowboyMode: 'project', agentAssignee: 'codex', codexModel: 'gpt-5.5-codex' });
+    { agentPermissionMode: 'bypass', agentAssignee: 'codex', codexModel: 'gpt-5.5-codex' });
   assert.deepEqual(chainPickFields({ agent: 'pi', model: 'deepseek/deepseek-v4' }),
-    { agentPermissionMode: 'bypass', cowboyMode: 'project', agentAssignee: 'pi', piModel: 'deepseek/deepseek-v4' });
+    { agentPermissionMode: 'bypass', agentAssignee: 'pi', piModel: 'deepseek/deepseek-v4' });
   assert.deepEqual(chainPickFields({ agent: 'codex', model: '' }),
-    { agentPermissionMode: 'bypass', cowboyMode: 'project', agentAssignee: 'codex' }, 'no model reported: the model fields stay');
-  assert.deepEqual(chainPickFields({ agent: null, model: '' }), { agentPermissionMode: 'bypass', cowboyMode: 'project' });
-  assert.deepEqual(chainPickFields(), { agentPermissionMode: 'bypass', cowboyMode: 'project' });
+    { agentPermissionMode: 'bypass', agentAssignee: 'codex' }, 'no model reported: the model fields stay');
+  assert.deepEqual(chainPickFields({ agent: null, model: '' }), { agentPermissionMode: 'bypass' });
+  assert.deepEqual(chainPickFields(), { agentPermissionMode: 'bypass' });
 });
 
+
+test('a chain saves the task level first, then the remembered effort for the launch agent', () => {
+  const picks = {
+    claude: { model: 'another', effort: 'high' },
+    codex: { model: 'previous', effort: 'max' },
+  };
+  const inherited = { agent: 'claude', model: 'opus' };
+  const task = { agentAssignee: 'codex', effort: 'low' };
+  assert.deepEqual(chainPickFields(inherited, task, picks),
+    { agentPermissionMode: 'bypass', agentAssignee: 'claude', claudeModel: 'opus', effort: 'low' });
+  assert.equal(chainPickFields(inherited, { effort: null }, picks).effort, 'high');
+  assert.equal(chainPickFields({ agent: 'codex', model: 'new' }, {}, picks).effort, 'max');
+  assert.equal(chainPickFields({ agent: 'codex' }, { effort: 'invalid' }, picks).effort, 'max');
+  assert.equal(Object.hasOwn(chainPickFields(inherited, { effort: null }, {}), 'effort'), false);
+  assert.equal(Object.hasOwn(chainPickFields(inherited, {}, { claude: { effort: 'inherit' } }), 'effort'), false);
+});
+
+test('Pi uses the exact inherited model, or the retained task model, never another model’s level', () => {
+  const picks = { pi: { model: 'other', efforts: { chosen: 'high', other: 'medium' } } };
+  const inherited = { agent: 'pi', model: 'chosen' };
+  assert.equal(chainPickFields(inherited, { piModel: 'other', effort: 'low' }, picks).effort, 'low');
+  assert.equal(chainPickFields(inherited, { piModel: 'other' }, picks).effort, 'high');
+  assert.equal(chainPickFields({ agent: 'pi' }, { piModel: 'other' }, picks).effort, 'medium');
+  for (const model of ['unknown', '']) {
+    assert.equal(Object.hasOwn(chainPickFields({ agent: 'pi', model }, {}, picks), 'effort'), false);
+  }
+});
 
 test('Disabled stops; Related follows dependencies only, across sprints', () => {
   const dependent = task('T2', { priority: 10, dependencies: ['T1'] });

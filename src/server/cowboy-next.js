@@ -5,6 +5,7 @@
 // Runtime gates, inherited settings, mutex and fresh sessions belong to terminal-session.js.
 
 const { normalizeCowboyScope } = require('../cowboy-mode.mjs');
+const { AGENT_PICK_AGENTS: LAUNCH_AGENTS, pickEffort } = require('../agent-picks.mjs');
 const { validateMode } = require('./permission-policy');
 const { isClosedName } = require('./status-roles');
 
@@ -16,7 +17,6 @@ const SKIP_REASONS = Object.freeze(['objective', 'reservation', 'category', 'hum
 // console-modal.js buildTaskSessionPrompt() cuts the description at MAX_DESC_LEN (client
 // constants.js); a chained start sends the kickoff a Start click sends.
 const KICKOFF_DESC_MAX = 6000;
-const LAUNCH_AGENTS = Object.freeze(['claude', 'codex', 'pi']);
 // (TPT9194) The task field that pins each launch agent's model.
 const MODEL_FIELDS = Object.freeze({ claude: 'claudeModel', codex: 'codexModel', pi: 'piModel' });
 
@@ -117,14 +117,21 @@ function chainInheritance(run) {
   return { agent, model };
 }
 
-// (TPT9194) The fields written to a pick before it starts: the task override `bypass`, so the
-// chained launch may run (spawnTerminal() refuses one outside bypass), and Cowboy-coding mode, so
-// the chain goes on from it; with an inherited agent, also agentAssignee and that agent's model field.
-function chainPickFields({ agent = null, model = '', scope = 'project' } = {}) {
-  const fields = { agentPermissionMode: 'bypass', cowboyMode: normalizeCowboyScope(scope) };
+// A chained start requires Bypass. Omit Cowboy mode so the task keeps the user's choice,
+// including any edit made between selection and the write.
+function chainPickFields({ agent = null, model = '' } = {}, task = {}, picks = {}) {
+  const fields = { agentPermissionMode: 'bypass' };
   if (LAUNCH_AGENTS.includes(agent)) {
     fields.agentAssignee = agent;
     if (model) fields[MODEL_FIELDS[agent]] = model;
+  }
+  // The run supplies the model, never the effort. With no reported model the start
+  // keeps the task's own slot. In particular, never borrow a different Pi row's level.
+  const launchAgent = chainLaunchAgent(task, agent);
+  if (launchAgent) {
+    const launchModel = fields[MODEL_FIELDS[launchAgent]] || task[MODEL_FIELDS[launchAgent]];
+    const effort = pickEffort(task.effort, picks[launchAgent], launchModel);
+    if (effort) fields.effort = effort;
   }
   return fields;
 }

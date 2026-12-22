@@ -22,6 +22,8 @@ const { createLocalAccess, electronCapability, LOCAL_HOST, RUN_TOKEN_HEADER } = 
 const { createHttpHandler, sessionQueue, startChainedTaskSession } = require('./ws-handlers');
 const { cowboyRunTokens, COWBOY_TOKEN_ENV, COWBOY_URL_ENV } = require('./terminal-session');
 const { getTaskAgent } = require('./task-agent');
+const { readAgentPicks } = require('./agent-pick-store');
+const { cowboyChain } = require('./task-agent/prompt-contract-assertions');
 
 const STATUSES = [
   { name: 'pending', is_workflow_start: true },
@@ -78,7 +80,8 @@ function mockStartPath(t, { defaultAgent = 'codex', available = ['claude', 'code
     t.mock.method(agent, 'getPermissionVersion', async () => versions[id]);
     t.mock.method(agent, 'detectComputerUse', async () => null); // (TPT9225) never the real CLI bundle probe
     t.mock.method(agent, 'getSpawnSpec', async (cfg, prompt, taskId, opts) => {
-      specs.push({ agent: id, taskId, prompt, model: opts.model, cowboyChain: opts.cowboyChain, agentSessionId: opts.agentSessionId });
+      specs.push({ agent: id, taskId, prompt, model: opts.model, effort: opts.task?.effort, cowboyChain: opts.cowboyChain,
+        kickoff: agent.buildPrompt(prompt, opts), agentSessionId: opts.agentSessionId });
       return { command: id, args: [], cwd: root, env: { PATH: process.env.PATH }, model: opts.model || '' };
     });
   }
@@ -100,7 +103,7 @@ async function serve(t, handler, accessOptions) {
   t.after(() => new Promise(resolve => server.close(resolve)));
   const port = server.address().port;
   access = createLocalAccess({ port, ...accessOptions });
-  return Object.assign(function request(urlPath, { method = 'POST', headers = {} } = {}) {
+  return Object.assign(function request(urlPath, { method = 'POST', headers = {}, body } = {}) {
     return new Promise((resolve, reject) => {
       const req = http.request({ host: LOCAL_HOST, port, path: urlPath, method, headers }, res => {
         let text = '';
@@ -108,7 +111,7 @@ async function serve(t, handler, accessOptions) {
         res.on('end', () => resolve({ status: res.statusCode, text, json() { return JSON.parse(text); } }));
       });
       req.on('error', reject);
-      req.end();
+      req.end(body);
     });
   }, { port });
 }
@@ -154,6 +157,32 @@ test('only the live run\'s own token opens cowboy-next, for its own task; a repe
     sessions.get(`TPT1\0${root}`).alive = false;
     assert.equal((await request(url, { headers: { [RUN_TOKEN_HEADER]: token } })).status, 403, 'an exited run\'s token is dead');
   }
+});
+
+test('only the bound window can replace its project’s normalized picks, independently of the API', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tt-pick-report-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const other = path.join(root, 'other');
+  const secret = 'test-window';
+  const handler = createHttpHandler(new Map(), () => assert.fail('picker reports must stay local'));
+  const request = await serve(t, handler, { electron: true, secret });
+  const url = '/api/project/agent-picks';
+  const headers = { 'x-tipatask-capability': electronCapability(secret, root), 'x-tipatask-project': root };
+  const body = JSON.stringify({ projectPath: other, claude: { model: 'old', efforts: { old: ' HIGH ' } },
+    pi: { model: 'p1', effort: 'low' }, codex: { effort: 'unknown' } });
+  assert.deepEqual(readAgentPicks(root), {});
+  assert.equal((await request(url, { body })).status, 401);
+  assert.equal((await request(url, { headers: { 'x-tipatask-capability': electronCapability(secret) }, body })).status, 403);
+  assert.equal((await request(url + '?projectPath=' + encodeURIComponent(other), { headers, body })).status, 403);
+  assert.equal((await request(url, { headers, body })).status, 204);
+  for (const invalid of ['{', '[]', 'null']) {
+    assert.equal((await request(url, { headers, body: invalid })).status, 400);
+  }
+  assert.deepEqual(readAgentPicks(root), { claude: { model: 'old', effort: 'high' }, pi: { model: 'p1', efforts: { p1: 'low' } } });
+  assert.deepEqual(readAgentPicks(other), {});
+  assert.deepEqual(fs.readdirSync(root), [], 'nothing written in the checkout');
+  assert.equal((await request(url, { headers, body: '{}' })).status, 204);
+  assert.deepEqual(readAgentPicks(root), {});
 });
 
 // (TPT9163) The agent side: start_next_tasks / `tt next` (cowboy-next-request.js) with the run's PTY
@@ -239,42 +268,43 @@ for (const scope of ['related', 'project']) test('a decision starts each task th
   const { root, specs, envs, settle } = mockStartPath(t, { defaultAgent: 'codex' });
   const tasks = [
     row('TPT1', { status: 'completed', cowboyMode: scope }),
-    row('TPT2', { dependencies: ['TPT1'], agentAssignee: null, claudeModel: null, order: 1 }),
-    row('TPT3', { dependencies: ['TPT1'], agentAssignee: 'codex', codexModel: 'gpt-5.5-codex', claudeModel: 'unused', order: 2 }),
+    row('TPT2', { dependencies: ['TPT1'], cowboyMode: 'related', agentAssignee: null, claudeModel: null, order: 1 }),
+    row('TPT3', { dependencies: ['TPT1'], cowboyMode: 'project', agentAssignee: 'codex', codexModel: 'gpt-5.5-codex', claudeModel: 'unused', effort: 'low', order: 2 }),
   ];
   const backend = backendFor(tasks);
   const sessions = new Map([[`TPT1\0${root}`, finishedRun('TPT1', root, 'tok', { taskAgent: 'claude', taskAgentModel: 'claude-opus-5-5', cowboyScope: scope, cowboyContext: { originTaskId: 'TPT1', originSprint: 5, sprint: 5, order: 0 } })]]);
   const handler = createHttpHandler(sessions, () => backend, { getBackendForPath: () => backend });
-  const call = async () => {
-    const req = { method: 'POST', url: '/api/tasks/TPT1/cowboy-next', headers: { host: '127.0.0.1:4455', 'x-tipatask-project': root },
-      localAccess: { kind: 'run', projectPath: root, taskKey: 'TPT1' } };
-    req[Symbol.asyncIterator] = async function* () {};
-    const res = { status: null, body: '', writeHead(s) { this.status = s; }, end(b) { this.body = b || ''; } };
-    await handler(req, res);
-    return { status: res.status, body: JSON.parse(res.body) };
-  };
+  const secret = 'window';
+  const request = await serve(t, handler, { electron: true, secret, liveRunTokens: key => cowboyRunTokens(sessions, key) });
+  const report = await request('/api/project/agent-picks', {
+    headers: { 'x-tipatask-capability': electronCapability(secret, root), 'x-tipatask-project': root },
+    body: JSON.stringify({ claude: { model: 'another', effort: 'high' } }),
+  });
+  assert.equal(report.status, 204);
+  const call = () => request('/api/tasks/TPT1/cowboy-next', { headers: { [RUN_TOKEN_HEADER]: 'tok' } });
 
   const first = await call();
   assert.equal(first.status, 200);
-  assert.deepEqual(first.body, { started: ['TPT2', 'TPT3'], reason: 'dependents', skipped: [] });
+  assert.deepEqual(first.json(), { started: ['TPT2', 'TPT3'], reason: 'dependents', skipped: [] });
   await settle(2);
   assert.deepEqual(specs.map(s => [s.taskId, s.agent, s.model, s.cowboyChain]).sort(),
     [['TPT2', 'claude', 'claude-opus-5-5', true], ['TPT3', 'claude', 'claude-opus-5-5', true]]);
+  assert.deepEqual(specs.map(s => [s.taskId, s.effort]).sort(), [['TPT2', 'high'], ['TPT3', 'low']]);
   assert.equal(new Set(specs.map(s => s.agentSessionId)).size, 2, 'fresh native session id per successor');
   assert.ok(specs.every(s => s.agentSessionId));
   assert.equal(specs.find(s => s.taskId === 'TPT3').prompt.endsWith('Work on task TPT3: Task TPT3. Do TPT3.'), true);
-  for (const key of ['TPT2', 'TPT3']) {
+  for (const [key, savedScope] of [['TPT2', 'related'], ['TPT3', 'project']]) {
     const session = sessions.get(`${key}\0${root}`);
     assert.equal(session.taskAgent, 'claude');
     assert.equal(session.cowboyChain, true);
-    assert.equal(session.cowboyScope, scope);
+    assert.equal(session.cowboyScope, savedScope);
     assert.equal(session.cowboyContext.originTaskId, 'TPT1');
     assert.equal(session.cowboyContext.originSprint, 5);
     assert.equal(session.alive, true);
     assert.equal(session.permissionPolicy.mode, 'bypass');
     const saved = await backend.getTask(key);
     assert.deepEqual([saved.agentAssignee, saved.claudeModel, saved.agentPermissionMode, saved.cowboyMode],
-      ['claude', 'claude-opus-5-5', 'bypass', scope], `get_task ${key} after the chain step`);
+      ['claude', 'claude-opus-5-5', 'bypass', savedScope], `get_task ${key} after the chain step`);
   }
   assert.equal((await backend.getTask('TPT3')).codexModel, 'gpt-5.5-codex', 'another agent\'s model stays');
   assert.match(envs.get('claude')[COWBOY_URL_ENV], /\/api\/tasks\/TPT[23]\/cowboy-next$/);
@@ -283,10 +313,76 @@ for (const scope of ['related', 'project']) test('a decision starts each task th
 
   const repeat = await call();
   assert.equal(repeat.status, 200);
-  assert.equal(repeat.body.reason, 'already_launched');
+  assert.equal(repeat.json().reason, 'already_launched');
   for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve));
   assert.equal(specs.length, 2, 'the repeat started nothing');
   for (const session of sessions.values()) session.alive = false;
+});
+
+for (const [source, dependent] of [['related', 'disabled'], ['project', 'related']]) {
+  test(`a ${source} run starts a ${dependent} dependent whose own mode governs kickoff and completion`, async t => {
+    const { root, specs, settle } = mockStartPath(t);
+    const backend = backendFor([
+      row('A', { status: 'completed', cowboyMode: source }),
+      row('B', { dependencies: ['A'], cowboyMode: dependent }),
+      row('C', { dependencies: ['B'], cowboyMode: 'related' }),
+      row('D', { cowboyMode: 'disabled' }), // unrelated work in the same sprint
+    ]);
+    const sessions = new Map([[`A\0${root}`, finishedRun('A', root, 'token-A', { taskAgent: 'claude' })]]);
+    t.after(() => { for (const session of sessions.values()) session.alive = false; });
+    const handler = createHttpHandler(sessions, () => backend, { getBackendForPath: () => backend });
+    const request = await serve(t, handler, { getActiveProjectPath: () => root, liveRunTokens: key => cowboyRunTokens(sessions, key) });
+    const finish = async key => {
+      await backend.updateTask(key, { status: 'completed' });
+      const token = sessions.get(`${key}\0${root}`)._cowboyToken;
+      const reply = await request(`/api/tasks/${key}/cowboy-next`, { headers: { [RUN_TOKEN_HEADER]: token } });
+      return reply.json();
+    };
+
+    assert.deepEqual(await finish('A'), { started: ['B'], reason: 'dependents', skipped: [] });
+    await settle(1);
+    assert.equal((await backend.getTask('B')).cowboyMode, dependent);
+    const b = sessions.get(`B\0${root}`);
+    assert.equal(b.permissionPolicy.mode, 'bypass');
+    assert.equal(b.cowboyScope, dependent);
+    assert.equal(b.cowboyChain, dependent === 'related');
+    cowboyChain(specs[0].kickoff, b.cowboyChain);
+    if (dependent === 'disabled') {
+      assert.deepEqual(await finish('B'), { started: [], reason: 'not_cowboy' });
+      assert.equal((await backend.getTask('C')).agentPermissionMode, null);
+      assert.deepEqual(specs.map(s => s.taskId), ['B']);
+    } else {
+      assert.deepEqual(await finish('B'), { started: ['C'], reason: 'dependents', skipped: [] });
+      await settle(2);
+      assert.deepEqual(await finish('C'), { started: [], reason: 'none', skipped: [] });
+      assert.deepEqual(specs.map(s => s.taskId), ['B', 'C']);
+    }
+    assert.equal((await backend.getTask('D')).agentPermissionMode, null);
+  });
+}
+
+test('a queued chain start uses the saved task at admission, including a change while waiting', async t => {
+  const { root, specs, settle } = mockStartPath(t);
+  const task = row('TPT2', { agentPermissionMode: 'bypass', cowboyMode: undefined });
+  const backend = backendFor([task]);
+  const sessions = new Map();
+  createHttpHandler(sessions, () => backend, { getBackendForPath: () => backend });
+  let allowed = false;
+  sessionQueue.setAdmission({ tryReserve: () => ({ allowed }), snapshot: () => undefined });
+  const key = `TPT2\0${root}`;
+  t.after(() => sessionQueue.remove(key));
+  await startChainedTaskSession({ task: { ...task }, prompt: 'Work on task TPT2', cowboyChain: true },
+    { sessions, backend, projectPath: root });
+  const session = sessions.get(key);
+  assert.ok(session._queued);
+  assert.deepEqual([session.cowboyScope, session.cowboyChain], ['disabled', false]);
+  await backend.updateTask('TPT2', { cowboyMode: 'related' });
+  allowed = true;
+  sessionQueue.drain();
+  await settle(1);
+  assert.deepEqual([session.cowboyScope, session.cowboyChain], ['related', true]);
+  cowboyChain(specs[0].kickoff);
+  session.alive = false;
 });
 
 // (TPT9194) startChainedTaskSession() itself: the inherited model goes ahead of the row's, only with

@@ -7,6 +7,7 @@ const { spawn: spawnChild } = require('node:child_process');
 const config = require('./config');
 const { VALID_AGENT_ASSIGNEES } = require('../agent-assignee.mjs');
 const { readLastExitSince, readLostSessions, forgetLostSession } = require('./last-exit');
+const { writeAgentPicks } = require('./agent-pick-store');
 const leftUncommittedRegistry = require('./left-uncommitted'); // (TPT664) exit-backstop flag registry
 const { normalizeProposals, applyRehashIntent, spawnObjectiveTurn, killObjectiveProc, escalateKill, clearRetryTimers, clearTurnDeadline, prewarmObjective, killPrewarm, teardownObjectiveSession, trackHelperProc, clearHeartbeat, prewarmObjectiveCold, killColdPrewarm, startSleepWatchdog, objectiveCacheActivity, ensureSessionStartName, computeTurnSpans } = require('./claude-session');
 const { spawnTurn, providerSessionId, clearProviderSessionId, applyModelSelection } = require('./providers/dispatch');
@@ -401,6 +402,7 @@ const CHAT_BODY_MAX_BYTES = 32 * 1024 * 1024;
 const IMAGE_BODY_MAX_BYTES = 15 * 1024 * 1024;
 const MULTIPART_AUDIO_MAX_BYTES = ASSEMBLYAI_MAX_AUDIO_BYTES + 1024 * 1024;
 const VOICE_CLEANUP_MAX_BYTES = 32 * 1024; // POST /api/voice/cleanup: one dictation's text as JSON
+const AGENT_PICKS_MAX_BYTES = 96 * 1024; // Up to 64 Pi models plus the agent rows, including JSON escapes.
 
 function parsePiModelList(output, provider) {
   const requested = String(provider || '').trim().toLowerCase();
@@ -1368,6 +1370,24 @@ function createHttpHandler(sessions, getActiveBackend, registryOps = null) {
 
     if (req.method === 'GET' && urlPath === '/api/agent-quota') {
       return handleAgentQuotaRequest(req, res, registryOps);
+    }
+
+    // Window-local picker memory for starts without a renderer. Only the project bound
+    // by local-access.js can receive a report. Never send it through the API backend.
+    if (req.method === 'POST' && urlPath === '/api/project/agent-picks') {
+      if (req.localAccess?.kind === 'electron' && !req.localAccess.projectPath) {
+        res.writeHead(403); return res.end('Forbidden');
+      }
+      const root = resolveProjectRoot(req);
+      const body = await readTextBody(req, res, AGENT_PICKS_MAX_BYTES);
+      if (body === null) return;
+      let picks;
+      try { picks = JSON.parse(body); } catch { /* invalid snapshot */ }
+      if (!picks || typeof picks !== 'object' || Array.isArray(picks)) {
+        res.writeHead(400); return res.end('Invalid agent picks');
+      }
+      writeAgentPicks(root, picks);
+      res.writeHead(204); return res.end();
     }
 
     // Route ALL task/recipe/comment/tag requests to the caller's project backend
@@ -4486,7 +4506,7 @@ function replaySessionAttention(ws, sessions) {
 // `session.ws`, and a session whose socket is gone is simply left running unattached, exactly
 // like one minimized after start.
 async function launchNewTerminalSession(ctx) {
-  const { session, prompt, taskId, sessionKey, sessions, backend, projectPath, initialCols, initialRows, _piModelParam, cowboyChain = false, cowboyScope, cowboyContext, objectiveChain, env, launchModel = '', beforeSpawn, remoteStart } = ctx;
+  const { session, prompt, taskId, sessionKey, sessions, backend, projectPath, initialCols, initialRows, _piModelParam, cowboyChain = false, cowboyContext, objectiveChain, env, launchModel = '', beforeSpawn, remoteStart } = ctx;
   detachQueuedClient(session);
   let ws = session.ws && session.ws.readyState === session.ws.OPEN ? session.ws : null;
   try {
@@ -4531,7 +4551,7 @@ async function launchNewTerminalSession(ctx) {
       // when the getTask() try/catch above swallowed an error before _taskModel was set.
       // (TPT9162) cowboyChain + env (TIPATASK_COWBOY_TOKEN) come only from startChainedTaskSession(),
       // (TPT9194) as does launchModel: the model a chained start inherited, ahead of the row's.
-      await spawnTerminal(session, prompt, taskId, taskTags, { sessions, initialCols, initialRows, backend, model: _piModelParam || launchModel || _taskModel, discovery, designMode: _designMode, task: _task, cowboyChain, cowboyScope, cowboyContext, objectiveChain, env, beforeSpawn,
+      await spawnTerminal(session, prompt, taskId, taskTags, { sessions, initialCols, initialRows, backend, model: _piModelParam || launchModel || _taskModel, discovery, designMode: _designMode, task: _task, cowboyChain, cowboyContext, objectiveChain, env, beforeSpawn,
         authorizeRemoteStart: remoteStart && (async spec => {
           const current = await remoteStart.check({ claim: true, spawnEnv: spec.env });
           websocket.emitTaskUpdated(current, { assigneeChanged: true }, projectPath);
@@ -4716,7 +4736,8 @@ async function startChainedTaskSession(launch, { sessions, backend, projectPath 
   if (hasLiveTerminal(sessions.get(sessionKey))) return false;
   const session = createSession(null, false, taskId, projectPath);
   // Keep the chain identity while admission queues this fresh session.
-  session.cowboyScope = require('../cowboy-mode.mjs').normalizeCowboyScope(launch.objectiveChain ? 'disabled' : launch.cowboyScope ?? true);
+  session.cowboyScope = launch.objectiveChain ? 'disabled'
+    : require('../cowboy-mode.mjs').normalizeCowboyScope(launch.task.cowboyMode ?? launch.task.cowboy_mode);
   session.cowboyChain = session.cowboyScope !== 'disabled';
   session.cowboyContext = launch.cowboyContext ? { ...launch.cowboyContext } : null;
   session.objectiveChain = launch.objectiveChain ? { ...launch.objectiveChain } : null;
@@ -4754,7 +4775,7 @@ async function startChainedTaskSession(launch, { sessions, backend, projectPath 
   sessions.set(sessionKey, session);
   wireSessionLifecycle(session, taskId, backend, { sessions, sessionKey });
   const launchCtx = { session, prompt: launch.prompt, taskId, sessionKey, sessions, backend, projectPath,
-    initialCols: 0, initialRows: 0, _piModelParam: '', cowboyChain: launch.cowboyChain === true, cowboyScope: launch.cowboyScope, cowboyContext: launch.cowboyContext, objectiveChain: launch.objectiveChain, env: launch.env, launchModel };
+    initialCols: 0, initialRows: 0, _piModelParam: '', cowboyChain: launch.cowboyChain === true, cowboyContext: launch.cowboyContext, objectiveChain: launch.objectiveChain, env: launch.env, launchModel };
   const admitted = sessionQueue.submit({ key: sessionKey, session, taskId, start: () => launchNewTerminalSession(launchCtx) });
   if (!admitted.queued) {
     Promise.resolve(admitted.done).catch(err => console.warn(`[cowboy] ${taskId}: start failed: ${err.message}`));

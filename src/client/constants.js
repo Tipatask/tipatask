@@ -1,3 +1,5 @@
+import { EFFORT_LEVELS } from '../agent-picks.mjs';
+
 // (C1187) Status constants moved to status-registry.js — per-project registry, not a
 // fixed list. STATUSES/STATUS_LABELS/STATUS_ORDER are gone; use statusNames()/
 // statusLabel()/statusOrder() from status-registry.js instead.
@@ -55,7 +57,7 @@ export const CLAUDE_MODELS = [
 // ── (TPT285) Per-task reasoning effort ──
 // Mirror of api/src/lib/task-service.js EFFORT_LEVELS — the API validates (normalizeEffort),
 // the client uses this list for pickers and the card badge. Existing tasks can have null effort.
-export const EFFORT_LEVELS = ['low', 'medium', 'high', 'max'];
+export { EFFORT_LEVELS };
 export const DEFAULT_EFFORT = 'medium';
 export const EFFORT_LABELS = { low: 'effort.low', medium: 'effort.medium', high: 'effort.high', max: 'effort.max' };
 

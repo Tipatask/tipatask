@@ -5002,6 +5002,7 @@ async function _loadInitialTaskActivity() {
 
 async function init() {
   TipTask.notifications.requestPermission();
+  void TipTask.reportAgentPicks();
   // (TPT9422) Brand accents first: the local mirror paints them before the API-bound reads below.
   window.TipTask.taskBoard.applyProjectBrandAccents?.();
   try {
@@ -5609,6 +5610,7 @@ if (window.electronAPI) {
     if (!window.electronAPI?.api) {
       try { await fetch(`/api/project-switch?path=${encodeURIComponent(dir)}`); } catch {}
     }
+    void TipTask.reportAgentPicks();
     // (TPT9422) Project A's brand accents leave now, not after the render below.
     window.TipTask.taskBoard.applyProjectBrandAccents?.();
     // Language must be applied before render (strings bake into the HTML);

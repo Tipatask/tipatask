@@ -38,6 +38,7 @@ const { resolveAttachmentDir } = require('./attachment-paths');
 const { openPtyTrace } = require('./pty-trace'); // (TPT9048) TIPATASK_PTY_TRACE kickoff diagnostics
 const { normalizeCowboyScope } = require('../cowboy-mode.mjs');
 const { selectNextCowboyTasks, effectivePermissionMode, chainKickoffPrompt, chainInheritance, chainPickFields, chainLaunchAgent } = require('./cowboy-next'); // (TPT9162)
+const { readAgentPicks } = require('./agent-pick-store');
 const { selectNextObjectiveTask } = require('./objective-chain');
 const { withProjectLock } = require('./project-mutex');
 const { LOCAL_HOST } = require('./local-access');
@@ -1749,11 +1750,9 @@ function isPiImageTask(projectRoot, task) {
 // POST /api/tasks/:key/cowboy-next. Refuses (reason, nothing started) unless that run is live,
 // is still confirmed in bypass, and its task — read fresh — has an enabled Cowboy scope and is
 // in the complete role with a stored effective mode of bypass. The picks are selectNextCowboyTasks()
-// (cowboy-next.js) over a fresh read. (TPT9194) Each pick first takes this run's settings —
-// backend.updateTask() with chainPickFields(): its agent and model, the task override `bypass` and
-// Cowboy-coding mode, never queued offline — then starts through deps.startTask() — ws-handlers.js
-// startChainedTaskSession(): the session setup, start queue and spawnTerminal() a Start uses — with
-// that agent and model, its Start kickoff, { cowboyChain: true } and its own TIPATASK_COWBOY_TOKEN.
+// (cowboy-next.js) over a fresh read. Each pick takes the run's agent and model, its own or
+// remembered effort and Bypass in one online-only write. startChainedTaskSession() queues it with
+// its own Cowboy mode, Start kickoff and TIPATASK_COWBOY_TOKEN.
 // One decision per run: a repeat returns 'already_launched' and starts nothing. Chains of one
 // project run one at a time, so two runs finishing together never start the same task.
 // Returns { started, reason, skipped } for a decision (+ `previous` on a repeat) — (TPT9193)
@@ -1811,8 +1810,9 @@ async function launchCowboyChain(projectRoot, finishedKey, deps = {}) {
       });
       const started = [];
       const skipped = [...picked.skipped];
-      const fields = chainPickFields({ ...inherited, scope });
+      const picks = picked.tasks.length ? readAgentPicks(root) : {};
       for (const task of picked.tasks) {
+        const fields = chainPickFields(inherited, task, picks);
         // (TPT9194) Saved before the start, so launchNewTerminalSession()'s fresh read carries the
         // bypass override spawnTerminal() requires of a chain launch; a pick without it never starts.
         let saved = null;
@@ -1821,7 +1821,7 @@ async function launchCowboyChain(projectRoot, finishedKey, deps = {}) {
         } catch (err) {
           console.warn(`[cowboy] ${finishedKey}: could not update ${task.id}: ${err.message}`);
         }
-        if (saved?.agentPermissionMode !== 'bypass' || normalizeCowboyScope(saved.cowboyMode) !== scope) {
+        if (saved?.agentPermissionMode !== 'bypass' || (fields.effort && saved.effort !== fields.effort)) {
           skipped.push({ key: task.id, reason: 'update_failed' });
           continue;
         }
@@ -1836,8 +1836,7 @@ async function launchCowboyChain(projectRoot, finishedKey, deps = {}) {
             agent: chainLaunchAgent(pick, inherited.agent),
             model: inherited.model,
             prompt: chainKickoffPrompt(pick),
-            cowboyChain: true,
-            cowboyScope: scope,
+            cowboyChain: true, // Require Bypass at admission even for a Disabled pick.
             cowboyContext: picked.reason === 'dependents' ? { ...context } : { ...context, sprint: pick.priority, order: pick.order },
             env: { [COWBOY_TOKEN_ENV]: mintCowboyToken() },
           });
@@ -1878,7 +1877,8 @@ async function launchObjectiveChild({ root, run, finished, tasks, statusRoles, c
   });
   if (!picked.tasks.length) return { ...empty(picked.reason), skipped: picked.skipped, decided: picked.reason !== 'no_children' };
   const task = picked.tasks[0];
-  const fields = { ...chainPickFields(inherited), agentPermissionMode: run.permissionPolicy?.mode ?? 'plan', cowboyMode: 'disabled' };
+  const fields = { ...chainPickFields(inherited, task, readAgentPicks(root)),
+    agentPermissionMode: run.permissionPolicy?.mode ?? 'plan', cowboyMode: 'disabled' };
   let saved;
   try { saved = await backend.updateTask(task.id, fields, { queueOffline: false }); } catch { /* report below */ }
   if (!saved || Object.entries(fields).some(([key, value]) => saved[key] !== value)) {
@@ -1937,12 +1937,12 @@ async function _spawnTerminal(session, prompt, taskId, taskTags = [], opts = {})
   noticeCopy(session, 'notice.starting', { label: permissionAgent.label }, { retain: true });
   const resolved = await resolvePermissionMode({ backend: opts.backend, task: opts.task, taskId, planOnly: session.planOnly || session.discussionMode });
   throwIfTerminated(session);
-  // (TPT9162) A chain launch (launchCowboyChain()) runs only in bypass. The task's own cowboyMode
-  // counts only while this run is bypass: a stored flag can outlive the mode it was set under.
+  // The launch flag enforces Bypass. Only the task read at admission can enable chaining
+  // for this run, since the user may have changed its scope while it was queued.
   if (opts.cowboyChain === true && resolved.mode !== 'bypass') {
     throw new Error('Cowboy chain launches run only in Bypass mode.');
   }
-  session.cowboyScope = resolved.mode === 'bypass' ? normalizeCowboyScope(opts.cowboyScope ?? (opts.cowboyChain === true ? 'project' : opts.task?.cowboyMode ?? opts.task?.cowboy_mode)) : 'disabled';
+  session.cowboyScope = resolved.mode === 'bypass' ? normalizeCowboyScope(opts.task?.cowboyMode ?? opts.task?.cowboy_mode) : 'disabled';
   session.cowboyChain = session.cowboyScope !== 'disabled';
   session.cowboyContext = session.cowboyChain ? { ...(opts.cowboyContext || { originTaskId: taskId, originSprint: opts.task?.priority, sprint: opts.task?.priority, order: opts.task?.order }) } : null;
   session.parentPreparation = !!opts.task?.isObjective && !session.planOnly && !session.discussionMode;
